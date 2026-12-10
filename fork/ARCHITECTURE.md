@@ -80,7 +80,7 @@ From an audit of master `56871aa` (paths relative to `gemrb/`):
 | S1 Foundations | `SimRNG`/`CosmeticRNG` split; synchronous pathfinding forced in deterministic mode; stable actor ordering; state hash; headless determinism harness and test | The harness runs the demo game twice with the same commands and gets equal hashes — **done** (see S1 notes) |
 | S2 Clock | Rule-relevant animation timing, projectiles, visual-effect lifetimes, fades and waits moved onto ticks; local options that change rules moved into game state | The hash is equal at different render frame rates (including no rendering) — **done** (see S2 notes; the camera-dependent script ticking moves to S3) |
 | S3 Commands | Command type; GameControl and dialogue produce commands; Python mutators routed through commands | No game state changes outside command application in a test run — **done** for the GUI click paths, dialogue, pause and the in-game action-bar/quick-slot mutators (enforced by a test); inventory, store, spellbook and chargen mutators remain (see S3 notes) |
-| S4 Math | Deterministic replacements for hypot/trig in simulation code | Hash equal across Linux/glibc and Windows builds |
+| S4 Math | Deterministic replacements for hypot/trig in simulation code | Hash equal across Linux/glibc and Windows builds — **done** on Linux (GCC and Clang give the golden hashes, see S4 notes); a Windows/wasm run of the golden-hash test is what remains |
 | S5 Split | Simulation compiled and runnable without SDL video/audio/Python; presentation as a separate layer | A headless simulation binary steps the demo game |
 
 ### S1 notes (status)
@@ -307,6 +307,75 @@ Remaining / found on the way:
   `DEBUG_SHOW_FOG_INVISIBLE` flag.
 - The demo game cannot exercise the GUI under the tests' headless `Interface`; the windowed game starts under xvfb
   but clicks were not driven (no input injection tool).
+
+### S4 notes (status)
+
+Done (branch `s4-math`):
+
+- **Rule**: simulation code uses only IEEE-754 basic operations (+ − × ÷, sqrt, comparisons, conversions,
+  floor/ceil/lround-style exact operations), which are correctly rounded and so identical everywhere for the same
+  operation order, and `core/DetMath.h` for everything else. Transcendental libm functions (sin, cos, atan2, hypot,
+  pow, exp, log, acos) are not correctly rounded and differ between glibc, the MSVC CRT, MinGW and wasm libms in the
+  last bit; presentation (drawing, audio, GUI, input) may keep them.
+- **`core/DetMath`**: `ISqrt`/`IDistance` (exact integer floor root: IEEE sqrt plus integer correction), `FloorLog2`,
+  `Hypotf` (sqrt of the squares in double, what glibc's hypotf does), `Sin`/`Cos`/`Atan2` (fdlibm's kernels and
+  Cody-Waite reduction in basic operations, < 1 ulp; correctly rounded for 101 of 108 known answers). It refuses to
+  compile with `__FAST_MATH__` or `FLT_EVAL_METHOD != 0` (x87), except on Vita, whose toolchain file uses `-Ofast`.
+- **Flags**: `-ffast-math` is gone from `CONFIGURE_COMPILER` (it allowed reassociation, reciprocals and contraction
+  and linked `crtfastmath.o`, which flushes denormals process-wide); `-ffp-contract=off` for GCC/Clang (no fused
+  multiply-add: it rounds once instead of twice, and GCC contracts by default when the target has FMA);
+  `/fp:precise` for MSVC; `gemrb_core` also gets `-fno-fast-math -ffp-contract=off` (or `/fp:precise`) as target
+  options, which come after any command-line flags. Removing fast-math changed no test and no state hash.
+- **Audit** of floating point reachable from the tick (core and plugins; 30 libm call sites in simulation code, all
+  replaced):
+
+  | Site | Was | Now |
+  |---|---|---|
+  | `Distance`, `PersonalDistance` (`Core.cpp`, 4) | `(unsigned) std::hypot` | `DetMath::IDistance` (identical: floor of the exact root; radii are integers) |
+  | `Feet2Pixels` (`Core.cpp`): ranges, `WithinRange`, weapon/item/spell ranges, near-goal cutoff | `sinf`, `cosf`, `pow(x, 2)` | `DetMath::Sin/Cos` rounded to float, exact square in double (same float steps) |
+  | `AngleFromPoints(exact)` (`Geometry.cpp`) | `atan2` | `DetMath::Atan2` (no caller passes `exact` today) |
+  | `pseudoAtan2` → `GetOrient`, `AngleFromPoints` | float formula, type punning | unchanged formula, `memcpy` (deterministic once contraction is off) |
+  | `GetOrient` (`Orientation.h`) | `fmod` | exact conditional subtraction (provably equal) |
+  | `PathFinder::ScaleDeltas`; `Movable` bump spot and lookahead (3) | `hypotf` | `DetMath::Hypotf` |
+  | `Projectile`: `PEF_CONTINUE` range end, `InCone`, `SetupWall`, child spread (7) | `sin/cos/atan2` | `DetMath` (whole-degree `InCone`: multiples of 45° are bit-exact) |
+  | `InLine` trigger, 30° angle (`Triggers.cpp`) | `sqrt` + `acos` on float | exact integer test `num > 0 && num² > 3·d1·d2` |
+  | IWD2 spell type (`Spellbook.cpp`), kit columns (`CREImporter.cpp`, 3) | `(int) log2` (UB for 0) | `DetMath::FloorLog2` (−1 for 0, unknown kit either way) |
+  | `RotatePoint` (GUI formations; result travels in commands) | `sin/cos` | `DetMath` (not needed, removes a trap) |
+
+  Basic-operation floating point that stays in the simulation (deterministic under the flags): movement step
+  fractions and `floor` (`Movable::DoStep`), path costs (`sqrtf`), `RNG::randPct`, `PersonalLineDistance`,
+  `Region::Intersect`, ellipse offsets (`sqrt`), animation fps and walk speed scaling. Presentation, left on libm:
+  `Projectile::BendPosition` (drawing only), the talking circle's pulse (`Actor.cpp`), audio panning/reverb, gamma
+  tables, pad navigation and the radial menu, scroll bars, `GameControl`'s formation angles.
+- **Hash**: actor `runtime` now includes the walk's sub-pixel step fraction (exact float bits).
+- **Accuracy vs the old behaviour**: integer distances and the `fmod`/`log2` replacements are exactly equal; sin/cos
+  and atan2 are within 1 ulp of the exact value as glibc's are, so they can differ from glibc only where the result
+  rounds to a different float or a boundary falls within an ulp; `InLine` is now exact (it used float squared
+  distances, which round above 2^24). With the step fraction left out of the hash, both harness scenarios give the
+  same hash as before S4 at every checkpoint (checked against a build of `bg5e`).
+- **Tests** (`Test_DetMath.cpp`): exhaustive `ISqrt` below 2^20 and around large squares, known-answer tables for
+  sin/cos/atan2/hypotf/Feet2Pixels computed with 300-bit arithmetic (mpmath), not with the libm under test;
+  `GetOrient` against exact sector boundaries; a digest over 4000 sweeps of every function pinning the exact bits.
+  `DeterminismTest.GoldenHashes` runs the party and combat scenarios (450 ticks each) and compares all 19 checkpoints
+  of each with recorded hashes: party ends at `0xD92D084EEBE731EB`, combat at `0x1A117E4853BBC1CA`.
+  **Regenerating**: when the simulation, the hash coverage, the demo data or the harness change on purpose, run the
+  test, check the change explains the difference (it prints the actual hashes and the final state's sections), and
+  paste the printed hashes in; never to make a platform pass. Merges that touch rules (e.g. S3 follow-ups) will
+  usually need this.
+- **Compilers**: GCC 13.3 and Clang 18.1 builds (`RelWithDebInfo`, LTO with GCC) both pass all 321 core tests, with the
+  same golden hashes and `DetMath` digest. The Clang build needs `-DDISABLE_WERROR=ON` for an unrelated, older
+  `-Wmismatched-tags` warning (`Event` declared as class in `Input/ControllerMode.h`, struct in `GUI/EventMgr.h`).
+
+Remaining / risks:
+
+- Not yet run on Windows (MSVC, MinGW) or wasm: the golden test and the `DetMath` digest are the check.
+- Number parsing: `walkscale`/`runscale` (PST avatars) are read with `atof`, correct only where `strtod` is correctly
+  rounded (glibc, recent UCRT, musl); a small exact decimal parser would remove the dependency.
+- MSVC before VS 2022 could contract under `/fp:precise` with `/arch:AVX2`; 32-bit x87 builds are refused.
+- Python (GUIScript) arithmetic that feeds rules (chargen rolls, level-up) and any float formatting into game state
+  are outside this audit; non-floating-point platform differences (`long` is 32 bits on Windows, iteration order of
+  unordered containers, `char` signedness is already fixed with `-fsigned-char`) are not covered by S4.
+- LTO and different optimisation levels are fine under these rules, but only `RelWithDebInfo` was checked.
 
 ## Controller mode
 
