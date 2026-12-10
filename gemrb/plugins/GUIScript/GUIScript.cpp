@@ -43,6 +43,8 @@
 #include "GUI/WindowManager.h"
 #include "GUI/WorldMapControl.h"
 #include "GameScript/GSUtils.h" //checkvariable
+#include "Input/ControllerMode.h"
+#include "Input/RadialMenu.h"
 #include "Scriptable/Container.h"
 #include "Scriptable/Door.h"
 #include "Scriptable/InfoPoint.h"
@@ -10128,6 +10130,155 @@ static PyObject* GemRB_GetRumour(PyObject* /*self*/, PyObject* args)
 	return PyLong_FromStrRef(strref);
 }
 
+// fork: radial quick menu (GUIScripts/RadialMenu.py, fork/CONTROLLER.md)
+PyDoc_STRVAR(GemRB_SetRadialMenu__doc,
+	     "===== SetRadialMenu =====\n\
+\n\
+**Prototype:** GemRB.SetRadialMenu (count)\n\
+\n\
+**Description:** Tells controller mode that the radial quick menu shows a ring of \n\
+count wedges (0 = the menu closed). While a ring is open the pad's sticks, D-pad, \n\
+face buttons and bumpers steer the menu instead of the cursor and camera. \n\
+Does nothing when controller mode is off.\n\
+\n\
+**Parameters:**\n\
+  * count - number of wedges, 0 when the menu closes\n\
+\n\
+**Return value:** N/A\n\
+\n\
+**See also:** [SetRadialMenuSelection](SetRadialMenuSelection.md), [GetRadialPage](GetRadialPage.md)");
+
+static PyObject* GemRB_SetRadialMenu(PyObject* /*self*/, PyObject* args)
+{
+	int count = 0;
+	PARSE_ARGS(args, "i", &count);
+	if (ControllerMode* pads = ControllerMode::Get()) {
+		pads->SetRadialWedges(count);
+	}
+	Py_RETURN_NONE;
+}
+
+PyDoc_STRVAR(GemRB_SetRadialMenuSelection__doc,
+	     "===== SetRadialMenuSelection =====\n\
+\n\
+**Prototype:** GemRB.SetRadialMenuSelection (index)\n\
+\n\
+**Description:** Tells controller mode which wedge of the radial menu is highlighted \n\
+(e.g. after the mouse hovered it), so D-pad steps continue from there.\n\
+\n\
+**Parameters:**\n\
+  * index - wedge index, -1 for none\n\
+\n\
+**Return value:** N/A\n\
+\n\
+**See also:** [SetRadialMenu](SetRadialMenu.md)");
+
+static PyObject* GemRB_SetRadialMenuSelection(PyObject* /*self*/, PyObject* args)
+{
+	int index = -1;
+	PARSE_ARGS(args, "i", &index);
+	if (ControllerMode* pads = ControllerMode::Get()) {
+		pads->SetRadialSelection(index);
+	}
+	Py_RETURN_NONE;
+}
+
+PyDoc_STRVAR(GemRB_GetRadialMenuAnchor__doc,
+	     "===== GetRadialMenuAnchor =====\n\
+\n\
+**Prototype:** GemRB.GetRadialMenuAnchor ()\n\
+\n\
+**Description:** Where to centre the radial menu: the first selected party member's \n\
+screen position if it is in view, otherwise the middle of the game view.\n\
+\n\
+**Return value:** dict with x and y (screen coordinates)");
+
+static PyObject* GemRB_GetRadialMenuAnchor(PyObject* /*self*/, PyObject* /*args*/)
+{
+	Point p = ControllerMode::RadialAnchor();
+	return Py_BuildValue("{s:i,s:i}", "x", p.x, "y", p.y);
+}
+
+PyDoc_STRVAR(GemRB_GetRadialPage__doc,
+	     "===== GetRadialPage =====\n\
+\n\
+**Prototype:** GemRB.GetRadialPage (total, page[, perPage])\n\
+\n\
+**Description:** Splits a radial menu ring of total entries into pages of at most \n\
+perPage wedges (default 8). A ring that does not fit shows perPage - 1 entries per \n\
+page and a \"more\" wedge after them that turns the page.\n\
+\n\
+**Parameters:**\n\
+  * total - number of entries\n\
+  * page - requested page, wraps around\n\
+  * perPage - wedges per ring\n\
+\n\
+**Return value:** dict with Page, Pages, First, Count, More (bool)");
+
+static PyObject* GemRB_GetRadialPage(PyObject* /*self*/, PyObject* args)
+{
+	int total = 0;
+	int page = 0;
+	int perPage = 8;
+	PARSE_ARGS(args, "ii|i", &total, &page, &perPage);
+	RadialPage p = RadialPaginate(total, page, perPage);
+	return Py_BuildValue("{s:i,s:i,s:i,s:i,s:O}", "Page", p.page, "Pages", p.pages, "First", p.first, "Count", p.count,
+			     "More", p.more ? Py_True : Py_False);
+}
+
+PyDoc_STRVAR(GemRB_GetEquipmentInfo__doc,
+	     "===== GetEquipmentInfo =====\n\
+\n\
+**Prototype:** GemRB.GetEquipmentInfo (globalID)\n\
+\n\
+**Description:** Lists the usable equipment abilities of an actor, in the order of the \n\
+action bar's Use Item list (Window_SetupEquipmentIcons). Read only.\n\
+\n\
+**Parameters:**\n\
+  * globalID - party ID or global ID of the actor\n\
+\n\
+**Return value:** a list of dicts: ItemResRef, Slot, Header (extended header index), \n\
+Tooltip (strref), Charges (0xffff for unlimited), Usable (bool, as the action bar would \n\
+enable it). The list index is the 'header' argument of UseItem with slot -1.\n\
+\n\
+**See also:** [UseItem](UseItem.md), [Window_SetupEquipmentIcons](Window_SetupEquipmentIcons.md)");
+
+static PyObject* GemRB_GetEquipmentInfo(PyObject* /*self*/, PyObject* args)
+{
+	int globalID;
+	PARSE_ARGS(args, "i", &globalID);
+	GET_GAME();
+	GET_ACTOR_GLOBAL();
+
+	constexpr int batch = 32;
+	std::vector<ItemExtHeader> headers;
+	std::vector<ItemExtHeader> page(batch);
+	bool more = true;
+	for (int start = 0; more; start += batch) {
+		more = actor->inventory.GetEquipmentInfo(page, start, batch);
+		for (const ItemExtHeader& h : page) {
+			if (h.itemName.IsEmpty()) break;
+			headers.push_back(h);
+		}
+		page.assign(batch, ItemExtHeader());
+	}
+
+	PyObject* list = PyList_New(0);
+	for (const ItemExtHeader& h : headers) {
+		bool usable = !h.UseIcon.IsEmpty() && !(h.Charges == 0 && h.ChargeDepletion == CHG_NONE);
+		PyObject* dict = Py_BuildValue("{s:N,s:i,s:i,s:N,s:i,s:O}",
+					       "ItemResRef", PyString_FromResRef(h.itemName),
+					       "Slot", static_cast<int>(h.slot),
+					       "Header", static_cast<int>(h.headerindex),
+					       "Tooltip", PyLong_FromStrRef(h.Tooltip),
+					       "Charges", static_cast<int>(h.Charges),
+					       "Usable", usable ? Py_True : Py_False);
+		PyList_Append(list, dict);
+		Py_DECREF(dict);
+	}
+	return list;
+}
+
 PyDoc_STRVAR(GemRB_GamePause__doc,
 	     "===== GamePause =====\n\
 \n\
@@ -12878,6 +13029,7 @@ static PyMethodDef GemRBMethods[] = {
 	METHOD(GameIsBeastKnown, METH_VARARGS),
 	METHOD(GameIsPCSelected, METH_VARARGS),
 	METHOD(GamePause, METH_VARARGS),
+
 	METHOD(GameSelectPC, METH_VARARGS),
 	METHOD(GameSelectPCSingle, METH_VARARGS),
 	METHOD(GameSetExpansion, METH_VARARGS),
@@ -12897,6 +13049,7 @@ static PyMethodDef GemRBMethods[] = {
 	METHOD(GetCurrentArea, METH_NOARGS),
 	METHOD(GetDamageReduction, METH_VARARGS),
 	METHOD(GetEffects, METH_VARARGS),
+	METHOD(GetEquipmentInfo, METH_VARARGS),
 	METHOD(GetEquippedAmmunition, METH_VARARGS),
 	METHOD(GetEquippedQuickSlot, METH_VARARGS),
 	METHOD(GetGUIFlags, METH_VARARGS),
@@ -12933,6 +13086,8 @@ static PyMethodDef GemRBMethods[] = {
 	METHOD(GetPlayerStat, METH_VARARGS),
 	METHOD(GetPlayerStates, METH_VARARGS),
 	METHOD(GetPlayerString, METH_VARARGS),
+	METHOD(GetRadialMenuAnchor, METH_NOARGS),
+	METHOD(GetRadialPage, METH_VARARGS),
 	METHOD(GetRumour, METH_VARARGS),
 	METHOD(GetSaveGames, METH_VARARGS),
 	METHOD(GetSelectedActors, METH_NOARGS),
@@ -13024,6 +13179,8 @@ static PyMethodDef GemRBMethods[] = {
 	METHOD(SetPlayerStat, METH_VARARGS),
 	METHOD(SetPlayerString, METH_VARARGS),
 	METHOD(SetPurchasedAmount, METH_VARARGS),
+	METHOD(SetRadialMenu, METH_VARARGS),
+	METHOD(SetRadialMenuSelection, METH_VARARGS),
 	METHOD(SetTimedEvent, METH_VARARGS),
 	METHOD(SetTimer, METH_VARARGS),
 	METHOD(SetToken, METH_VARARGS),
