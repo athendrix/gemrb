@@ -32,7 +32,6 @@ private:
 	Region currentVP;
 
 	void DoFadeStep(ieDword count);
-	bool UpdateViewport(tick_t time);
 
 public:
 	GlobalTimer() noexcept = default;
@@ -40,8 +39,20 @@ public:
 	GlobalTimer(GlobalTimer&&) noexcept = default;
 	GlobalTimer& operator=(GlobalTimer&&) noexcept = default;
 
-	void Freeze();
-	bool Update();
+	/**
+	 * Presentation: pans the viewport towards its goal and applies the screen shake offset, by
+	 * the wall-clock time since the last call. Changes nothing the rules read.
+	 */
+	void UpdatePresentation();
+	/**
+	 * Simulation (fork/ARCHITECTURE.md, S2): advances the fade and shake counters by one tick.
+	 * Called by Game::SimulationTick(), also while paused. Fades and shakes hold the scripts.
+	 */
+	void SimTick();
+	/** Whether a fade or shake holds the scripts this tick. */
+	bool HoldsScripts() const { return IsFading() || shakeCounter; }
+	bool IsFadingTo() const { return fadeToCounter; }
+	bool IsShaking() const { return shakeCounter; }
 	bool IsFading() const;
 	bool ViewportIsMoving() const;
 	void DoStep(int count);

@@ -339,7 +339,6 @@ private:
 	bool UseContainer = false;
 	// Scrolling speed
 	int mousescrollspd = 10;
-	bool update_scripts = false;
 	/** Next Script Name */
 	path_t nextScript;
 
@@ -456,7 +455,6 @@ public:
 	/** returns true if in cutscene mode */
 	bool InCutSceneMode(bool checkDialog = true) const;
 	/** Updates the Game Script Engine State */
-	bool GSUpdate(bool update);
 	/** Get the Party INI Interpreter */
 	DataFileMgr* GetPartyINI() const
 	{

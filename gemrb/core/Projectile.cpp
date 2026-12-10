@@ -215,7 +215,7 @@ void Projectile::GetSmokeAnim()
 void Projectile::Setup()
 {
 	tint = ColorGray;
-	timeStartStep = GetMilliseconds();
+	timeStartStep = SimMilliseconds();
 
 	const Actor* act = area->GetActorByGlobalID(Caster);
 	if (act && ExtFlags & PEF_TEXT) {
@@ -741,7 +741,7 @@ ProjectileState Projectile::DoStep()
 	unsigned int timePerPx = static_cast<unsigned int>(1 * core->Time.Ticks2Ms(1) / Speed);
 	static constexpr unsigned int slowDownFactor = 2; // TODO: empirical, shouldn't be needed!
 	unsigned int timePerStep = slowDownFactor * std::max(1U, timePerPx);
-	tick_t time = GetMilliseconds();
+	tick_t time = SimMilliseconds();
 
 	auto step = path.begin() + path.currentStep;
 	auto start = step;
@@ -1300,6 +1300,11 @@ void Projectile::SecondaryTarget()
 	}
 }
 
+tick_t Projectile::SimMilliseconds() const
+{
+	return core->Time.Ticks2Ms(simTicks);
+}
+
 void Projectile::Update()
 {
 	if (state == ProjectileState::EXPIRED) {
@@ -1321,6 +1326,8 @@ void Projectile::Update()
 	if (game && game->IsTimestopActive() && !(travelData.flags & TravelData::PTF_TIMELESS)) {
 		return;
 	}
+
+	++simTicks;
 
 	// recreate path if target has moved
 	if (Target) {

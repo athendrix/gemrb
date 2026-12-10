@@ -209,6 +209,26 @@ class GEM_EXPORT Game : public Scriptable {
 public:
 	using kaputz_t = ieVarsMap;
 
+	/**
+	 * The game options the rules read (fork/ARCHITECTURE.md, S2). They are game state, so every
+	 * peer of a game plays by the same ones: copied from the config when the game is created and
+	 * whenever the options change (UpdateActorConfig(), as GemRB.SetVar calls it).
+	 */
+	struct RuleOptions {
+		ieDword difficultyLevel = 0; // "Difficulty Level": the slider, 0-based
+		bool nightmareMode = false; // "Nightmare Mode"
+		bool storyMode = false; // "Story Mode"
+		ieDword healPartyOnRest = 0; // "Heal Party on Rest": rest until healed
+		bool suppressExtraDifficultyDamage = false; // "Suppress Extra Difficulty Damage"
+		bool preferSneakAttack = false; // "3E Thief Sneak Attack"
+		bool critHitShake = true; // "Critical Hit Screen Shake": a shake holds the scripts
+		bool gore = false; // "Gore": chunked deaths
+		ieDword detailLevel = 0; // "Detail Level": PST spawn.ini creature detail
+		ieDword boredTimeout = 3000; // "Bored Timeout": bored one-liners are triggers
+
+		static RuleOptions FromConfig();
+	};
+
 	Game(void);
 	~Game(void) override;
 
@@ -232,6 +252,13 @@ private:
 	// the simulation RNG (RAND and friends draw from it while this is the newest Game);
 	// fixed seed in deterministic mode; its state is saved in the save folder's gemrbsim.dat (core/SimulationSave.h)
 	RNG simRNG;
+	// simulation-side pause and cutscene state (fork/ARCHITECTURE.md, S2); GameControl
+	// forwards its DF_FREEZE_SCRIPTS and ScreenFlags::Cutscene here. A new game starts paused,
+	// like a fresh GameControl did.
+	bool paused = true;
+	bool cutscene = false;
+	// resting until healed: AdvanceTime() skips the hourly work
+	bool restingUntilHealed = false;
 
 public:
 	std::vector<Actor*> selected;
@@ -279,6 +306,8 @@ public:
 	ResRef CurrentCampaign; // eg. "SOD"
 	ieDword FamiliarOwner = 0; // IWDEE: which player has the familiar? InParty - 1
 	FixedSizeString<20> RandomEncounterEntry;
+
+	RuleOptions ruleOptions;
 
 	std::unique_ptr<Particles> weather;
 	int eventTimer = 0;
@@ -449,6 +478,18 @@ public:
 	/** Runs the script engine on the global script and the area scripts
 	areas run scripts on door, infopoint, container, actors too */
 	void UpdateScripts();
+	/**
+	 * Advances the simulation by exactly one tick (fork/ARCHITECTURE.md, S2): the fade and
+	 * shake counters, then, unless paused or held by a fade or shake, fog, effects and
+	 * projectiles of every loaded map, game time, banter and comments, and every script and
+	 * actor. Nothing in it depends on the wall clock or on drawing. Returns whether the
+	 * scripts ran.
+	 */
+	bool SimulationTick();
+	bool IsPaused() const noexcept { return paused; }
+	void SetPaused(bool pause) noexcept { paused = pause; }
+	bool InCutscene() const noexcept { return cutscene; }
+	void SetCutscene(bool active) noexcept { cutscene = active; }
 	/** checks if resting is possible */
 	bool CanPartyRest(RestChecks checks, ieStrRef* err = nullptr) const;
 	/** runs area functionality, sets partyrested trigger */

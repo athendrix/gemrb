@@ -815,6 +815,12 @@ WSW 003      |      013 ESE
 
 */
 
+void CharAnimations::SetStanceAnimation(unsigned char stance, orient_t orient, PartAnim parts)
+{
+	assert(stance < MAX_ANIMS && orient < MAX_ORIENT);
+	Anims[stance][orient] = std::move(parts);
+}
+
 const CharAnimations::PartAnim* CharAnimations::GetAnimation(unsigned char stance, orient_t Orient)
 {
 	if (stance >= MAX_ANIMS) {

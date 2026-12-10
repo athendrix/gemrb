@@ -51,7 +51,8 @@ static PluginHolder<DataFileMgr> GetIniFile(const ResRef& DefaultArea)
 IniSpawn::IniSpawn(Map* owner, const ResRef& defaultArea)
 	: map(owner)
 {
-	this->detail_level = core->GetDictionary().Get("Detail Level", 0);
+	const Game* game = core->GetGame();
+	this->detail_level = game ? game->ruleOptions.detailLevel : core->GetDictionary().Get("Detail Level", 0);
 
 	const auto inifile = GetIniFile(defaultArea);
 	if (!inifile) {

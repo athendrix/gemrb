@@ -19,6 +19,7 @@
 #include "Map.h"
 #include "RNG.h"
 #include "ScriptedAnimation.h"
+#include "SoundMgr.h"
 #include "Spell.h"
 #include "StringMgr.h"
 #include "TableMgr.h"
@@ -541,13 +542,18 @@ void DisplayStringCore(Scriptable* const Sender, ieStrRef Strref, int flags, con
 			config = core->GetAudioSettings().ConfigPresetSpatialVoice(channel, Sender->Pos);
 		}
 
-		tick_t length = 0;
 		if (flags & DS_SPEECH) {
-			length = core->GetAudioPlayback().PlaySpeech(StringView(soundpath), config, !(flags & DS_QUEUE));
+			core->GetAudioPlayback().PlaySpeech(StringView(soundpath), config, !(flags & DS_QUEUE));
 		} else {
-			auto handle = core->GetAudioPlayback().Play(StringView(soundpath), config);
-			if (handle) {
-				length = handle->GetLengthMs();
+			core->GetAudioPlayback().Play(StringView(soundpath), config);
+		}
+		// the wait comes from the sound's own length (its header), not from the audio driver,
+		// so it is the same with or without audio (fork/ARCHITECTURE.md, S2)
+		tick_t length = 0;
+		if (flags & (DS_WAIT | DS_CIRCLE)) {
+			auto sound = gamedata->GetResourceHolder<SoundMgr>(StringView(soundpath), true);
+			if (sound) {
+				length = sound->GetLengthMs();
 			}
 		}
 		tick_t counter = (core->Time.defaultTicksPerSec * length) / 1000;

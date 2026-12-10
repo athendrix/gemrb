@@ -377,6 +377,13 @@ public:
 	void SetTileMapProps(TileProps props);
 	void AutoLockDoors() const;
 	void UpdateScripts();
+	/**
+	 * The rules that used to run while drawing the shown area (fork/ARCHITECTURE.md, S2), once
+	 * per tick for the current area: PST spawn.ini checks, and hibernating actors the party
+	 * does not see.
+	 */
+	void UpdateShownArea();
+	bool IsActorSeen(const Actor* actor) const;
 	bool UpdateTraversabilityCache();
 	TraversabilityCache::Data_t& GetTraversabilityCacheData();
 	ResRef ResolveTerrainSound(const ResRef& sound, const Point& pos) const;

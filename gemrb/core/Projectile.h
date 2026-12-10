@@ -264,6 +264,10 @@ public:
 private:
 	ResRef smokebam;
 	tick_t timeStartStep = 0;
+	// simulation ticks this projectile has been updated for; its travel clock (in ms of game
+	// time) derives from it, not from the wall clock (fork/ARCHITECTURE.md, S2)
+	unsigned int simTicks = 0;
+	tick_t SimMilliseconds() const;
 	//attributes from moveable object
 	orient_t Orientation = S;
 	orient_t NewOrientation = S;

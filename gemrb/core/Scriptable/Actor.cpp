@@ -1569,7 +1569,15 @@ static int IsClassFromName(const std::string& name)
 
 GEM_EXPORT void UpdateActorConfig()
 {
-	CFGCache.critHitShake = core->GetDictionary().Get("Critical Hit Screen Shake", 1);
+	// the options the rules read are game state (fork/ARCHITECTURE.md, S2): an options change
+	// reaches the rules by being copied into the game here
+	Game* game = core->GetGame();
+	if (game) {
+		game->ruleOptions = Game::RuleOptions::FromConfig();
+	}
+	const Game::RuleOptions options = game ? game->ruleOptions : Game::RuleOptions::FromConfig();
+
+	CFGCache.critHitShake = options.critHitShake;
 
 	unsigned int effectTextLevel = core->GetDictionary().Get("Effect Text Level", 0);
 	core->SetFeedbackLevel(effectTextLevel);
@@ -1580,31 +1588,32 @@ GEM_EXPORT void UpdateActorConfig()
 	if (!(effectTextLevel & FT_SELECTION)) CFGCache.selectionSndFreq = 0;
 	if (!(effectTextLevel & FT_ACTIONS)) CFGCache.commandSndFreq = 0;
 
-	CFGCache.boredTimeout = core->GetDictionary().Get("Bored Timeout", 3000);
+	CFGCache.boredTimeout = options.boredTimeout;
 	CFGCache.footstepSnds = core->GetDictionary().Get("Footsteps", 1);
 	CFGCache.warCries = core->GetDictionary().Get("Attack Sounds", 1);
-	CFGCache.preferSneakAttack = core->GetDictionary().Get("3E Thief Sneak Attack", 0);
+	CFGCache.preferSneakAttack = options.preferSneakAttack;
 
 	//Handle Game Difficulty and Nightmare Mode
 	// iwd2 had it saved in the GAM, iwd1 only relied on the ini value
-	bool nightMare = core->GetDictionary().Get("Nightmare Mode", 0);
+	bool nightMare = options.nightmareMode;
 
 	auto& vars = core->GetDictionary();
-	Game* game = core->GetGame();
 	if (nightMare || (game && game->HOFMode)) {
 		CFGCache.gameDifficulty = Difficulty::Insane;
 		if (game) game->HOFMode = true;
 		// also set it for GUIOPT
 		vars.Set("Difficulty Level", UnderType(Difficulty::Hard));
+		if (game) game->ruleOptions.difficultyLevel = UnderType(Difficulty::Hard);
 	} else {
-		int diff = core->GetDictionary().Get("Difficulty Level", 0);
+		int diff = int(options.difficultyLevel);
 		CFGCache.gameDifficulty = Difficulty(++diff); // slider starts at 0, real levels at 1
 	}
-	ieDword newMode = core->GetDictionary().Get("Story Mode", 0);
+	ieDword newMode = options.storyMode;
 	if (newMode != CFGCache.storyMode) {
 		if (newMode) {
 			CFGCache.gameDifficulty = Difficulty::Easy;
 			vars.Set("Difficulty Level", UnderType(Difficulty::Default));
+			if (game) game->ruleOptions.difficultyLevel = UnderType(Difficulty::Default);
 
 			// add all the immunities and bonuses to party
 			for (int i = 0; game && i < game->GetPartySize(false); i++) {
@@ -1627,7 +1636,7 @@ GEM_EXPORT void UpdateActorConfig()
 	CFGCache.difficultySaveMod = gamedata->GetDifficultyMod(3, CFGCache.gameDifficulty);
 
 	// iwd has a config option for leniency
-	CFGCache.noExtraDifficultyDmg = core->GetDictionary().Get("Suppress Extra Difficulty Damage", 0);
+	CFGCache.noExtraDifficultyDmg = options.suppressExtraDifficultyDamage;
 	CFGCache.translucentShadows = core->GetDictionary().Get("Translucent Shadows", 0);
 }
 
@@ -4689,7 +4698,8 @@ void Actor::PlayWalkSound()
 	int chosenWalkSnd = anims->GetWalkSoundCount();
 	if (!chosenWalkSnd) return;
 
-	chosenWalkSnd = core->Roll(1, chosenWalkSnd, -1);
+	// cosmetic: footsteps are timed by the wall clock
+	chosenWalkSnd = CosmeticRoll(1, chosenWalkSnd, -1);
 	ResRef walkSound = anims->GetWalkSound();
 	ResRef Sound = area->ResolveTerrainSound(walkSound, Pos);
 	if (Sound.IsEmpty()) Sound = walkSound;
@@ -5664,7 +5674,7 @@ void Actor::Die(Scriptable* killer, bool grantXP)
 	//remove IDLE so the actor gets a chance to die properly
 	InternalFlags &= ~IF_IDLE;
 
-	ieDword gore = core->GetDictionary().Get("Gore", 0);
+	bool gore = core->GetGame()->ruleOptions.gore;
 	if (LastDamageType & DAMAGE_CHUNKING && gore) {
 		ChunkActor(this);
 	} else if (GetStance() != IE_ANI_DIE) {
@@ -7914,15 +7924,21 @@ void Actor::UpdateActorState()
 		DisplayHeadHPRatio();
 	}
 
-	const auto& anim = currentStance.anim;
+	// Animation timing that matters to the rules runs on the simulation's stance clock
+	// (fork/ARCHITECTURE.md, S2): the frame is the number of ticks the stance has played,
+	// scaled by the animation's frame rate, so the attack lands and the stance ends at the same
+	// tick however often (or whether) the actor is drawn. Drawing shows the frame chosen here.
+	const StanceAnimInfo info = GetStanceAnimInfo();
+	const unsigned int frame = GetStanceFrame(info);
 	if (attackProjectile) {
 		// default so that the projectile fires if we dont have an animation for some reason
-		unsigned int frameCount = anim.empty() ? 9 : anim[0].first->GetFrameCount();
-		unsigned int currentFrame = anim.empty() ? 8 : anim[0].first->GetCurrentFrameIndex();
+		unsigned int frameCount = info.valid ? info.frameCount : 9;
+		unsigned int currentFrame = info.valid ? frame : 8;
 
 		//IN BG1 and BG2, this is at the ninth frame... (depends on the combat bitmap, which we don't handle yet)
 		// however some critters don't have that long animations (eg. squirrel 0xC400)
-		if ((frameCount > 8 && currentFrame == 8) || (frameCount <= 8 && currentFrame == frameCount / 2)) {
+		unsigned int hitFrame = frameCount > 8 ? 8 : frameCount / 2;
+		if (currentFrame >= hitFrame) {
 			// using LastTarget so multiattack actors do stop if scripts instruct them to
 			// LastTargetPersistent fixed the fact that you could get an "x: (critical) hit" combat message, but then
 			// no damage if the target was gone or reset. However at the same time it means we could continue
@@ -7934,7 +7950,7 @@ void Actor::UpdateActorState()
 		}
 	}
 
-	if (anim.empty()) {
+	if (!info.valid) {
 		// try auto-switching to a valid stance or a fall back instead of staying invisible
 		const CharAnimations* ca = GetAnims();
 		if (ca && ca->autoSwitchOnEnd) {
@@ -7946,25 +7962,14 @@ void Actor::UpdateActorState()
 		return;
 	}
 
-	auto first = anim[0].first;
-
-	if (first->endReached) {
-		// possible stance change
-		if (HandleActorStance()) {
-			// restart animation for next time it is needed
-			first->endReached = false;
-			first->SetFrame(0);
-
-			auto firstShadow = currentStance.shadow.empty() ? nullptr : currentStance.shadow[0].first;
-			if (firstShadow) {
-				firstShadow->endReached = false;
-				firstShadow->SetFrame(0);
-			}
-		}
+	bool endReached = info.once && frame >= info.frameCount;
+	if (endReached) {
+		// possible stance change (which restarts the stance clock)
+		HandleActorStance();
 	} else {
 		// check if walk sounds need to be played
 		// dialog, pause game
-		if (!(core->GetGameControl()->GetDialogueFlags() & (DF_IN_DIALOG | DF_FREEZE_SCRIPTS))) {
+		if (!(core->GetGameControl() && core->GetGameControl()->GetDialogueFlags() & (DF_IN_DIALOG | DF_FREEZE_SCRIPTS))) {
 			// footsteps option set, stance
 			if (CFGCache.footstepSnds && GetStance() == IE_ANI_WALK) {
 				PlayWalkSound();
@@ -7972,7 +7977,51 @@ void Actor::UpdateActorState()
 		}
 	}
 
+	// immobile actors keep showing their current frame; an ended one-shot stays at its end
+	if (!Immobile() && !(info.once && GetStanceFrame(info) >= info.frameCount)) {
+		AdvanceStanceClock();
+	}
+
 	UpdateModalState(game->GameTime);
+}
+
+Actor::StanceAnimInfo Actor::GetStanceAnimInfo()
+{
+	StanceAnimInfo info;
+	simAnimArea = Region();
+	if (!anims) {
+		return info;
+	}
+	const auto* parts = anims->GetAnimation(GetStance(), GetOrientation());
+	if (!parts || parts->empty() || !parts->at(0)) {
+		return info;
+	}
+	const auto& main = parts->at(0);
+	info.valid = main->GetFrameCount() > 0;
+	info.frameCount = main->GetFrameCount();
+	info.fpsMilli = static_cast<uint32_t>(main->fps * 1000.0F + 0.5F);
+	info.once = bool(main->flags & Animation::Flags::Once);
+	simAnimArea = main->animArea;
+	return info;
+}
+
+unsigned int Actor::GetStanceFrame(const StanceAnimInfo& info) const
+{
+	// in ticks of the default rate: game speed changes play animations faster or slower,
+	// but every peer sees the same frame at the same tick
+	uint64_t milliFrames = uint64_t(GetStanceTicks()) * info.fpsMilli;
+	return static_cast<unsigned int>(milliFrames / (uint64_t(core->Time.defaultTicksPerSec) * 1000));
+}
+
+Region Actor::SimRegion() const
+{
+	if (simAnimArea.size.IsInvalid()) {
+		return Region(Pos, Size());
+	}
+	Region box = simAnimArea;
+	box.x += Pos.x;
+	box.y += Pos.y - GetElevation();
+	return box;
 }
 
 void Actor::UpdateModalState(ieDword gameTime)
@@ -8446,7 +8495,21 @@ bool Actor::AdvanceAnimations()
 	auto firstShadow = currentStance.shadow.empty() ? nullptr : currentStance.shadow[0].first;
 
 	// advance first (main) animation by one frame (in sync)
-	if (Immobile()) {
+	if (bool(first->flags & Animation::Flags::Once) && stanceID != IE_ANI_TWITCH && first->GetFrameCount()) {
+		// one-shot stances (attacks, damage, ...) show the frame of the simulation's stance clock
+		// (fork/ARCHITECTURE.md, S2); twitching (dead) keeps the last frame GetAnimation() set
+		StanceAnimInfo info;
+		info.fpsMilli = static_cast<uint32_t>(first->fps * 1000.0F + 0.5F);
+		unsigned int frame = GetStanceFrame(info);
+		Animation::index_t lastFrame = first->GetFrameCount() - 1;
+		first->SetFrame(static_cast<Animation::index_t>(std::min<unsigned int>(frame, lastFrame)));
+		first->endReached = frame > lastFrame;
+		if (firstShadow && firstShadow->GetFrameCount()) {
+			Animation::index_t lastShadow = firstShadow->GetFrameCount() - 1;
+			firstShadow->SetFrame(static_cast<Animation::index_t>(std::min<unsigned int>(frame, lastShadow)));
+			firstShadow->endReached = frame > lastShadow;
+		}
+	} else if (Immobile()) {
 		// update animation, continue last-displayed frame
 		first->LastFrame();
 		if (firstShadow) {
@@ -8863,7 +8926,8 @@ bool Actor::HandleActorStance()
 		ca->autoSwitchOnEnd = false;
 		return true;
 	}
-	int x = CosmeticRAND(0, 24);
+	// runs in the simulation tick (fork/ARCHITECTURE.md, S2), so the simulation RNG
+	int x = RAND(0, 24);
 	if ((stanceID == IE_ANI_AWAKE) && !x) {
 		SetStance(IE_ANI_HEAD_TURN);
 		return true;

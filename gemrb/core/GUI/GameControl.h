@@ -164,8 +164,10 @@ public:
 	TargetMode GetTargetMode() const { return targetMode; }
 	bool SetScreenFlags(ScreenFlags value, BitOp mode);
 	void SetDialogueFlags(unsigned int value, BitOp mode);
-	EnumBitset<ScreenFlags> GetScreenFlags() const { return screenFlags; }
-	int GetDialogueFlags() const { return DialogueFlags; }
+	// the pause (DF_FREEZE_SCRIPTS) and cutscene bits are the game's (fork/ARCHITECTURE.md, S2):
+	// these read and write them there while a game exists
+	EnumBitset<ScreenFlags> GetScreenFlags() const;
+	int GetDialogueFlags() const;
 	bool InDialog() const { return DialogueFlags & DF_IN_DIALOG; }
 	void SetDisplayText(const String& text, unsigned int time);
 	void SetDisplayText(HCStrings text, unsigned int time);

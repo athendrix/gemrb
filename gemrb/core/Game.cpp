@@ -13,6 +13,7 @@
 #include "Determinism.h"
 #include "DisplayMessage.h"
 #include "GameData.h"
+#include "GlobalTimer.h"
 #include "IniSpawn.h"
 #include "Interface.h"
 #include "Map.h"
@@ -77,6 +78,8 @@ Game::Game(void)
 	}
 	// a game being built (loaded or new) already rolls for its contents
 	RNG::SetSimulation(&simRNG);
+
+	ruleOptions = RuleOptions::FromConfig();
 
 	SetScript(core->GlobalScript, 0);
 	weather = std::make_unique<Particles>(200);
@@ -1442,6 +1445,23 @@ void Game::AddGold(int add)
 	}
 }
 
+Game::RuleOptions Game::RuleOptions::FromConfig()
+{
+	const auto& vars = core->GetDictionary();
+	RuleOptions options;
+	options.difficultyLevel = vars.Get("Difficulty Level", 0);
+	options.nightmareMode = vars.Get("Nightmare Mode", 0);
+	options.storyMode = vars.Get("Story Mode", 0);
+	options.healPartyOnRest = vars.Get("Heal Party on Rest", 0);
+	options.suppressExtraDifficultyDamage = vars.Get("Suppress Extra Difficulty Damage", 0);
+	options.preferSneakAttack = vars.Get("3E Thief Sneak Attack", 0);
+	options.critHitShake = vars.Get("Critical Hit Screen Shake", 1);
+	options.gore = vars.Get("Gore", 0);
+	options.detailLevel = vars.Get("Detail Level", 0);
+	options.boredTimeout = vars.Get("Bored Timeout", 3000);
+	return options;
+}
+
 //later this could be more complicated
 void Game::AdvanceTime(ieDword add, bool fatigue)
 {
@@ -1450,19 +1470,23 @@ void Game::AdvanceTime(ieDword add, bool fatigue)
 	ieDword hours = GameTime / core->Time.hour_size;
 	GameTime += add;
 	// if rest until healed is in action, skip most of this function
-	bool healOnly = core->GetDictionary().Get("Heal Party on Rest", 0) == 99;
+	bool healOnly = restingUntilHealed;
 
 	ieDword hours2 = GameTime / core->Time.hour_size;
 	Map* map = GetCurrentArea();
 	if (hours != hours2 && !healOnly) {
 		//asking for a new weather when the hour changes
 		WeatherBits &= ~WB_HASWEATHER;
-		//update clock display
-		core->GetGUIScriptEngine()->RunFunction("Clock", "UpdateClock");
+		//update clock display (presentation: skipped when there are no GUI scripts, as headless)
+		if (core->GetGUIScriptEngine()) {
+			core->GetGUIScriptEngine()->RunFunction("Clock", "UpdateClock");
+		}
 		// also check if any item expired and should get removed
-		const auto& actors = map->GetAllActors();
-		for (auto& actor : actors) {
-			actor->inventory.CheckExpiry(hours2);
+		// (in every loaded area, not only the one shown, fork/ARCHITECTURE.md S2)
+		for (const Map* map : Maps) {
+			for (auto& actor : map->GetAllActors()) {
+				actor->inventory.CheckExpiry(hours2);
+			}
 		}
 
 		// check for day/night transitions
@@ -1629,6 +1653,9 @@ void Game::UpdateScripts()
 	for (size_t idx = 0; idx < Maps.size(); idx++) {
 		Maps[idx]->UpdateScripts();
 	}
+	if (Map* shown = GetCurrentArea()) {
+		if (!paused) shown->UpdateShownArea();
+	}
 
 	bool combatEnded = false;
 	if (PartyAttack) {
@@ -1674,7 +1701,9 @@ void Game::UpdateScripts()
 	if (EveryoneDead()) {
 		//don't check it any more
 		protagonist = ProtagonistMode::No;
-		core->GetGUIScriptEngine()->RunFunction("GUIWORLD", "DeathWindow");
+		if (core->GetGUIScriptEngine()) {
+			core->GetGUIScriptEngine()->RunFunction("GUIWORLD", "DeathWindow");
+		}
 		// That's for BG as the action bars to the left and right remain visible.
 		core->ToggleViewsEnabled(false, "NOT_DLG");
 		return;
@@ -1682,9 +1711,59 @@ void Game::UpdateScripts()
 
 	if (PartyOverflow()) {
 		partysize = 0;
-		core->GetGUIScriptEngine()->RunFunction("PartyReform", "OpenReformPartyWindow");
+		if (core->GetGUIScriptEngine()) {
+			core->GetGUIScriptEngine()->RunFunction("PartyReform", "OpenReformPartyWindow");
+		}
 		return;
 	}
+}
+
+bool Game::SimulationTick()
+{
+	GlobalTimer& timer = core->timer;
+	// fades and shakes advance also while paused, as they did with the wall clock
+	timer.SimTick();
+
+	if (paused) {
+		//this measures time spent in the game (including pauses)
+		RealTime++;
+		return false;
+	}
+
+	// don't update scripts if we're fading in or out or shaking the screen
+	if (timer.HoldsScripts()) {
+		for (size_t idx = 0; idx < Maps.size(); ++idx) {
+			if (!timer.IsFadingTo()) Maps[idx]->UpdateFog(); // needed eg. when meeting Yoshimo for the first time
+			if (timer.IsShaking()) Maps[idx]->UpdateProjectiles(); // needed when Lothar is destroying the wall
+		}
+		RealTime++;
+		return false;
+	}
+
+	// every loaded area, not only the one shown (the original engine updated the current area
+	// only); by index, as effects can load areas
+	for (size_t idx = 0; idx < Maps.size(); ++idx) {
+		Maps[idx]->UpdateFog();
+	}
+	for (size_t idx = 0; idx < Maps.size(); ++idx) {
+		Maps[idx]->UpdateEffects();
+	}
+	for (size_t idx = 0; idx < Maps.size(); ++idx) {
+		Maps[idx]->UpdateProjectiles();
+	}
+
+	//this measures in-world time (affected by effects, actions, etc)
+	AdvanceTime(1);
+	// drop an area comment, party oneliner or initiate party banter (with Interact)
+	// party comments have a priority, but they happen half of the time, at most
+	if (!CheckPartyBanter()) {
+		CheckAreaComment();
+	}
+	CheckBored();
+
+	RealTime++;
+	UpdateScripts();
+	return true;
 }
 
 void Game::SetTimedEvent(EventHandler func, int count)
@@ -1948,7 +2027,7 @@ bool Game::RestParty(RestChecks checks, int dream, int hp)
 	}
 
 	// rest once
-	ieDword restUntilHealed = core->GetDictionary().Get("Heal Party on Rest", 0);
+	ieDword restUntilHealed = ruleOptions.healPartyOnRest;
 	ieDword allowRepeatedRests = restUntilHealed && !(checks & RestChecks::NoRepeats);
 	bool interrupted = false;
 	int hours = 8;
@@ -1963,12 +2042,12 @@ bool Game::RestParty(RestChecks checks, int dream, int hp)
 	} else if (!interrupted) { // someone still needs healing
 		int hours2 = 8;
 		// skip further checks and avoid repeated movie play in areas with day/night movies
-		core->GetDictionary().Set("Heal Party on Rest", 99);
+		restingUntilHealed = true;
 		while (RestPartyInternal(RestChecks::NoCheck, hp, hours2)) {
 			hours += 8;
 			hours2 = 8;
 		}
-		core->GetDictionary().Set("Heal Party on Rest", restUntilHealed);
+		restingUntilHealed = false;
 		// fake a proper time transition to trigger any day/night changes without wasting more time
 		GameTime -= 8 * core->Time.hour_size;
 		AdvanceTime(8 * core->Time.hour_size);
@@ -2488,7 +2567,7 @@ void Game::ResetPartyCommentTimes() const
 // this function is deliberately called only for normal passage of time
 void Game::CheckBored()
 {
-	static int boredTimeout = core->GetDictionary().Get("Bored Timeout", 3000);
+	int boredTimeout = int(ruleOptions.boredTimeout);
 	if (!boredTimeout) return;
 	if (core->InCutSceneMode()) return;
 

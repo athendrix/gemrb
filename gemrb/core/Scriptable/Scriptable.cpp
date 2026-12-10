@@ -233,7 +233,8 @@ void Scriptable::TickScripting()
 		if (!map) return true;
 		if (!actor) return map->IsExplored(pos); // limit also by circle size?
 		// check all four corners, since actors can be bigger than a fog cell
-		Region rgn = actor->DrawingRegion();
+		// SimRegion(): DrawingRegion() changes only when drawn (fork/ARCHITECTURE.md, S2)
+		Region rgn = actor->SimRegion();
 		Point vert = rgn.Maximum();
 		if (map->IsExplored(vert)) return true;
 		vert.y = rgn.y;
@@ -256,7 +257,7 @@ void Scriptable::TickScripting()
 		bool forced = actor->GetSafeStat(IE_MC_FLAGS) & MC_IGNORE_INHIBIT_AI || actor->GetSafeStat(IE_ENABLEOFFSCREENAI);
 		if (!forced) {
 			Actor::stat_t ea = actor->GetSafeStat(IE_EA);
-			if (ea > EA_CONTROLLABLE && ea < EA_EVILCUTOFF && (!explored || !actor->DrawingRegion().IntersectsRegion(vp))) {
+			if (ea > EA_CONTROLLABLE && ea < EA_EVILCUTOFF && (!explored || !actor->SimRegion().IntersectsRegion(vp))) {
 				return;
 			}
 		}
@@ -286,11 +287,9 @@ void Scriptable::TickScripting()
 
 void Scriptable::ExecuteScript(int scriptCount)
 {
-	const GameControl* gc = core->GetGameControl();
-
 	// area scripts still run for at least the current area, in bg1 (see ar2631, confirmed by testing)
 	// but not in bg2 (kill Abazigal in ar6005)
-	if (gc->GetScreenFlags().Test(ScreenFlags::Cutscene)) {
+	if (core->GetGame()->InCutscene()) {
 		if (!(core->HasFeature(GFFlags::CUTSCENE_AREASCRIPTS) && (Type == ST_AREA || Type == ST_PROXIMITY))) {
 			return;
 		}
@@ -323,6 +322,9 @@ void Scriptable::ExecuteScript(int scriptCount)
 	if (UnselectableTimer && (UnselectableType & 1) == 0) {
 		if (!act || !act->InParty || act->GetName() != u"Edwin") return;
 	}
+
+	// dialogue state is still GameControl's (an S3 topic)
+	const GameControl* gc = core->GetGameControl();
 
 	// don't run if the final dialog action queue is still playing out (we're already out of dialog!)
 	// currently limited with GFFlags::CUTSCENE_AREASCRIPTS and to area scripts, to minimize risk into known test cases

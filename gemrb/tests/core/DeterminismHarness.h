@@ -14,24 +14,36 @@
 #include "../../core/Game.h"
 #include "../../core/GameData.h"
 #include "../../core/GameScript/GameScript.h"
+#include "../../core/GlobalTimer.h"
 #include "../../core/Map.h"
 #include "../../core/RNG.h"
 #include "../../core/SaveGameMgr.h"
 #include "../../core/Scriptable/Actor.h"
 #include "../../core/StateHash.h"
 
+#include <chrono>
+#include <functional>
 #include <gtest/gtest.h>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace GemRB {
 namespace DeterminismHarness {
 
-	/** A command: at the start of tick `tick`, party member `pc` (party order) is given `action`. */
+	/**
+	 * A command: at the start of tick `tick`, party member `pc` (party order) is given `action`.
+	 * With a target (a scripting name in the party member's area), the action is aimed at that
+	 * actor directly, as the GUI does for clicks (e.g. "NIDSpecial3()" is the attack click).
+	 */
 	struct Command {
 		unsigned int tick;
 		size_t pc;
 		std::string action;
+		std::string target;
+
+		Command(unsigned int tick, size_t pc, std::string action, std::string target = {})
+			: tick(tick), pc(pc), action(std::move(action)), target(std::move(target)) {}
 	};
 
 	struct Scenario {
@@ -40,6 +52,12 @@ namespace DeterminismHarness {
 		unsigned int checkpointEvery = 25;
 		// hash after every tick too, to show hashing has no side effects
 		bool hashEveryTick = false;
+		// presentation updates ("frames") between two ticks: none at all is a headless server
+		unsigned int framesPerTick = 0;
+		// real time spent before each frame, so frames see wall-clock time pass
+		unsigned int msPerFrame = 0;
+		// runs on the freshly loaded game, before the first tick
+		std::function<void(Game*)> setup;
 	};
 
 	struct Checkpoint {
@@ -75,52 +93,49 @@ namespace DeterminismHarness {
 		const Actor* protagonist = game->GetPC(0, false);
 		Map* area = protagonist ? game->GetMap(protagonist->AreaName, true) : nullptr;
 		if (!area) return nullptr;
-		// Map::InitActors() skips this with UseAsLibrary (as the tests run), so do it here
-		for (int i = 0; i < area->GetActorCount(true); ++i) {
-			area->AddActor(area->GetActor(i, true), true);
-		}
 
-		// Game::AdvanceTime() calls the GUI script "Clock" on every hour boundary, and there is
-		// no GUI script engine in the tests: start just past a boundary so a run never reaches
-		// the next one (an hour is 4500 ticks)
-		const ieDword hour = core->Time.hour_size;
-		game->GameTime = (game->GameTime / hour) * hour + 1;
+		// a new game starts paused until the loading screen closes; the player starts playing
+		game->SetPaused(false);
 		return game;
 	}
 
 	/**
-	 * One simulation tick, the game part of GlobalTimer::Update() + Interface::GameLoop()
-	 * without the wall clock, fades, GUI or drawing: area fog, effects and projectiles of the
-	 * current area, game time, party banter and comments, then every script and actor.
+	 * What the presentation does between ticks, without a renderer: the viewport pan and screen
+	 * shake, and the per-frame updates Map::DrawMap() makes for the shown area (actor animations
+	 * and their visual effects). None of it may change the simulation.
+	 */
+	inline void PresentFrame(Game* game)
+	{
+		core->timer.UpdatePresentation();
+		Map* area = game->GetCurrentArea();
+		if (!area) return;
+		for (Actor* actor : area->GetAllActors()) {
+			actor->UpdateDrawingState();
+		}
+	}
+
+	/**
+	 * One simulation tick. The harness plays a player who never pauses and at once dismisses
+	 * whatever pauses the game for the GUI (script pauses for text screens and the like).
 	 */
 	inline void Tick(Game* game)
 	{
-		// The harness plays a player who never pauses and dismisses at once whatever the
-		// scripts pause for: the demo area's OnCreation runs IncrementChapter(), whose
-		// TextScreen() pauses until the GUI closes the chapter screen. Pause still lives in
-		// GameControl, not in the simulation (an S3 topic).
-		core->SetPause(PauseState::Off, PF_QUIET | PF_FORCED);
-
-		Map* map = game->GetCurrentArea();
-		map->UpdateFog();
-		map->UpdateEffects();
-		map->UpdateProjectiles();
-		game->AdvanceTime(1);
-		if (!game->CheckPartyBanter()) {
-			game->CheckAreaComment();
-		}
-		game->CheckBored();
-		game->RealTime++;
-		game->UpdateScripts();
+		game->SetPaused(false);
+		game->SimulationTick();
 	}
 
-	inline std::vector<Checkpoint> Run(const Scenario& scenario)
+	/** Runs scenario on a fresh demo game; afterTick, if given, sees every tick's end. */
+	inline std::vector<Checkpoint> Run(const Scenario& scenario, const std::function<void(unsigned int)>& afterTick = nullptr)
 	{
 		std::vector<Checkpoint> checkpoints;
 		Game* game = LoadDemoGame();
 		if (!game) {
 			ADD_FAILURE() << "could not load the demo game";
 			return checkpoints;
+		}
+
+		if (scenario.setup) {
+			scenario.setup(game);
 		}
 
 		auto record = [&](unsigned int tick) {
@@ -138,11 +153,30 @@ namespace DeterminismHarness {
 					ADD_FAILURE() << "no party member " << cmd.pc << " for " << cmd.action;
 					continue;
 				}
-				pc->CommandActor(GenerateAction(cmd.action));
+				if (cmd.target.empty()) {
+					pc->CommandActor(GenerateAction(cmd.action));
+					continue;
+				}
+				Actor* target = pc->GetCurrentArea()->GetActor(ieVariable(cmd.target), 0);
+				if (!target) {
+					ADD_FAILURE() << "no target " << cmd.target << " for " << cmd.action;
+					continue;
+				}
+				pc->CommandActor(GenerateActionDirect(cmd.action, target));
 			}
 
 			Tick(game);
 
+			for (unsigned int frame = 0; frame < scenario.framesPerTick; ++frame) {
+				if (scenario.msPerFrame) {
+					std::this_thread::sleep_for(std::chrono::milliseconds(scenario.msPerFrame));
+				}
+				PresentFrame(game);
+			}
+
+			if (afterTick) {
+				afterTick(tick);
+			}
 			if (scenario.hashEveryTick) {
 				ComputeStateHash(*game);
 			}

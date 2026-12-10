@@ -526,6 +526,8 @@ public:
 	std::vector<ieDword> spellStates;
 
 	Region drawingRegion;
+	// the stance animation's frame area (relative to Pos), set from the metadata each tick
+	Region simAnimArea;
 
 private:
 	String LongName;
@@ -595,6 +597,21 @@ private:
 
 	bool AdvanceAnimations();
 	void UpdateDrawingRegion();
+	/** The simulation's view of the current stance animation (fork/ARCHITECTURE.md, S2). */
+	struct StanceAnimInfo {
+		bool valid = false;
+		uint16_t frameCount = 0;
+		// frames per second in thousandths, so frame math stays in integers
+		uint32_t fpsMilli = 15000;
+		bool once = false;
+	};
+	/**
+	 * Looks up frame count and rate of the current stance and orientation in the animation
+	 * metadata. Also sets CharAnimations' autoSwitchOnEnd/nextStanceID for that stance.
+	 */
+	StanceAnimInfo GetStanceAnimInfo();
+	/** Animation frame the stance clock is at for info (unclamped). */
+	unsigned int GetStanceFrame(const StanceAnimInfo& info) const;
 	/* applies modal spell etc, if needed */
 	void UpdateModalState(ieDword gameTime);
 
@@ -899,6 +916,12 @@ public:
 	/* update internal per frame state and return true if state is suitable for drawing the actor */
 	bool UpdateDrawingState();
 	Region DrawingRegion() const override;
+	/**
+	 * The area the actor's current stance animation can cover, from the animation metadata
+	 * (all frames, not the shown one): the simulation's stand-in for DrawingRegion(), which
+	 * only drawing updates.
+	 */
+	Region SimRegion() const;
 	int GetElevation() const;
 	bool ShouldDrawReticle() const;
 	void DoStep(unsigned int newWalkScale, ieDword time = 0) override;

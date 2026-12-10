@@ -6539,9 +6539,8 @@ void GameScript::BreakInstants(Scriptable* Sender, Holder<Action> /*parameters*/
 //an interesting improvement would be to pause game for a given duration
 void GameScript::PauseGame(Scriptable* Sender, Holder<Action> /*parameters*/)
 {
-	GameControl* gc = core->GetGameControl();
-	if (gc) {
-		gc->SetDialogueFlags(DF_FREEZE_SCRIPTS, BitOp::OR);
+	core->GetGame()->SetPaused(true);
+	if (core->GetGameControl()) {
 		displaymsg->DisplayConstantString(HCStrings::ScriptPaused, GUIColors::RED);
 	}
 	// releasing this action allows actions to continue executing,

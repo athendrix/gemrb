@@ -58,6 +58,9 @@ enum class MovementState {
 class GEM_EXPORT Movable : public Selectable {
 private: // these seem to be sensitive, so get protection
 	unsigned char StanceID = 0;
+	// simulation ticks the current stance's animation has played (fork/ARCHITECTURE.md, S2);
+	// restarts when the stance changes or a one-shot stance (attack, damage, ...) is set again
+	ieDword stanceTicks = 0;
 	orient_t Orientation = S;
 	orient_t NewOrientation = S;
 	std::array<ieWord, 3> AttackMovements = { 100, 0, 0 };
@@ -161,6 +164,12 @@ public:
 		return StanceID;
 	}
 
+	/** Simulation ticks the current stance animation has played. */
+	ieDword GetStanceTicks() const { return stanceTicks; }
+	/** Advances the stance clock by one tick (Actor::UpdateActorState()). */
+	void AdvanceStanceClock() { ++stanceTicks; }
+	/** Stances whose animation plays once and then ends (attacks, damage, death, ...). */
+	static bool IsOneShotStance(unsigned int stance);
 	void SetStance(unsigned int arg);
 	void SetStanceDirect(unsigned int arg);
 	void SetOrientation(orient_t value, bool slow);

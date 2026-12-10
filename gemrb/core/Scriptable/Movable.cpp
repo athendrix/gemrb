@@ -41,8 +41,36 @@ Point Movable::GetMostLikelyPosition() const
 	return Destination;
 }
 
+bool Movable::IsOneShotStance(unsigned int stance)
+{
+	// the stances CharAnimations::GetAnimation() gives Animation::Flags::Once
+	switch (stance) {
+		case IE_ANI_DAMAGE:
+		case IE_ANI_SLEEP:
+		case IE_ANI_TWITCH:
+		case IE_ANI_DIE:
+		case IE_ANI_PST_START:
+		case IE_ANI_HEAD_TURN:
+		case IE_ANI_CONJURE:
+		case IE_ANI_SHOOT:
+		case IE_ANI_ATTACK:
+		case IE_ANI_ATTACK_JAB:
+		case IE_ANI_ATTACK_SLASH:
+		case IE_ANI_ATTACK_BACKSLASH:
+		case IE_ANI_EMERGE:
+		case IE_ANI_GET_UP:
+			return true;
+		default:
+			return false;
+	}
+}
+
 void Movable::SetStanceDirect(unsigned int arg)
 {
+	// a new stance, or a new swing/hit/..., starts its animation from the beginning
+	if (arg != StanceID || IsOneShotStance(arg)) {
+		stanceTicks = 0;
+	}
 	StanceID = static_cast<unsigned char>(arg);
 }
 
