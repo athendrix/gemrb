@@ -130,6 +130,7 @@ TEST(CommandQueue, OrdersByTickSeatAndSequence)
 
 	#include "../../core/Determinism.h"
 	#include "../../core/GUI/GameControl.h"
+	#include "../../includes/ie_stats.h"
 
 namespace GemRB {
 
@@ -338,6 +339,39 @@ TEST_F(CommandTest, RecordedCommandsReplay)
 	EXPECT_NE(original.back().hash, idle.back().hash);
 }
 
+// which scripts run must not depend on where the local camera looks: neutral creatures used to
+// skip their AI while off screen (without the START_ACTIVE feature; the demo has it), now while
+// the party does not see them (the demo's riddler diverged at tick 15 before)
+TEST_F(CommandTest, ScriptsDoNotDependOnTheCamera)
+{
+	const bool startActive = core->HasFeature(GFFlags::START_ACTIVE);
+	core->ClearFeature(GFFlags::START_ACTIVE);
+
+	auto scenario = ClickScenario();
+	scenario.setup = nullptr;
+	scenario.verifyBetweenTicks = false;
+	scenario.ticks = 300;
+	auto onParty = scenario;
+	onParty.setup = [](Game* game) {
+		// on the demo's neutral riddler, by the party
+		core->GetGameControl()->MoveViewportTo(game->GetCurrentArea()->GetActor(ieVariable("riddler"), 0)->Pos, true);
+	};
+	auto elsewhere = scenario;
+	elsewhere.setup = [](Game*) {
+		core->GetGameControl()->MoveViewportTo(Point(0, 0), false);
+	};
+	auto riddlerShown = []() {
+		const Actor* riddler = core->GetGame()->GetCurrentArea()->GetActor(ieVariable("riddler"), 0);
+		return riddler && core->GetGameControl()->Viewport().PointInside(riddler->Pos);
+	};
+	const auto a = DeterminismHarness::Run(onParty);
+	EXPECT_TRUE(riddlerShown());
+	const auto b = DeterminismHarness::Run(elsewhere);
+	EXPECT_FALSE(riddlerShown());
+	EXPECT_TRUE(DeterminismHarness::SameRuns(a, b));
+
+	if (startActive) core->SetFeature(GFFlags::START_ACTIVE);
+}
 }
 
 #endif

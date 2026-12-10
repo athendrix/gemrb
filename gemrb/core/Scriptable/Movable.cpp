@@ -874,8 +874,9 @@ void Movable::RandomWalk(bool can_stop, bool run)
 	}
 	// if not continuous random walk, then stops for a while
 	if (can_stop) {
-		Region vp = core->GetGameControl()->Viewport();
-		if (!vp.PointInside(Pos)) {
+		// out of the party's sight (the original: off-screen); party sight, not the local
+		// viewport, so peers agree (fork/ARCHITECTURE.md, S3)
+		if (!area || !area->IsVisible(Pos)) {
 			SetWait(core->Time.defaultTicksPerSec * core->Roll(1, 40, 0));
 			return;
 		}
