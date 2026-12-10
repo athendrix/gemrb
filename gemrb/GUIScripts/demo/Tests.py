@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 
 import GemRB
+from GUIDefines import *
 import GUIClasses
 import inspect
 
@@ -11,7 +12,7 @@ import inspect
 
 # runs individual test groups and keeps score
 def RunTests():
-	groups = [ RunTextAreaTests ]
+	groups = [ RunTextAreaTests, RunRadialMenuTests ]
 
 	successes = 0
 	failures = 0
@@ -179,6 +180,60 @@ def TA_PrependText(TA, name, text, old=-1, expected=-1):
 	new = TA.QueryText ()
 
 	return DisplayTestResult (name, new, expected)
+
+###################################################
+# radial quick menu (GUIScripts/RadialMenu.py): the menu model for the demo's protagonist, pagination,
+# and the window (open, rings, back, close, pause restored)
+
+def RunRadialMenuTests():
+	import RadialMenu
+	results = []
+	pc = 1
+	ring = RadialMenu.TopRing (pc)
+	print ("RadialMenu model:\n" + RadialMenu.DescribeRing (ring))
+	labels = [e.label for e in ring.entries]
+	results.append (DisplayTestResult ("Radial_TopLabels", labels, ["Attack", "Spells", "Abilities", "Items", "Modal", "Quick slots"]))
+	spells = RadialMenu.UsableSpells (pc, False)
+	results.append (DisplayTestResult ("Radial_SpellsEnabled", ring.entries[1].enabled, len(spells) > 0))
+	innates = RadialMenu.UsableSpells (pc, True)
+	results.append (DisplayTestResult ("Radial_AbilitiesEnabled", ring.entries[2].enabled, len(innates) > 0))
+	# no action bar art in the demo: no modal / quick slot wedges
+	results.append (DisplayTestResult ("Radial_NoActionRow", ring.entries[4].enabled or ring.entries[5].enabled, False))
+	page = GemRB.GetRadialPage (9, 1)
+	results.append (DisplayTestResult ("Radial_Page", (page["First"], page["Count"], page["More"], page["Pages"]), (7, 2, True, 2)))
+
+	GemRB.GameSelectPC (pc, True, SELECT_REPLACE)
+	wasPaused = GemRB.GamePause (3, 1)
+	RadialMenu.OpenRadialMenu ()
+	results.append (DisplayTestResult ("Radial_Open", (RadialMenu.IsOpen (), len(RadialMenu.Wedges)), (True, 6)))
+	results.append (DisplayTestResult ("Radial_Paused", bool(GemRB.GamePause (3, 1)), True))
+	# a disabled wedge does nothing; an enabled category opens its ring and B comes back
+	for idx, entry in enumerate (ring.entries):
+		if entry.kind == "ring":
+			RadialMenu.RadialHighlight (idx)
+			RadialMenu.RadialActivate ()
+			results.append (DisplayTestResult ("Radial_Ring" + str(idx), len(RadialMenu.Stack), 2 if entry.enabled else 1))
+			if len(RadialMenu.Stack) > 1:
+				RadialMenu.RadialBack ()
+	results.append (DisplayTestResult ("Radial_Back", (RadialMenu.IsOpen (), len(RadialMenu.Stack)), (True, 1)))
+	RadialMenu.RadialPage (1) # single page: nothing happens
+	results.append (DisplayTestResult ("Radial_SinglePage", len(RadialMenu.Wedges), 6))
+	RadialMenu.RadialBack ()
+	results.append (DisplayTestResult ("Radial_Closed", RadialMenu.IsOpen (), False))
+	results.append (DisplayTestResult ("Radial_PauseRestored", bool(GemRB.GamePause (3, 1)), bool(wasPaused)))
+
+	if GemRB.GetVar ("RadialMenuDemo"):
+		# leave it open for a look (smoke test screenshots)
+		RadialMenu.OpenRadialMenu ()
+		RadialMenu.RadialHighlight (GemRB.GetVar ("RadialMenuDemo") - 1)
+
+	msg = "Testing the radial menu\n"
+	successes = sum (1 for r in results if r[0])
+	failures = len(results) - successes
+	for r in results:
+		msg += r[1]
+	print (msg)
+	return (successes, failures, msg)
 
 ###################################################
 # x family of tests

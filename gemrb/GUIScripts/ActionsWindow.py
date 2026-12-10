@@ -1270,59 +1270,65 @@ def SetupControls (Window, pc, actionOffset, customBar = None):
 		btn = Window.GetControl (i + actionOffset)
 		if not btn:
 			raise RuntimeError("Missing action buttons!")
-
-		action = actionRow[i]
-		action2 = action
-		if action == ACT_NONE:
-			action2 = -1
-
-		btn.SetFlags (IE_GUI_BUTTON_NO_IMAGE | IE_GUI_BUTTON_ALIGN_BOTTOM | IE_GUI_BUTTON_ALIGN_RIGHT, OP_SET)
-		ret = btn.SetActionIcon (globals(), action2, i + 1)
-		if ret is not None:
-			raise RuntimeError("Cannot set action button {} to {}!".format(i, action))
-
-		state = SetupActionButton (pc, action, btn, i, pcStats, invInfo)
-
-		disabledButton = GemRB.GetPlayerStat (pc, IE_DISABLEDBUTTON)
-		disablableAction = (action <= ACT_SKILLS) or (action >= ACT_QSPELL1 and action <= ACT_QSPELL3)
-		# two entries don't match between the effect param and the constants
-		# param          our values
-		# 10 bardsong    ACT_QSLOT4=10  ACT_BARDSONG=20
-		# 14 find traps  ACT_DEFEND=14  ACT_SEARCH=22
-		if disabledButton & (1 << 10) and action == 20:
-			action = 10
-		elif disabledButton & (1 << 14) and action == 22:
-			action = 14
-		if action < 0 or (disablableAction and disabledButton & (1 << action)):
-			state = IE_GUI_BUTTON_DISABLED
-		# also check for when just spellcasting is disabled, without buttons
-		disabledCasting = GemRB.GetPlayerStat (pc, IE_CASTING)
-		if action >= ACT_QSPELL1 and action <= ACT_QSPELL3 and pcStats and disabledCasting & 4: # mage spells
-			# look up what type of a quick spell this is
-			bookType = pcStats["QuickSpellsBookType"][action - ACT_QSPELL1]
-			if bookType > 0:
-				bookType = UnshiftBookType (bookType)
-			if bookType == IE_SPELL_TYPE_WIZARD:
-				state = IE_GUI_BUTTON_DISABLED
-
-		if GameCheck.IsBG1 () and state == IE_GUI_BUTTON_DISABLED:
-			# sigh, the disabled frames in guibtbut are all pressed and fully saturated
-			btn.SetState (IE_GUI_BUTTON_UNPRESSED)
-			btn.SetDisabled (True)
-		else:
-			btn.SetState (state)
-			btn.SetDisabled (False)
-
-		# you have to set this overlay up
-		# this state check looks bizarre, but without it most buttons get misrendered
-		# but let various quick spells handle this themselves
-		if action < ACT_IWDQSPELL and not action in [ACT_QSPELL1, ACT_QSPELL2, ACT_QSPELL3]:
-			btn.EnableBorder (1, state == IE_GUI_BUTTON_DISABLED)
+		SetupActionBarButton (btn, pc, actionRow[i], i, pcStats, invInfo)
 
 	# EE loot row toggle button
 	Button = CurrentWindow.GetControl (63)
 	if Button:
 		Button.OnPress (lambda: GemRB.ConsolidateLoot ())
+
+def SetupActionBarButton (btn, pc, action, i, pcStats, invInfo):
+	"""Sets up btn as button i (0-based) of the action bar, showing action (ACT_*).
+
+	Returns the button state. Also used by the radial menu (RadialMenu.py)."""
+
+	action2 = action
+	if action == ACT_NONE:
+		action2 = -1
+
+	btn.SetFlags (IE_GUI_BUTTON_NO_IMAGE | IE_GUI_BUTTON_ALIGN_BOTTOM | IE_GUI_BUTTON_ALIGN_RIGHT, OP_SET)
+	ret = btn.SetActionIcon (globals(), action2, i + 1)
+	if ret is not None:
+		raise RuntimeError("Cannot set action button {} to {}!".format(i, action))
+
+	state = SetupActionButton (pc, action, btn, i, pcStats, invInfo)
+
+	disabledButton = GemRB.GetPlayerStat (pc, IE_DISABLEDBUTTON)
+	disablableAction = (action <= ACT_SKILLS) or (action >= ACT_QSPELL1 and action <= ACT_QSPELL3)
+	# two entries don't match between the effect param and the constants
+	# param          our values
+	# 10 bardsong    ACT_QSLOT4=10  ACT_BARDSONG=20
+	# 14 find traps  ACT_DEFEND=14  ACT_SEARCH=22
+	if disabledButton & (1 << 10) and action == 20:
+		action = 10
+	elif disabledButton & (1 << 14) and action == 22:
+		action = 14
+	if action < 0 or (disablableAction and disabledButton & (1 << action)):
+		state = IE_GUI_BUTTON_DISABLED
+	# also check for when just spellcasting is disabled, without buttons
+	disabledCasting = GemRB.GetPlayerStat (pc, IE_CASTING)
+	if action >= ACT_QSPELL1 and action <= ACT_QSPELL3 and pcStats and disabledCasting & 4: # mage spells
+		# look up what type of a quick spell this is
+		bookType = pcStats["QuickSpellsBookType"][action - ACT_QSPELL1]
+		if bookType > 0:
+			bookType = UnshiftBookType (bookType)
+		if bookType == IE_SPELL_TYPE_WIZARD:
+			state = IE_GUI_BUTTON_DISABLED
+
+	if GameCheck.IsBG1 () and state == IE_GUI_BUTTON_DISABLED:
+		# sigh, the disabled frames in guibtbut are all pressed and fully saturated
+		btn.SetState (IE_GUI_BUTTON_UNPRESSED)
+		btn.SetDisabled (True)
+	else:
+		btn.SetState (state)
+		btn.SetDisabled (False)
+
+	# you have to set this overlay up
+	# this state check looks bizarre, but without it most buttons get misrendered
+	# but let various quick spells handle this themselves
+	if action < ACT_IWDQSPELL and not action in [ACT_QSPELL1, ACT_QSPELL2, ACT_QSPELL3]:
+		btn.EnableBorder (1, state == IE_GUI_BUTTON_DISABLED)
+	return state
 
 def SetupActionButton (pc, action, btn, i, pcStats, invInfo):
 	global fistDrawn

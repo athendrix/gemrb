@@ -180,6 +180,9 @@ Height=480
 #ControllerSnap=1
 # Centre the view on the party member selected with the bumpers
 #ControllerFollowSelection=1
+# Pause the game while the radial quick menu is open (pad X held, or the keymap.ini "Radial Menu" key);
+# the previous pause state comes back when it closes
+#RadialMenuPause=1
 
 # Vita specific options
 #VitaKeepAspectRatio=1
