@@ -27,6 +27,7 @@
 #include "Scriptable/PCStatStruct.h"
 
 #include <algorithm>
+#include <cstring>
 #include <utility>
 
 namespace GemRB {
@@ -84,6 +85,13 @@ namespace {
 	{
 		h.AddSigned(p.x);
 		h.AddSigned(p.y);
+	}
+
+	void AddFloat(StateHasher& h, float value)
+	{
+		uint32_t bits;
+		std::memcpy(&bits, &value, sizeof(bits));
+		h.Add32(bits);
 	}
 
 	std::string FoldedName(const ieVariable& name)
@@ -428,6 +436,9 @@ namespace {
 		h.Add8(actor.GetStance());
 		h.Add32(actor.GetStanceTicks());
 		h.Add8(uint8_t(actor.GetMovementState()));
+		// S4: the sub-pixel remainder of the walk, by its exact bits (floats are deterministic now)
+		AddFloat(h, actor.GetStepFractionX());
+		AddFloat(h, actor.GetStepFractionY());
 		const Path& path = actor.GetPath();
 		h.Add64(path.currentStep);
 		h.Add64(path.Size());

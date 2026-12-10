@@ -88,7 +88,7 @@ struct StateHashSection {
  *     their depletion flags), pcstats (PCStatsStruct: kills, favourites, quick spells,
  *     weapons, items and slots, iwd2 settings, interactions, happiness; not the portrait
  *     state icons or the sound set), vars (local variables) and runtime (destination,
- *     stance and stance clock, movement state, walk path progress, the pre-rolled saving
+ *     stance and stance clock, movement state, sub-pixel step fraction, walk path progress, the pre-rolled saving
  *     throws, the visual effects in drawing order and the scriptable runtime).
  * - visual effect (ScriptedAnimation): name, sequence flags, orientation, phase, start
  *   delay (frames and ticks waited), ticks the phase has played, explicit duration, active

@@ -97,6 +97,9 @@ protected:
 	int randomWalkCounter = 0;
 
 public:
+	/** The sub-pixel part of the walk not yet spent (simulation state, hashed). */
+	float_t GetStepFractionX() const { return stepFractionX; }
+	float_t GetStepFractionY() const { return stepFractionY; }
 	inline MovementState GetMovementState() const
 	{
 		return movementState;
