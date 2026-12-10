@@ -230,7 +230,7 @@ private:
 	Actor* timestopper = nullptr;
 	ieDword timestopEnd = 0;
 	// the simulation RNG (RAND and friends draw from it while this is the newest Game);
-	// fixed seed in deterministic mode. TODO: not yet stored in saves, see fork/ARCHITECTURE.md
+	// fixed seed in deterministic mode; its state is saved in the save folder's gemrbsim.dat (core/SimulationSave.h)
 	RNG simRNG;
 
 public:
