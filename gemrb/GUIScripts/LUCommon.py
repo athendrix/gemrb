@@ -26,14 +26,6 @@ def GetNextLevelExp (Level, Class):
 	# if you change it, check that all callers can handle it
 	return 0
 
-def XPTable (ClassName):
-	"""X(n) for character levels n = 1, 2, ...: the XPLEVEL.2DA row of a class."""
-
-	Row = CommonTables.NextLevel.GetRowIndex (ClassName)
-	if Row is None:
-		return []
-	return [CommonTables.NextLevel.GetValue (Row, i, GTV_INT) for i in range (CommonTables.NextLevel.GetColumnCount (Row))]
-
 def Multiclass5eClasses (actor):
 	"""The class IDs (in level stat order) of an engine multiclass that levels its classes together
 	(5erules.2da MULTICLASS_TOGETHER), else None."""
@@ -67,12 +59,12 @@ def NextLevelExp5e (actor, LevelDiff = None):
 	if Classes:
 		Levels = [GemRB.GetPlayerStat (actor, stat) for stat in (IE_LEVEL, IE_LEVEL2, IE_LEVEL3)]
 		Level = min(Levels[i] + LevelDiff[i] for i in range(len(Classes)))
-		Table = XPTable (GUICommon.GetClassRowName (Classes[0], "class"))
-		return max(0, Multiclass5e.MulticlassXP (Table, len(Classes), Level + 1, Rules5e.MulticlassXPPercent ()))
+		Table = Rules5e.XPTable (GUICommon.GetClassRowName (Classes[0], "class"))
+		return max(0, Rules5e.LevelRules ().MulticlassXP (Table, len(Classes), Level + 1))
 	Dual = DualClass5eLevels (actor)
 	if Dual:
 		OldClass, OldLevel, NewLevel = Dual
-		return max(0, Multiclass5e.DualClassXP (XPTable (OldClass), OldLevel, NewLevel + LevelDiff[0] + 1))
+		return max(0, Rules5e.LevelRules ().DualClassXP (Rules5e.XPTable (OldClass), OldLevel, NewLevel + LevelDiff[0] + 1))
 	return None
 
 def GetNextLevels (actor, Classes):
@@ -102,8 +94,8 @@ def GetNextLevels (actor, Classes):
 	XP = GemRB.GetPlayerStat (actor, IE_XP)
 	Multi5e = Multiclass5eClasses (actor)
 	if Multi5e:
-		Table = XPTable (GUICommon.GetClassRowName (Multi5e[0], "class"))
-		Target = Multiclass5e.MulticlassLevelForXP (Table, len(Multi5e), XP, Rules5e.MulticlassXPPercent ())
+		Table = Rules5e.XPTable (GUICommon.GetClassRowName (Multi5e[0], "class"))
+		Target = Rules5e.LevelRules ().MulticlassLevelForXP (Table, len(Multi5e), XP)
 		LevelStats = [IE_LEVEL, IE_LEVEL2, IE_LEVEL3]
 		# every class to the same level (never down)
 		for i in range(len(Multi5e)):
@@ -112,7 +104,7 @@ def GetNextLevels (actor, Classes):
 	Dual5e = DualClass5eLevels (actor)
 	if Dual5e:
 		OldClass, OldLevel, NewLevel = Dual5e
-		Level[0] = Multiclass5e.DualClassLevelForXP (XPTable (OldClass), OldLevel, NewLevel, XP)
+		Level[0] = Rules5e.LevelRules ().DualClassLevelForXP (Rules5e.XPTable (OldClass), OldLevel, NewLevel, XP)
 		return Level
 
 	for i in range(NumClasses):

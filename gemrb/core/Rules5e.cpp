@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdlib>
+#include <limits>
 
 namespace GemRB {
 
@@ -96,6 +97,12 @@ FifthEditionRules FifthEditionRules::Load()
 			}
 		} else if (name == "DUALCLASS_5E") {
 			rules.dualClass5e = value != 0;
+		} else if (name == "CHARACTER_LEVEL_CAP") {
+			rules.characterLevelCap = std::max(0, value);
+		} else if (name == "MULTICLASS_TRIPLE_CAP") {
+			rules.multiclassTripleCap = std::max(0, value);
+		} else if (name == "XP_PER_LEVEL_ABOVE_20") {
+			rules.xpPerLevelAbove20 = std::max(0, value);
 		} else if (name == "ADV_ATTACK") {
 			rules.advantageAttackState = value;
 		} else if (name == "DISADV_ATTACK") {
@@ -180,44 +187,68 @@ int FifthEditionRules::ConBonusLevelCap(int tableCap) const
 	return conBonusMaxLevel > 0 ? conBonusMaxLevel : tableCap;
 }
 
-int FifthEditionRules::CharacterLevelXP(const std::vector<int>& xpTable, int characterLevel)
+int FifthEditionRules::CharacterLevelXP(const std::vector<int>& xpTable, int characterLevel) const
 {
 	if (characterLevel <= 1) return 0;
-	if (size_t(characterLevel) > xpTable.size()) return -1;
-	return xpTable[characterLevel - 1];
+	if (characterLevel <= MaxClassLevel) {
+		return size_t(characterLevel) > xpTable.size() ? -1 : xpTable[characterLevel - 1];
+	}
+	// above 20 XPLEVEL.2DA is unreachable on purpose: a fixed increment per level
+	if (xpTable.size() < size_t(MaxClassLevel)) return -1;
+	int64_t step = xpPerLevelAbove20 > 0 ? xpPerLevelAbove20 : int64_t(xpTable[MaxClassLevel - 1]) - xpTable[MaxClassLevel - 2];
+	int64_t xp = xpTable[MaxClassLevel - 1] + std::max<int64_t>(step, 0) * (characterLevel - MaxClassLevel);
+	return int(std::min<int64_t>(xp, std::numeric_limits<int>::max()));
 }
 
-int FifthEditionRules::MulticlassXP(const std::vector<int>& xpTable, int classCount, int classLevel, int percent)
+bool FifthEditionRules::CharacterLevelAllowed(int characterLevel) const
+{
+	return characterLevelCap <= 0 || characterLevel <= characterLevelCap;
+}
+
+int FifthEditionRules::MaxClassLevelOf(int classCount) const
+{
+	classCount = std::max(1, classCount);
+	if (characterLevelCap <= 0) return MaxClassLevel;
+	if (classCount == 3 && multiclassTripleCap > 0) return std::min(multiclassTripleCap, int(MaxClassLevel));
+	return std::min(characterLevelCap / classCount, int(MaxClassLevel));
+}
+
+int FifthEditionRules::LevelUpXP(const std::vector<int>& xpTable, int characterLevel) const
+{
+	if (!CharacterLevelAllowed(characterLevel)) return -1;
+	return CharacterLevelXP(xpTable, characterLevel);
+}
+
+int FifthEditionRules::MulticlassXP(const std::vector<int>& xpTable, int classCount, int classLevel) const
 {
 	classCount = std::max(1, classCount);
 	if (classLevel <= 1) return 0;
-	int characterLevel = classCount * classLevel;
-	if (characterLevel > MaxCharacterLevel) return -1;
-	int full = CharacterLevelXP(xpTable, characterLevel);
+	if (classLevel > MaxClassLevelOf(classCount)) return -1;
+	int full = CharacterLevelXP(xpTable, classCount * classLevel);
 	if (full < 0) return -1;
 	// ceil(percent * full / 100) in 64 bits: thresholds reach millions
-	int64_t scaled = int64_t(full) * percent;
-	return int((scaled + 99) / 100);
+	int64_t scaled = int64_t(full) * multiclassXPPercent;
+	return int(std::min<int64_t>((scaled + 99) / 100, std::numeric_limits<int>::max()));
 }
 
-int FifthEditionRules::MulticlassLevelForXP(const std::vector<int>& xpTable, int classCount, int xp, int percent)
+int FifthEditionRules::MulticlassLevelForXP(const std::vector<int>& xpTable, int classCount, int xp) const
 {
 	int level = 1;
 	while (true) {
-		int needed = MulticlassXP(xpTable, classCount, level + 1, percent);
+		int needed = MulticlassXP(xpTable, classCount, level + 1);
 		if (needed < 0 || xp < needed) break;
 		++level;
 	}
 	return level;
 }
 
-int FifthEditionRules::DualClassXP(const std::vector<int>& xpTable, int oldLevel, int newLevel)
+int FifthEditionRules::DualClassXP(const std::vector<int>& xpTable, int oldLevel, int newLevel) const
 {
-	if (oldLevel + newLevel > MaxCharacterLevel) return -1;
-	return CharacterLevelXP(xpTable, oldLevel + newLevel);
+	if (newLevel > MaxClassLevel) return -1;
+	return LevelUpXP(xpTable, oldLevel + newLevel);
 }
 
-int FifthEditionRules::DualClassLevelForXP(const std::vector<int>& xpTable, int oldLevel, int currentLevel, int xp)
+int FifthEditionRules::DualClassLevelForXP(const std::vector<int>& xpTable, int oldLevel, int currentLevel, int xp) const
 {
 	int level = currentLevel;
 	while (true) {
@@ -226,6 +257,11 @@ int FifthEditionRules::DualClassLevelForXP(const std::vector<int>& xpTable, int 
 		++level;
 	}
 	return level;
+}
+
+bool FifthEditionRules::IgnoresXPCap() const
+{
+	return characterLevelCap <= 0;
 }
 
 int FifthEditionRules::LevelHitPoints(const HitDie& die, bool maximum)
@@ -256,9 +292,9 @@ int FifthEditionRules::MulticlassHitPoints(const std::vector<ClassLevelGain>& cl
 	return hp;
 }
 
-int FifthEditionRules::ConBonusLevels(int characterLevel, int cap)
+int FifthEditionRules::ConBonusLevels(int classLevel, int cap)
 {
-	return Clamp(characterLevel, 0, std::max(0, cap));
+	return Clamp(classLevel, 0, std::max(0, cap));
 }
 
 bool FifthEditionRules::DualClassInactive(int oldLevel, int averageLevel) const

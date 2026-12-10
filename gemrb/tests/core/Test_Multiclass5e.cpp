@@ -33,71 +33,124 @@ static const std::vector<Rules::HitDie> fighterHP = ModHPTable(10, 6); // d10
 static const std::vector<Rules::HitDie> mageHP = ModHPTable(6, 4); // d6
 static const std::vector<Rules::HitDie> thiefHP = ModHPTable(8, 5); // d8
 
+// the default switches: 75%, character level 20, 7/7/7
+static const Rules rules;
+
+static Rules WithPercent(int percent)
+{
+	Rules custom;
+	custom.multiclassXPPercent = percent;
+	return custom;
+}
+
 TEST(Multiclass5e, CharacterLevelXP)
 {
-	EXPECT_EQ(Rules::CharacterLevelXP(modXP, 0), 0);
-	EXPECT_EQ(Rules::CharacterLevelXP(modXP, 1), 0);
-	EXPECT_EQ(Rules::CharacterLevelXP(modXP, 2), 1500);
-	EXPECT_EQ(Rules::CharacterLevelXP(modXP, 20), 6000000);
-	EXPECT_EQ(Rules::CharacterLevelXP(modXP, 23), -1) << "beyond the table";
-	EXPECT_EQ(Rules::CharacterLevelXP({}, 2), -1);
+	EXPECT_EQ(rules.CharacterLevelXP(modXP, 0), 0);
+	EXPECT_EQ(rules.CharacterLevelXP(modXP, 1), 0);
+	EXPECT_EQ(rules.CharacterLevelXP(modXP, 2), 1500);
+	EXPECT_EQ(rules.CharacterLevelXP(modXP, 20), 6000000);
+	EXPECT_EQ(rules.CharacterLevelXP({}, 2), -1);
+	// above 20 the table is unreachable on purpose: X(20) + (X(20) - X(19)) per level
+	EXPECT_EQ(rules.CharacterLevelXP(modXP, 21), 7000000);
+	EXPECT_EQ(rules.CharacterLevelXP(modXP, 60), 46000000);
+	Rules step;
+	step.xpPerLevelAbove20 = 500000;
+	EXPECT_EQ(step.CharacterLevelXP(modXP, 22), 7000000);
+	EXPECT_EQ(rules.CharacterLevelXP({ 0, 1500 }, 21), -1) << "a short table";
 }
 
 TEST(Multiclass5e, TwoClassThresholds)
 {
 	// F/M 1/1 is character level 2 at creation, with no XP
-	EXPECT_EQ(Rules::MulticlassXP(modXP, 2, 1, 75), 0);
+	EXPECT_EQ(rules.MulticlassXP(modXP, 2, 1), 0);
 	// 2/2 = character level 4: 75% of 9000
-	EXPECT_EQ(Rules::MulticlassXP(modXP, 2, 2, 75), 6750);
+	EXPECT_EQ(rules.MulticlassXP(modXP, 2, 2), 6750);
 	// 3/3 = 75% of X(6), the spec's example
-	EXPECT_EQ(Rules::MulticlassXP(modXP, 2, 3, 75), 26250);
-	EXPECT_EQ(Rules::MulticlassXP(modXP, 2, 10, 75), 4500000);
-	EXPECT_EQ(Rules::MulticlassXP(modXP, 2, 11, 75), -1) << "capped at 10/10";
+	EXPECT_EQ(rules.MulticlassXP(modXP, 2, 3), 26250);
+	EXPECT_EQ(rules.MulticlassXP(modXP, 2, 10), 4500000);
+	EXPECT_EQ(rules.MulticlassXP(modXP, 2, 11), -1) << "capped at 10/10";
 
-	EXPECT_EQ(Rules::MulticlassLevelForXP(modXP, 2, 0, 75), 1);
-	EXPECT_EQ(Rules::MulticlassLevelForXP(modXP, 2, 6749, 75), 1);
-	EXPECT_EQ(Rules::MulticlassLevelForXP(modXP, 2, 6750, 75), 2);
-	EXPECT_EQ(Rules::MulticlassLevelForXP(modXP, 2, 26250, 75), 3);
-	EXPECT_EQ(Rules::MulticlassLevelForXP(modXP, 2, 99999999, 75), 10);
+	EXPECT_EQ(rules.MulticlassLevelForXP(modXP, 2, 0), 1);
+	EXPECT_EQ(rules.MulticlassLevelForXP(modXP, 2, 6749), 1);
+	EXPECT_EQ(rules.MulticlassLevelForXP(modXP, 2, 6750), 2);
+	EXPECT_EQ(rules.MulticlassLevelForXP(modXP, 2, 26250), 3);
+	EXPECT_EQ(rules.MulticlassLevelForXP(modXP, 2, 99999999), 10);
 }
 
 TEST(Multiclass5e, ThreeClassThresholds)
 {
-	EXPECT_EQ(Rules::MulticlassXP(modXP, 3, 1, 75), 0);
+	EXPECT_EQ(rules.MulticlassXP(modXP, 3, 1), 0);
 	// 2/2/2 = character level 6
-	EXPECT_EQ(Rules::MulticlassXP(modXP, 3, 2, 75), 26250);
-	EXPECT_EQ(Rules::MulticlassXP(modXP, 3, 3, 75), 131250); // 75% of X(9) = 175000
-	EXPECT_EQ(Rules::MulticlassXP(modXP, 3, 6, 75), 3075000); // 75% of X(18)
-	EXPECT_EQ(Rules::MulticlassXP(modXP, 3, 7, 75), -1) << "capped at 6/6/6";
+	EXPECT_EQ(rules.MulticlassXP(modXP, 3, 2), 26250);
+	EXPECT_EQ(rules.MulticlassXP(modXP, 3, 3), 131250); // 75% of X(9) = 175000
+	EXPECT_EQ(rules.MulticlassXP(modXP, 3, 6), 3075000); // 75% of X(18)
+	// 7/7/7 (character level 21) is the bonus: 75% of X(20) + 1,000,000
+	EXPECT_EQ(rules.MulticlassXP(modXP, 3, 7), 5250000);
+	EXPECT_EQ(rules.MulticlassXP(modXP, 3, 8), -1) << "capped at 7/7/7";
 
-	EXPECT_EQ(Rules::MulticlassLevelForXP(modXP, 3, 26249, 75), 1);
-	EXPECT_EQ(Rules::MulticlassLevelForXP(modXP, 3, 26250, 75), 2);
-	EXPECT_EQ(Rules::MulticlassLevelForXP(modXP, 3, 99999999, 75), 6);
+	EXPECT_EQ(rules.MulticlassLevelForXP(modXP, 3, 26249), 1);
+	EXPECT_EQ(rules.MulticlassLevelForXP(modXP, 3, 26250), 2);
+	EXPECT_EQ(rules.MulticlassLevelForXP(modXP, 3, 99999999), 7);
+
+	// MULTICLASS_TRIPLE_CAP 0: from the character level cap, 6/6/6
+	Rules derived;
+	derived.multiclassTripleCap = 0;
+	EXPECT_EQ(derived.MaxClassLevelOf(3), 6);
+	EXPECT_EQ(derived.MulticlassXP(modXP, 3, 7), -1);
+}
+
+TEST(Multiclass5e, ClassLevelCaps)
+{
+	EXPECT_EQ(rules.MaxClassLevelOf(1), 20);
+	EXPECT_EQ(rules.MaxClassLevelOf(2), 10);
+	EXPECT_EQ(rules.MaxClassLevelOf(3), 7);
+	EXPECT_TRUE(rules.CharacterLevelAllowed(20));
+	EXPECT_FALSE(rules.CharacterLevelAllowed(21));
+	EXPECT_EQ(rules.LevelUpXP(modXP, 20), 6000000);
+	EXPECT_EQ(rules.LevelUpXP(modXP, 21), -1);
+	EXPECT_FALSE(rules.IgnoresXPCap());
+
+	// CHARACTER_LEVEL_CAP 0: 20 per class, 20/20/20 is character level 60
+	Rules uncapped;
+	uncapped.characterLevelCap = 0;
+	EXPECT_TRUE(uncapped.IgnoresXPCap()) << "XPCAP.2DA (8,000,000 in BG2) would stop it";
+	EXPECT_EQ(uncapped.MaxClassLevelOf(2), 20);
+	EXPECT_EQ(uncapped.MaxClassLevelOf(3), 20);
+	EXPECT_EQ(uncapped.MulticlassXP(modXP, 3, 20), 34500000); // 75% of X(60) = 46,000,000
+	EXPECT_EQ(uncapped.MulticlassXP(modXP, 3, 21), -1);
+	EXPECT_EQ(uncapped.MulticlassXP(modXP, 2, 11), 6000000); // 75% of X(22) = 8,000,000
+	EXPECT_EQ(uncapped.MulticlassLevelForXP(modXP, 2, 99999999), 20);
+	EXPECT_EQ(uncapped.LevelUpXP(modXP, 40), 26000000);
+	// a dual-class to 20/20
+	EXPECT_EQ(uncapped.DualClassXP(modXP, 20, 20), 26000000);
+	EXPECT_EQ(uncapped.DualClassXP(modXP, 20, 21), -1);
+	// proficiency stays +6
+	EXPECT_EQ(Rules::ProficiencyBonus(60), 6);
 }
 
 TEST(Multiclass5e, ThresholdPercent)
 {
-	EXPECT_EQ(Rules::MulticlassXP(modXP, 2, 2, 100), 9000);
-	EXPECT_EQ(Rules::MulticlassXP(modXP, 2, 2, 50), 4500);
+	EXPECT_EQ(WithPercent(100).MulticlassXP(modXP, 2, 2), 9000);
+	EXPECT_EQ(WithPercent(50).MulticlassXP(modXP, 2, 2), 4500);
 	// rounded up
-	EXPECT_EQ(Rules::MulticlassXP({ 0, 1001 }, 2, 1, 75), 0);
-	EXPECT_EQ(Rules::MulticlassXP({ 0, 1001 }, 1, 2, 75), 751);
+	EXPECT_EQ(rules.MulticlassXP({ 0, 1001 }, 2, 1), 0);
+	EXPECT_EQ(rules.MulticlassXP({ 0, 1001 }, 1, 2), 751);
 	// no overflow with large thresholds
-	EXPECT_EQ(Rules::MulticlassXP({ 0, 2000000000 }, 1, 2, 75), 1500000000);
+	EXPECT_EQ(rules.MulticlassXP({ 0, 2000000000 }, 1, 2), 1500000000);
 }
 
 TEST(Multiclass5e, DualClassThresholds)
 {
 	// dual-classed at level 5: new class level n needs X(5 + n), no discount
-	EXPECT_EQ(Rules::DualClassXP(modXP, 5, 1), 35000);
-	EXPECT_EQ(Rules::DualClassXP(modXP, 5, 2), 60000);
-	EXPECT_EQ(Rules::DualClassXP(modXP, 5, 15), 6000000);
-	EXPECT_EQ(Rules::DualClassXP(modXP, 5, 16), -1) << "capped at character level 20";
+	EXPECT_EQ(rules.DualClassXP(modXP, 5, 1), 35000);
+	EXPECT_EQ(rules.DualClassXP(modXP, 5, 2), 60000);
+	EXPECT_EQ(rules.DualClassXP(modXP, 5, 15), 6000000);
+	EXPECT_EQ(rules.DualClassXP(modXP, 5, 16), -1) << "capped at character level 20";
 
-	EXPECT_EQ(Rules::DualClassLevelForXP(modXP, 5, 1, 59999), 1);
-	EXPECT_EQ(Rules::DualClassLevelForXP(modXP, 5, 1, 60000), 2);
-	EXPECT_EQ(Rules::DualClassLevelForXP(modXP, 5, 1, 99999999), 15);
-	EXPECT_EQ(Rules::DualClassLevelForXP(modXP, 5, 3, 0), 3) << "never down";
+	EXPECT_EQ(rules.DualClassLevelForXP(modXP, 5, 1, 59999), 1);
+	EXPECT_EQ(rules.DualClassLevelForXP(modXP, 5, 1, 60000), 2);
+	EXPECT_EQ(rules.DualClassLevelForXP(modXP, 5, 1, 99999999), 15);
+	EXPECT_EQ(rules.DualClassLevelForXP(modXP, 5, 3, 0), 3) << "never down";
 }
 
 TEST(Multiclass5e, LevelHitPoints)
@@ -122,7 +175,7 @@ TEST(Multiclass5e, FighterMageHitPoints)
 	// creation: fighter maximum + mage average, CON for both class levels
 	int dice = Rules::MulticlassHitPoints({ { &fighterHP, 0, 1 }, { &mageHP, 0, 1 } });
 	EXPECT_EQ(dice, 10 + 4);
-	EXPECT_EQ(dice + con * Rules::ConBonusLevels(2, 20), 18);
+	EXPECT_EQ(dice + con * 2 * Rules::ConBonusLevels(1, 20), 18);
 
 	// 1/1 -> 2/2: both averages
 	EXPECT_EQ(Rules::MulticlassHitPoints({ { &fighterHP, 1, 2 }, { &mageHP, 1, 2 } }), 6 + 4);
@@ -138,11 +191,11 @@ TEST(Multiclass5e, FighterMageThiefHitPoints)
 	const int con = 3;
 	int dice = Rules::MulticlassHitPoints({ { &fighterHP, 0, 1 }, { &mageHP, 0, 1 }, { &thiefHP, 0, 1 } });
 	EXPECT_EQ(dice, 10 + 4 + 5);
-	EXPECT_EQ(dice + con * Rules::ConBonusLevels(3, 20), 28);
+	EXPECT_EQ(dice + con * 3 * Rules::ConBonusLevels(1, 20), 28);
 	// 1/1/1 -> 2/2/2
 	dice = Rules::MulticlassHitPoints({ { &fighterHP, 1, 2 }, { &mageHP, 1, 2 }, { &thiefHP, 1, 2 } });
 	EXPECT_EQ(dice, 6 + 4 + 5);
-	EXPECT_EQ(Rules::ConBonusLevels(6, 20) - Rules::ConBonusLevels(3, 20), 3) << "CON per class level";
+	EXPECT_EQ(3 * (Rules::ConBonusLevels(2, 20) - Rules::ConBonusLevels(1, 20)), 3) << "CON per class level";
 }
 
 TEST(Multiclass5e, DualClassHitPoints)
@@ -160,22 +213,23 @@ TEST(Multiclass5e, ConBonusLevels)
 	EXPECT_EQ(Rules::ConBonusLevels(6, 20), 6);
 	EXPECT_EQ(Rules::ConBonusLevels(20, 20), 20);
 	EXPECT_EQ(Rules::ConBonusLevels(24, 20), 20);
-	// with the bg2 CONBONLVL (CON_BONUS_LEVEL off): capped per character level
+	// per class level, each class up to the cap: 20/20/20 gets 60 with CON_BONUS_LEVEL 20
+	// with the bg2 CONBONLVL (CON_BONUS_LEVEL off)
 	EXPECT_EQ(Rules::ConBonusLevels(12, 9), 9);
 	EXPECT_EQ(Rules::ConBonusLevels(-1, 9), 0);
 }
 
 TEST(Multiclass5e, DualClassLockout)
 {
-	Rules rules;
+	Rules lockout;
 	// 2e: a fighter 7 that dual-classed is locked out until the new class passes it
 	// (the average of 7 and 1..7 is at most 7; of 7 and 8, 8)
-	EXPECT_TRUE(rules.DualClassInactive(7, 4));
-	EXPECT_TRUE(rules.DualClassInactive(7, 7));
-	EXPECT_FALSE(rules.DualClassInactive(7, 8));
-	rules.dualClass5e = true;
-	EXPECT_FALSE(rules.DualClassInactive(7, 4));
-	EXPECT_FALSE(rules.DualClassInactive(7, 7));
+	EXPECT_TRUE(lockout.DualClassInactive(7, 4));
+	EXPECT_TRUE(lockout.DualClassInactive(7, 7));
+	EXPECT_FALSE(lockout.DualClassInactive(7, 8));
+	lockout.dualClass5e = true;
+	EXPECT_FALSE(lockout.DualClassInactive(7, 4));
+	EXPECT_FALSE(lockout.DualClassInactive(7, 7));
 }
 
 }

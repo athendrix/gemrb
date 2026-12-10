@@ -290,25 +290,42 @@ def RunMulticlass5eTests():
 
 	# the switches: off without the tables, the percent defaults to 75
 	Check ("Off", [Rules5e.MulticlassTogether (), Rules5e.DualClass5e (), Rules5e.MulticlassXPPercent ()], [False, False, 75])
+	Levels = Rules5e.LevelRules ()
+	Check ("OffLevelRules", [Levels.percent, Levels.cap, Levels.tripleCap, Levels.above20], [75, 20, 7, 0])
+	Check ("OffXPTable", Rules5e.XPTable ("FIGHTER"), [])
 	oldSwitchValue = Rules5e.SwitchValue
-	Rules5e.SwitchValue = lambda name, default: { "MULTICLASS_TOGETHER": 1, "MULTICLASS_XP_PERCENT": 60 }.get (name, default)
+	Rules5e.SwitchValue = lambda name, default: { "MULTICLASS_TOGETHER": 1, "MULTICLASS_XP_PERCENT": 60, "CHARACTER_LEVEL_CAP": 0 }.get (name, default)
 	try:
 		Check ("OnSwitches", [Rules5e.MulticlassTogether (), Rules5e.DualClass5e (), Rules5e.MulticlassXPPercent ()], [True, False, 60])
+		Levels = Rules5e.LevelRules ()
+		Check ("OnLevelRules", [Levels.percent, Levels.cap, Levels.tripleCap, Levels.above20], [60, 0, 7, 0])
 	finally:
 		Rules5e.SwitchValue = oldSwitchValue
 
 	# the BG5e mod's XPLEVEL.2DA row
 	xp = [0, 1500, 4000, 9000, 18000, 35000, 60000, 110000, 175000, 275000, 425000, 650000, 950000, \
 		1350000, 1850000, 2500000, 3250000, 4100000, 5000000, 6000000, 100000000, 101000000]
-	Check ("X", [M.CharacterLevelXP (xp, n) for n in (0, 1, 2, 20, 23)], [0, 0, 1500, 6000000, -1])
-	Check ("Two", [M.MulticlassXP (xp, 2, L, 75) for L in (1, 2, 3, 10, 11)], [0, 6750, 26250, 4500000, -1])
-	Check ("TwoLevel", [M.MulticlassLevelForXP (xp, 2, x, 75) for x in (0, 6749, 6750, 26250, 99999999)], [1, 1, 2, 3, 10])
-	Check ("Three", [M.MulticlassXP (xp, 3, L, 75) for L in (1, 2, 3, 6, 7)], [0, 26250, 131250, 3075000, -1])
-	Check ("ThreeLevel", [M.MulticlassLevelForXP (xp, 3, x, 75) for x in (26249, 26250, 99999999)], [1, 2, 6])
-	Check ("Percent", [M.MulticlassXP (xp, 2, 2, 100), M.MulticlassXP (xp, 2, 2, 50), M.MulticlassXP ([0, 1001], 1, 2, 75)], [9000, 4500, 751])
-	Check ("Dual", [M.DualClassXP (xp, 5, n) for n in (1, 2, 15, 16)], [35000, 60000, 6000000, -1])
-	Check ("DualLevel", [M.DualClassLevelForXP (xp, 5, 1, 59999), M.DualClassLevelForXP (xp, 5, 1, 60000), \
-		M.DualClassLevelForXP (xp, 5, 1, 99999999), M.DualClassLevelForXP (xp, 5, 3, 0)], [1, 2, 15, 3])
+	R = M.LevelRules ()
+	Check ("X", [R.CharacterLevelXP (xp, n) for n in (0, 1, 2, 20, 21, 60)], [0, 0, 1500, 6000000, 7000000, 46000000])
+	Check ("XStep", [M.LevelRules (above20 = 500000).CharacterLevelXP (xp, 22), R.CharacterLevelXP ([0, 1500], 21)], [7000000, -1])
+	Check ("Two", [R.MulticlassXP (xp, 2, L) for L in (1, 2, 3, 10, 11)], [0, 6750, 26250, 4500000, -1])
+	Check ("TwoLevel", [R.MulticlassLevelForXP (xp, 2, x) for x in (0, 6749, 6750, 26250, 99999999)], [1, 1, 2, 3, 10])
+	Check ("Three", [R.MulticlassXP (xp, 3, L) for L in (1, 2, 3, 6, 7, 8)], [0, 26250, 131250, 3075000, 5250000, -1])
+	Check ("ThreeLevel", [R.MulticlassLevelForXP (xp, 3, x) for x in (26249, 26250, 99999999)], [1, 2, 7])
+	Derived = M.LevelRules (tripleCap = 0)
+	Check ("TripleDerived", [Derived.MaxClassLevelOf (3), Derived.MulticlassXP (xp, 3, 7)], [6, -1])
+	Check ("Caps", [R.MaxClassLevelOf (1), R.MaxClassLevelOf (2), R.MaxClassLevelOf (3), R.CharacterLevelAllowed (20), \
+		R.CharacterLevelAllowed (21), R.LevelUpXP (xp, 20), R.LevelUpXP (xp, 21), R.IgnoresXPCap ()], [20, 10, 7, True, False, 6000000, -1, False])
+	U = M.LevelRules (cap = 0)
+	Check ("Uncapped", [U.IgnoresXPCap (), U.MaxClassLevelOf (2), U.MaxClassLevelOf (3), U.MulticlassXP (xp, 3, 20), \
+		U.MulticlassXP (xp, 3, 21), U.MulticlassXP (xp, 2, 11), U.MulticlassLevelForXP (xp, 2, 99999999), U.LevelUpXP (xp, 40), \
+		U.DualClassXP (xp, 20, 20), U.DualClassXP (xp, 20, 21)], [True, 20, 20, 34500000, -1, 6000000, 20, 26000000, 26000000, -1])
+	Check ("Percent", [M.LevelRules (100).MulticlassXP (xp, 2, 2), M.LevelRules (50).MulticlassXP (xp, 2, 2), \
+		R.MulticlassXP ([0, 1001], 1, 2), R.MulticlassXP ([0, 2000000000], 1, 2)], [9000, 4500, 751, 1500000000])
+	Check ("Dual", [R.DualClassXP (xp, 5, n) for n in (1, 2, 15, 16)], [35000, 60000, 6000000, -1])
+	Check ("DualLevel", [R.DualClassLevelForXP (xp, 5, 1, 59999), R.DualClassLevelForXP (xp, 5, 1, 60000), \
+		R.DualClassLevelForXP (xp, 5, 1, 99999999), R.DualClassLevelForXP (xp, 5, 3, 0)], [1, 2, 15, 3])
+	Check ("ConLevels", [M.ConBonusLevels (6, 20), M.ConBonusLevels (24, 20), M.ConBonusLevels (12, 9), M.ConBonusLevels (-1, 9)], [6, 20, 9, 0])
 
 	# hit point rows (sides, rolls, bonus), the mod's "value d1" tables
 	def Table (first, later):

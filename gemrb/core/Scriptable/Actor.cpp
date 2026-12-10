@@ -2955,14 +2955,20 @@ void Actor::RefreshHP()
 	const FifthEditionRules& rules5e = FifthEditionRules::Active();
 	const int maxBonusLevel = rules5e.ConBonusLevelCap(tableBonusLevel);
 
-	// 5e multi- and dual-classes get the bonus for every class level, up to the cap of the character level
+	// 5e multi- and dual-classes get the bonus for every class level, each class up to the cap
 	const bool dual5e = rules5e.dualClass5e && IsDualClassed();
-	if (rules5e.multiclassTogether && IsMultiClassed()) {
-		bonlevel = FifthEditionRules::ConBonusLevels(rules5e.CharacterLevel(*this), maxBonusLevel);
+	const bool multi5e = rules5e.multiclassTogether && IsMultiClassed();
+	if (multi5e) {
+		static const std::array<unsigned int, 3> levelStats = { IE_LEVEL, IE_LEVEL2, IE_LEVEL3 };
+		size_t classes = std::min<size_t>(CountBits(multiclass), levelStats.size());
+		bonlevel = 0;
+		for (size_t i = 0; i < classes; ++i) {
+			bonlevel += FifthEditionRules::ConBonusLevels(int(BaseStats[levelStats[i]]), maxBonusLevel);
+		}
 	}
 
 	//we must limit the levels to the max allowable
-	if (!third && bonlevel > maxBonusLevel) {
+	if (!third && !multi5e && bonlevel > maxBonusLevel) {
 		bonlevel = maxBonusLevel;
 	}
 	if (IsDualClassed()) {
@@ -2975,8 +2981,8 @@ void Actor::RefreshHP()
 		// give the bonus only for the levels where there were actually rolls
 		// if we wanted to be really strict, the old bonindex and max roll level would need to be looked up
 		if (dual5e) {
-			// every new class level rolls (no inactive levels), up to the cap of the character level
-			bonlevel = FifthEditionRules::ConBonusLevels(bonlevel + oldlevel, maxBonusLevel) - oldlevel;
+			// every new class level rolls (no inactive levels), up to the cap
+			bonlevel = FifthEditionRules::ConBonusLevels(bonlevel, maxBonusLevel);
 		} else if (oldlevel == maxBonusLevel) {
 			bonlevel = 0;
 		} else {
@@ -8321,7 +8327,8 @@ void Actor::AddExperience(int exp, int combat)
 	exp = ((exp * (100 + bonus)) / 100) + BaseStats[xpStat];
 	int classID = GetActiveClass() - 1;
 	if (classID < classcount) {
-		if (xpCap[classID] > 0 && exp > xpCap[classID]) {
+		// (5erules.2da CHARACTER_LEVEL_CAP 0, uncapped levels, lifts the cap too)
+		if (xpCap[classID] > 0 && exp > xpCap[classID] && !FifthEditionRules::Active().IgnoresXPCap()) {
 			exp = xpCap[classID];
 		}
 	}

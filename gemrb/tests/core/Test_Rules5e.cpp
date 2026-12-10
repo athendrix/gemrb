@@ -142,6 +142,9 @@ TEST_F(Rules5eTest, OffWithoutTheGameTables)
 	EXPECT_FALSE(loaded.multiclassTogether);
 	EXPECT_EQ(loaded.multiclassXPPercent, 75);
 	EXPECT_FALSE(loaded.dualClass5e);
+	EXPECT_EQ(loaded.characterLevelCap, 20);
+	EXPECT_EQ(loaded.multiclassTripleCap, 7);
+	EXPECT_EQ(loaded.xpPerLevelAbove20, 0);
 	EXPECT_TRUE(loaded.classes.empty());
 
 	// the game's own rules are the active ones
@@ -394,6 +397,9 @@ TEST_F(Rules5eSampleTablesTest, SamplesParse)
 	EXPECT_TRUE(rules.multiclassTogether);
 	EXPECT_EQ(rules.multiclassXPPercent, 75);
 	EXPECT_TRUE(rules.dualClass5e);
+	EXPECT_EQ(rules.characterLevelCap, 20);
+	EXPECT_EQ(rules.multiclassTripleCap, 7);
+	EXPECT_EQ(rules.xpPerLevelAbove20, 0);
 	EXPECT_FALSE(rules.HasSaveAdvantageStates()) << "the mod fills in its spell states";
 	EXPECT_EQ(rules.advantageAttackState, -1);
 	EXPECT_EQ(rules.fallbackSaveDC[3], 15);

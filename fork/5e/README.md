@@ -30,6 +30,9 @@ spell states). Unknown rows are logged and ignored.
 | `MULTICLASS_TOGETHER` | 0/1 | Engine multiclasses level all their classes together, from the total XP (below). | GUI + engine |
 | `MULTICLASS_XP_PERCENT` | percent, default 75 | The share of a character level's XP that a `MULTICLASS_TOGETHER` level-up costs. A missing row or a value ≤ 0 means 75. | GUI |
 | `DUALCLASS_5E` | 0/1 | Dual-classing takes levels in a new class: thresholds of the total level, no lockout of the old class (below). | GUI + engine |
+| `CHARACTER_LEVEL_CAP` | level, default 20; 0 = uncapped | The highest character level (sum of the class levels) of 5e multi- and dual-classes: 10/10 at 20. `0` lifts it (each class up to 20: 20/20/20 is level 60) and also ignores `XPCAP.2DA`. | GUI + engine |
+| `MULTICLASS_TRIPLE_CAP` | level, default 7; 0 = derived | The class level cap of three-class multiclasses: 7/7/7 (character level 21) is a deliberate bonus over 20. `0` derives it from `CHARACTER_LEVEL_CAP` (6/6/6). | GUI |
+| `XP_PER_LEVEL_ABOVE_20` | XP, default 0 = X(20) − X(19) | The XP of each character level above 20, which `XPLEVEL.2DA` makes unreachable on purpose (1,000,000 with the mod's table). | GUI + engine |
 | `ADV_ATTACK` | spell state | The actor's attack rolls have advantage. | engine |
 | `DISADV_ATTACK` | spell state | The actor's attack rolls have disadvantage. | engine |
 | `ADV_AGAINST` | spell state | Attack rolls against the actor have advantage (for example a restrained target). | engine |
@@ -118,8 +121,11 @@ does the same.
 Rules-spec 7.4. X(n) is the XP of character level n: the `XPLEVEL.2DA` row of the first class
 (the old class of a dual-class); in the mod all rows are the same. The formulas are in
 `core/Rules5e.cpp` (`MulticlassXP`, `DualClassXP`, `MulticlassHitPoints`, ...) and, for the GUI
-scripts that run level-ups, in `GUIScripts/Multiclass5e.py`; keep the two in step (the gtest and
-`demo/Tests.py` check the same numbers).
+scripts that run level-ups, in `GUIScripts/Multiclass5e.py` (`LevelRules`, read from the switches
+by `Rules5e.LevelRules ()`, with `Rules5e.XPTable`); keep the two in step (the gtest and
+`demo/Tests.py` check the same numbers). They are meant to be reused by other level systems:
+`CharacterLevelXP`, `LevelUpXP`, `MaxClassLevelOf`, `LevelHitPoints`, `MulticlassHitPoints`,
+`ConBonusLevels`, `ProficiencyBonus`, `ProficiencyLevel`.
 
 - **Engine multiclass** (`MULTICLASS_TOGETHER`): k classes at class level L are character level
   k × L. Every level-up raises all classes by one; it needs a total XP of
@@ -127,6 +133,16 @@ scripts that run level-ups, in `GUIScripts/Multiclass5e.py`; keep the two in ste
   (creation). Character level 20 is the cap: 10/10, 6/6/6. The XP is no longer divided between
   the classes (`LUCommon.GetNextLevels`, `CanLevelUp`, the record screen, character creation with
   starting XP).
+- **Level caps**: each class of a k-class multiclass stops at `CHARACTER_LEVEL_CAP` / k (10/10),
+  except three classes: `MULTICLASS_TRIPLE_CAP` (7/7/7 = character level 21, priced at
+  75 % of X(21)). With `CHARACTER_LEVEL_CAP 0` every class goes to 20 (20/20/20 = level 60, a
+  dual-class to O + n with n ≤ 20).
+- **XP above level 20**: X(n) = X(20) + (n − 20) × `XP_PER_LEVEL_ABOVE_20` (default X(20) − X(19)),
+  computed by the rules instead of read from `XPLEVEL.2DA`. Proficiency stays +6, THAC0 and hit
+  point tables are read at their last column/row. `XPCAP.2DA` (8,000,000 in BG2 for every class)
+  would stop uncapped characters: with `CHARACTER_LEVEL_CAP 0` the engine ignores it
+  (`Actor::AddExperience`); the capped thresholds (at most 6,000,000; 5,250,000 for 7/7/7) stay
+  below it.
 - **Dual-class** (`DUALCLASS_5E`): after dual-classing at level O, new class level n needs a total
   XP of X(O + n); O + n ≤ 20. Dual-classing keeps the XP and is itself the first level-up: it needs
   X(O + 1). The old class is never inactive (`Actor::IsDualInactive`, through
@@ -141,8 +157,8 @@ scripts that run level-ups, in `GUIScripts/Multiclass5e.py`; keep the two in ste
   - Hit points: every class level gained adds that class's average (die / 2 + 1 per die of its
     hit point table row, no roll), except the very first character level: the first class's
     maximum (row 1). The other classes' first levels use their level 2 row. Constitution
-    (`Actor::RefreshHP`) counts every class level, up to the `CON_BONUS_LEVEL` (or `CONBONLVL`) cap
-    of the character level. F/M at creation: 10 + 4 + 2 × CON; each level-up: 6 + 4 + 2 × CON.
+    (`Actor::RefreshHP`) counts every class level, each class up to the `CON_BONUS_LEVEL` (or
+    `CONBONLVL`) cap, so 20/20/20 gets it 60 times with `CON_BONUS_LEVEL 20`. F/M at creation: 10 + 4 + 2 × CON; each level-up: 6 + 4 + 2 × CON.
   - Spell slots stay per class book. That is exact for one caster class; two casters (Cleric/Mage,
     or a Fighter/Mage dual-classed to Cleric) keep two books with each class's own slots instead of
     5e's shared multiclass slot table.
