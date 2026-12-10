@@ -11,6 +11,8 @@ import GameCheck
 import GUICommon
 import Spellbook
 import CommonTables
+import LUCommon
+import Rules5e
 import LUSpellSelection
 import LUProfsSelection
 import LUSkillsSelection
@@ -153,6 +155,10 @@ def DCMainDonePress ():
 	import GUIREC
 	global ClassName
 
+	# 5erules.2da DUALCLASS_5E: taking levels in a new class; the old class stays active
+	# and the XP counts on (the new class's levels follow the total character level)
+	Dual5e = Rules5e.DualClass5e ()
+
 	# save our proficiencies
 	LUProfsSelection.ProfsSave (pc, LUProfsSelection.LUPROFS_TYPE_DUALCLASS)
 
@@ -162,14 +168,15 @@ def DCMainDonePress ():
 		ABTable = CommonTables.KitList.GetValue (str(KitIndex), "ABILITIES")
 	else:
 		ABTable = CommonTables.ClassSkills.GetValue (OldClassName, "ABILITIES")
-	if ABTable != "*" and GemRB.HasResource (ABTable, RES_2DA, 1):
+	if ABTable != "*" and GemRB.HasResource (ABTable, RES_2DA, 1) and not Dual5e:
 		GUICommon.RemoveClassAbilities (pc, ABTable, GemRB.GetPlayerStat (pc, IE_LEVEL))
 
 	# remove old class casting
-	if not NewMageSpells:
-		for i in range (9):
-			GemRB.SetMemorizableSpellsCount (pc, 0, IE_SPELL_TYPE_WIZARD, i)
-	Spellbook.RemoveKnownSpells (pc, IE_SPELL_TYPE_PRIEST, 1,7, 1)
+	if not Dual5e:
+		if not NewMageSpells:
+			for i in range (9):
+				GemRB.SetMemorizableSpellsCount (pc, 0, IE_SPELL_TYPE_WIZARD, i)
+		Spellbook.RemoveKnownSpells (pc, IE_SPELL_TYPE_PRIEST, 1,7, 1)
 
 	# apply our class abilities
 	ABTable = CommonTables.ClassSkills.GetValue (ClassName, "ABILITIES")
@@ -220,19 +227,26 @@ def DCMainDonePress ():
 	else:
 		GemRB.SetPlayerStat (pc, IE_LEVEL2, Level1, 0)
 		GemRB.SetPlayerStat (pc, IE_LEVEL, 1)
-	GemRB.SetPlayerStat (pc, IE_XP, 0)
+	if not Dual5e:
+		GemRB.SetPlayerStat (pc, IE_XP, 0)
 
 	# END of order matters NOTE
 
-	# new thac0
-	ThacoTable = GemRB.LoadTable ("THAC0")
-	GemRB.SetPlayerStat (pc, IE_TOHIT, ThacoTable.GetValue (NewClassId-1, 0, GTV_INT))
+	if Dual5e:
+		# the new level: thac0 of the character level (proficiency), the new class's hit points
+		# (constitution is added by the engine); the old saves stay
+		LUCommon.SetupThaco (pc, [1, Level1, 0])
+		LUCommon.SetupHP (pc, [1, Level1, 0], [1, 0, 0])
+	else:
+		# new thac0
+		ThacoTable = GemRB.LoadTable ("THAC0")
+		GemRB.SetPlayerStat (pc, IE_TOHIT, ThacoTable.GetValue (NewClassId-1, 0, GTV_INT))
 
-	# new saves
-	SavesTable = CommonTables.Classes.GetValue (ClassName, "SAVE", GTV_STR)
-	SavesTable = GemRB.LoadTable (SavesTable)
-	for i in range (5):
-		GemRB.SetPlayerStat (pc, IE_SAVEVSDEATH+i, SavesTable.GetValue (i, 0))
+		# new saves
+		SavesTable = CommonTables.Classes.GetValue (ClassName, "SAVE", GTV_STR)
+		SavesTable = GemRB.LoadTable (SavesTable)
+		for i in range (5):
+			GemRB.SetPlayerStat (pc, IE_SAVEVSDEATH+i, SavesTable.GetValue (i, 0))
 
 	# dump any equipped items that are now unusable
 	DumpUnusableItems (pc)

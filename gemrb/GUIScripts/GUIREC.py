@@ -315,10 +315,18 @@ def GetClassTitles (pc,LevelDiff):
 				ClassTitle = CommonTables.ClassText.GetValue (Class, "MIXED", GTV_REF)
 			GemRB.SetToken ("CLASS", ClassTitle)
 			GemRB.SetToken ("LEVEL", str (Levels[i] + LevelDiff[i] - LevelDrain // Multi[0]))
-			GemRB.SetToken ("EXPERIENCE", str (XP // Multi[0]) )
+			# 5erules.2da MULTICLASS_TOGETHER: the classes level together from the total XP
+			Next5e = LUCommon.NextLevelExp5e (pc, LevelDiff)
+			if Next5e is None:
+				GemRB.SetToken ("EXPERIENCE", str (XP // Multi[0]) )
+			else:
+				GemRB.SetToken ("EXPERIENCE", str (XP) )
 			if LevelDrain:
 				stats.append ( (GemRB.GetString (19720),1,'d') )
 				stats.append ( (GemRB.GetString (57435),1,'d') ) # LEVEL DRAINED
+			elif Next5e is not None:
+				GemRB.SetToken ("NEXTLEVEL", str(Next5e))
+				stats.append ( (GemRB.GetString (16480),"",'d') )
 			else:
 				GemRB.SetToken ("NEXTLEVEL", str(LUCommon.GetNextLevelExp (Levels[i]+LevelDiff[i], Class)))
 				stats.append ( (GemRB.GetString (16480),"",'d') )
@@ -351,7 +359,11 @@ def GetClassTitles (pc,LevelDiff):
 			stats.append ( (GemRB.GetString (19720),1,'d') )
 			stats.append ( (GemRB.GetString (57435),1,'d') ) # LEVEL DRAINED
 		else:
-			GemRB.SetToken ("NEXTLEVEL", str(LUCommon.GetNextLevelExp (Levels[0], Class)))
+			# 5erules.2da DUALCLASS_5E: the new class's levels follow the total character level
+			Next5e = LUCommon.NextLevelExp5e (pc, LevelDiff)
+			if Next5e is None:
+				Next5e = LUCommon.GetNextLevelExp (Levels[0], Class)
+			GemRB.SetToken ("NEXTLEVEL", str(Next5e))
 			stats.append ( (GemRB.GetString (16480),"",'d') )
 		stats.append ("\n")
 
@@ -371,8 +383,8 @@ def GetClassTitles (pc,LevelDiff):
 		XP1 = CommonTables.NextLevel.GetValue (Dual[1], str (Levels[1]))
 		GemRB.SetToken ("EXPERIENCE", str (XP1) )
 
-		# inactive until the new class SURPASSES the former
-		if Levels[0] <= Levels[1]:
+		# inactive until the new class SURPASSES the former (never with 5erules.2da DUALCLASS_5E)
+		if Levels[0] <= Levels[1] and not LUCommon.DualClass5eLevels (pc):
 			# inactive
 			stats.append ( (19719,1,'c') )
 		else:

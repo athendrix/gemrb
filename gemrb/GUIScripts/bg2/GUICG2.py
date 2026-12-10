@@ -8,6 +8,8 @@ import GameCheck
 import GUICommon
 import CommonTables
 import LUCommon
+import Multiclass5e
+import Rules5e
 from ie_stats import *
 from GUIDefines import *
 
@@ -164,8 +166,14 @@ def SetClass():
 
 	#loop through each class and update it's level
 	xp = GemRB.GetPlayerStat (MyChar, IE_XP)/NumClasses
+	# 5erules.2da MULTICLASS_TOGETHER: every class at the level the total XP gives
+	Multi5e = LUCommon.Multiclass5eClasses (MyChar)
 	for i in range (NumClasses):
-		CurrentLevel = LUCommon.GetNextLevelFromExp (xp, Classes[i])
+		if Multi5e:
+			Table = LUCommon.XPTable (GUICommon.GetClassRowName (Classes[0], "class"))
+			CurrentLevel = Multiclass5e.MulticlassLevelForXP (Table, NumClasses, GemRB.GetPlayerStat (MyChar, IE_XP), Rules5e.MulticlassXPPercent ())
+		else:
+			CurrentLevel = LUCommon.GetNextLevelFromExp (xp, Classes[i])
 		if i == 0:
 			GemRB.SetPlayerStat (MyChar, IE_LEVEL, CurrentLevel)
 		elif i <= 2:

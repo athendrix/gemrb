@@ -8,6 +8,8 @@ import GemRB
 import GameCheck
 import GUICommon
 import CommonTables
+import Multiclass5e
+import Rules5e
 from GUIDefines import *
 from ie_stats import *
 from ie_feats import *
@@ -23,6 +25,55 @@ def GetNextLevelExp (Level, Class):
 	# we could display the current level's max, but likely nobody cares
 	# if you change it, check that all callers can handle it
 	return 0
+
+def XPTable (ClassName):
+	"""X(n) for character levels n = 1, 2, ...: the XPLEVEL.2DA row of a class."""
+
+	Row = CommonTables.NextLevel.GetRowIndex (ClassName)
+	if Row is None:
+		return []
+	return [CommonTables.NextLevel.GetValue (Row, i, GTV_INT) for i in range (CommonTables.NextLevel.GetColumnCount (Row))]
+
+def Multiclass5eClasses (actor):
+	"""The class IDs (in level stat order) of an engine multiclass that levels its classes together
+	(5erules.2da MULTICLASS_TOGETHER), else None."""
+
+	if not Rules5e.MulticlassTogether () or GameCheck.IsIWD2 () or GUICommon.IsNamelessOne (actor):
+		return None
+	Multi = GUICommon.IsMultiClassed (actor, 1)
+	if Multi[0] < 2:
+		return None
+	return list(Multi[1:Multi[0] + 1])
+
+def DualClass5eLevels (actor):
+	"""(old class name, old class level, new class level) of a dual-class under the 5e rules
+	(5erules.2da DUALCLASS_5E), else None."""
+
+	if not Rules5e.DualClass5e () or GameCheck.IsIWD2 () or not GUICommon.IsDualClassed (actor):
+		return None
+	Dual = GUICommon.IsDualClassedDetailed (actor)
+	if GUICommon.IsDualSwap (actor):
+		OldStat, NewStat = IE_LEVEL, IE_LEVEL2
+	else:
+		OldStat, NewStat = IE_LEVEL2, IE_LEVEL
+	return Dual[1], GemRB.GetPlayerStat (actor, OldStat), GemRB.GetPlayerStat (actor, NewStat)
+
+def NextLevelExp5e (actor, LevelDiff = None):
+	"""The XP the next level-up of a 5e multi- or dual-class needs (0 at the level cap), counting
+	LevelDiff levels as already taken; None for other characters."""
+
+	LevelDiff = LevelDiff or [0, 0, 0]
+	Classes = Multiclass5eClasses (actor)
+	if Classes:
+		Levels = [GemRB.GetPlayerStat (actor, stat) for stat in (IE_LEVEL, IE_LEVEL2, IE_LEVEL3)]
+		Level = min(Levels[i] + LevelDiff[i] for i in range(len(Classes)))
+		Table = XPTable (GUICommon.GetClassRowName (Classes[0], "class"))
+		return max(0, Multiclass5e.MulticlassXP (Table, len(Classes), Level + 1, Rules5e.MulticlassXPPercent ()))
+	Dual = DualClass5eLevels (actor)
+	if Dual:
+		OldClass, OldLevel, NewLevel = Dual
+		return max(0, Multiclass5e.DualClassXP (XPTable (OldClass), OldLevel, NewLevel + LevelDiff[0] + 1))
+	return None
 
 def GetNextLevels (actor, Classes):
 	"""Returns the next level the PC will attain based on current XP"""
@@ -46,6 +97,23 @@ def GetNextLevels (actor, Classes):
 			NumClasses = 3
 		else:
 			NumClasses = len([x for x in Classes if x > 0])
+
+	# 5erules.2da: 5e multi- and dual-classes level by the total XP (Multiclass5e.py)
+	XP = GemRB.GetPlayerStat (actor, IE_XP)
+	Multi5e = Multiclass5eClasses (actor)
+	if Multi5e:
+		Table = XPTable (GUICommon.GetClassRowName (Multi5e[0], "class"))
+		Target = Multiclass5e.MulticlassLevelForXP (Table, len(Multi5e), XP, Rules5e.MulticlassXPPercent ())
+		LevelStats = [IE_LEVEL, IE_LEVEL2, IE_LEVEL3]
+		# every class to the same level (never down)
+		for i in range(len(Multi5e)):
+			Level[i] = max(Target, GemRB.GetPlayerStat (actor, LevelStats[i]))
+		return Level
+	Dual5e = DualClass5eLevels (actor)
+	if Dual5e:
+		OldClass, OldLevel, NewLevel = Dual5e
+		Level[0] = Multiclass5e.DualClassLevelForXP (XPTable (OldClass), OldLevel, NewLevel, XP)
+		return Level
 
 	for i in range(NumClasses):
 		# Get the next level we will use to look up new stats from the 2da tables
@@ -119,6 +187,11 @@ def CanLevelUp(actor):
 		#ignore the rest of this function, to avoid false positives
 		#other classes can only be achieved by hacking the game somehow
 		return False
+
+	# 5erules.2da: 5e multi- and dual-classes level by the total XP (Multiclass5e.py)
+	Next5e = NextLevelExp5e (actor)
+	if Next5e is not None:
+		return Next5e > 0 and Next5e <= xp
 
 	if Multi[0] > 1: # multiclassed
 		xp = xp // Multi[0] # divide the xp evenly between the classes
@@ -278,6 +351,12 @@ def SetupThaco (pc, Level=None):
 		if Levels[i] > MaxLevel:
 			Levels[i] = MaxLevel
 
+	# 5erules.2da: 5e multi- and dual-classes use the character level (the sum of the class levels,
+	# old and new for a dual-class), as proficiency follows it
+	if Multiclass5eClasses (pc) or DualClass5eLevels (pc):
+		CharacterLevel = Multiclass5e.CharacterLevel ([level + 1 for level in Levels])
+		Levels = [min(CharacterLevel, MaxLevel + 1) - 1] * len(Levels)
+
 	CurrentThaco = GemRB.GetPlayerStat (pc, IE_TOHIT, 1)
 	NewThaco = 0
 	for i in range (NumClasses):
@@ -351,7 +430,8 @@ def SetupHP (pc, Level=None, LevelDiff=None):
 		Class = [Multi[1], Multi[2], Multi[3]]
 	elif Dual[0]: #only worry about the newer class
 		#we only get the hp bonus if the old class is reactivated
-		if (Levels[0]<=Levels[1]):
+		#(5erules.2da DUALCLASS_5E: every new class level counts)
+		if (Levels[0]<=Levels[1]) and not DualClass5eLevels (pc):
 			return
 		if Dual[0] == 3:
 			Class = [CommonTables.KitList.GetValue (Dual[5], "CLASS", GTV_INT)]
@@ -376,6 +456,11 @@ def SetupHP (pc, Level=None, LevelDiff=None):
 	# determine the minimum hp roll
 	ConBonTable = GemRB.LoadTable ("hpconbon")
 	MinRoll = ConBonTable.GetValue (GemRB.GetPlayerStat (pc, IE_CON)-1, 2) # MIN_ROLL column
+
+	# 5erules.2da: 5e multi- and dual-classes add up every class level's hit points (Multiclass5e.py)
+	Gains5e = None
+	if Multiclass5eClasses (pc) or DualClass5eLevels (pc):
+		Gains5e = []
 
 	#loop through each class and update the hp
 	OldHP = GemRB.GetPlayerStat (pc, IE_MAXHITPOINTS, 1)
@@ -420,6 +505,11 @@ def SetupHP (pc, Level=None, LevelDiff=None):
 		elif HiLevel > MaxLevel:
 			HiLevel = MaxLevel
 
+		if Gains5e is not None:
+			Rows = [(HPTable.GetValue (row, 0), HPTable.GetValue (row, 1), HPTable.GetValue (row, 2)) for row in range (MaxLevel + 1)]
+			Gains5e.append ((Rows, LowLevel, HiLevel))
+			continue
+
 		#add all the hp for the given level
 		#we use ceil to ensure each class gets hp
 		for level in range(LowLevel, HiLevel):
@@ -450,6 +540,12 @@ def SetupHP (pc, Level=None, LevelDiff=None):
 			if AddedHP == 0:
 				AddedHP = 1
 			CurrentHP += AddedHP
+
+	if Gains5e is not None:
+		if Dual[0]:
+			# the old class's levels: no hit points, but not the first character level either
+			Gains5e.append ((None, Levels[1], Levels[1]))
+		CurrentHP = Multiclass5e.MulticlassHitPoints (Gains5e)
 
 	#update our hp values
 	GemRB.SetPlayerStat (pc, IE_MAXHITPOINTS, CurrentHP+OldHP)

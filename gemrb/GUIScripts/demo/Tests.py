@@ -12,7 +12,7 @@ import inspect
 
 # runs individual test groups and keeps score
 def RunTests():
-	groups = [ RunTextAreaTests, RunRadialMenuTests, RunRules5eTests ]
+	groups = [ RunTextAreaTests, RunRadialMenuTests, RunRules5eTests, RunMulticlass5eTests ]
 
 	successes = 0
 	failures = 0
@@ -270,6 +270,64 @@ def RunRules5eTests():
 		Rules5e.Switch, Rules5e.ClassValue = oldSwitch, oldClassValue
 
 	msg = "Testing the 5e rules\n"
+	successes = sum (1 for r in results if r[0])
+	failures = len(results) - successes
+	for r in results:
+		msg += r[1]
+	print (msg)
+	return (successes, failures, msg)
+
+###################################################
+# 5e multiclassing (GUIScripts/Multiclass5e.py): the numbers of tests/core/Test_Multiclass5e.cpp,
+# which checks the engine's copy of the formulas
+
+def RunMulticlass5eTests():
+	import Multiclass5e as M
+	import Rules5e
+	results = []
+	def Check (name, actual, expected):
+		results.append (DisplayTestResult ("mc5e_" + name, actual, expected))
+
+	# the switches: off without the tables, the percent defaults to 75
+	Check ("Off", [Rules5e.MulticlassTogether (), Rules5e.DualClass5e (), Rules5e.MulticlassXPPercent ()], [False, False, 75])
+	oldSwitchValue = Rules5e.SwitchValue
+	Rules5e.SwitchValue = lambda name, default: { "MULTICLASS_TOGETHER": 1, "MULTICLASS_XP_PERCENT": 60 }.get (name, default)
+	try:
+		Check ("OnSwitches", [Rules5e.MulticlassTogether (), Rules5e.DualClass5e (), Rules5e.MulticlassXPPercent ()], [True, False, 60])
+	finally:
+		Rules5e.SwitchValue = oldSwitchValue
+
+	# the BG5e mod's XPLEVEL.2DA row
+	xp = [0, 1500, 4000, 9000, 18000, 35000, 60000, 110000, 175000, 275000, 425000, 650000, 950000, \
+		1350000, 1850000, 2500000, 3250000, 4100000, 5000000, 6000000, 100000000, 101000000]
+	Check ("X", [M.CharacterLevelXP (xp, n) for n in (0, 1, 2, 20, 23)], [0, 0, 1500, 6000000, -1])
+	Check ("Two", [M.MulticlassXP (xp, 2, L, 75) for L in (1, 2, 3, 10, 11)], [0, 6750, 26250, 4500000, -1])
+	Check ("TwoLevel", [M.MulticlassLevelForXP (xp, 2, x, 75) for x in (0, 6749, 6750, 26250, 99999999)], [1, 1, 2, 3, 10])
+	Check ("Three", [M.MulticlassXP (xp, 3, L, 75) for L in (1, 2, 3, 6, 7)], [0, 26250, 131250, 3075000, -1])
+	Check ("ThreeLevel", [M.MulticlassLevelForXP (xp, 3, x, 75) for x in (26249, 26250, 99999999)], [1, 2, 6])
+	Check ("Percent", [M.MulticlassXP (xp, 2, 2, 100), M.MulticlassXP (xp, 2, 2, 50), M.MulticlassXP ([0, 1001], 1, 2, 75)], [9000, 4500, 751])
+	Check ("Dual", [M.DualClassXP (xp, 5, n) for n in (1, 2, 15, 16)], [35000, 60000, 6000000, -1])
+	Check ("DualLevel", [M.DualClassLevelForXP (xp, 5, 1, 59999), M.DualClassLevelForXP (xp, 5, 1, 60000), \
+		M.DualClassLevelForXP (xp, 5, 1, 99999999), M.DualClassLevelForXP (xp, 5, 3, 0)], [1, 2, 15, 3])
+
+	# hit point rows (sides, rolls, bonus), the mod's "value d1" tables
+	def Table (first, later):
+		return [(1, first, 0)] + [(1, later, 0)] * 19
+	fighter, mage, thief = Table (10, 6), Table (6, 4), Table (8, 5)
+	Check ("LevelHP", [M.LevelHitPoints ((1, 10, 0), True), M.LevelHitPoints ((10, 1, 0), True), M.LevelHitPoints ((10, 1, 0), False), \
+		M.LevelHitPoints ((6, 1, 0), False), M.LevelHitPoints ((8, 1, 0), False), M.LevelHitPoints ((12, 1, 0), False), \
+		M.LevelHitPoints ((4, 2, 1), False), M.LevelHitPoints ((0, 0, 3), False)], [10, 10, 6, 4, 5, 7, 7, 3])
+	Check ("FMCreation", M.MulticlassHitPoints ([(fighter, 0, 1), (mage, 0, 1)]), 14)
+	Check ("FMLevelUp", M.MulticlassHitPoints ([(fighter, 1, 2), (mage, 1, 2)]), 10)
+	Check ("FMFrom33", M.MulticlassHitPoints ([(fighter, 0, 3), (mage, 0, 3)]), 34)
+	Check ("MFCreation", M.MulticlassHitPoints ([(mage, 0, 1), (fighter, 0, 1)]), 12)
+	Check ("FMTCreation", M.MulticlassHitPoints ([(fighter, 0, 1), (mage, 0, 1), (thief, 0, 1)]), 19)
+	Check ("FMTLevelUp", M.MulticlassHitPoints ([(fighter, 1, 2), (mage, 1, 2), (thief, 1, 2)]), 15)
+	Check ("DualHP", [M.MulticlassHitPoints ([(mage, 0, 1), (None, 5, 5)]), M.MulticlassHitPoints ([(mage, 1, 3), (None, 5, 5)])], [4, 8])
+	Check ("MinHP", M.MulticlassHitPoints ([([(0, 0, 0)] * 3, 1, 3)]), 2)
+	Check ("CharacterLevel", [M.CharacterLevel ([3, 3, 0]), M.CharacterLevel ([6, 6, 6]), M.CharacterLevel ([1, 5, -1])], [6, 18, 6])
+
+	msg = "Testing 5e multiclassing\n"
 	successes = sum (1 for r in results if r[0])
 	failures = len(results) - successes
 	for r in results:

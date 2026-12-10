@@ -13,9 +13,14 @@ from ie_restype import RES_2DA
 def Switch (name):
 	"""The value of a 5erules.2da switch; 0 when the table or its row is missing."""
 
+	return SwitchValue (name, 0)
+
+def SwitchValue (name, default):
+	"""The value of a 5erules.2da switch, or default when the table or its row is missing."""
+
 	table = GemRB.LoadTable ("5erules", True, True)
 	if not table or table.GetRowIndex (name) is None:
-		return 0
+		return default
 	return table.GetValue (name, "VALUE", GTV_INT)
 
 def ClassValue (className, column):
@@ -37,6 +42,19 @@ def PreparedPriests ():
 
 def SpontaneousScrolls ():
 	return Switch ("SPONTANEOUS_SCROLLS") != 0
+
+def MulticlassTogether ():
+	"""Engine multiclasses level all their classes together (Multiclass5e.py)."""
+	return Switch ("MULTICLASS_TOGETHER") != 0
+
+def MulticlassXPPercent ():
+	"""The share (percent) of a character level's XP a MULTICLASS_TOGETHER level-up costs."""
+	value = SwitchValue ("MULTICLASS_XP_PERCENT", 75)
+	return value if value > 0 else 75
+
+def DualClass5e ():
+	"""Dual-classing takes levels in a new class: no lockout, thresholds of the total level."""
+	return Switch ("DUALCLASS_5E") != 0
 
 def BookType (className, tableBookType):
 	"""BOOKTYPE of 5eclass.2da with CLASS_BOOKTYPES on, else the given one of clskills.2da."""
