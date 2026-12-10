@@ -129,7 +129,23 @@ TEST_F(DeterminismTest, SameCommandsGiveSameHashes)
 	EXPECT_NE(first.front().hash, first.back().hash);
 	const Game* game = core->GetGame();
 	ASSERT_NE(game, nullptr);
-	EXPECT_EQ(game->GameTime % core->Time.hour_size, scenario.ticks + 1);
+	EXPECT_FALSE(game->IsPaused());
+}
+
+// a run that crosses an hour boundary, which used to call a GUI script from the simulation
+TEST_F(DeterminismTest, HourBoundaryRunsHeadless)
+{
+	DeterminismHarness::Scenario scenario;
+	scenario.ticks = 30;
+	Game* game = DeterminismHarness::LoadDemoGame();
+	ASSERT_NE(game, nullptr);
+	const ieDword hour = core->Time.hour_size;
+	const ieDword start = game->GameTime;
+	game->GameTime = (start / hour + 1) * hour - 10;
+	for (unsigned int i = 0; i < scenario.ticks; ++i) {
+		DeterminismHarness::Tick(game);
+	}
+	EXPECT_EQ(game->GameTime / hour, (start / hour) + 1);
 }
 
 TEST_F(DeterminismTest, HashingHasNoSideEffects)

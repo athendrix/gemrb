@@ -723,6 +723,12 @@ GameControl* Interface::StartGameControl()
 	Region screen(0, 0, config.Width, config.Height);
 	gamectrl = new GameControl(screen);
 	gamectrl->AssignScriptingRef(0, "GC");
+	// a fresh GameControl always meant a paused game outside of cutscenes; that state is the
+	// game's now (fork/ARCHITECTURE.md, S2)
+	if (game) {
+		game->SetPaused(true);
+		game->SetCutscene(false);
+	}
 
 	return gamectrl;
 }
@@ -1904,29 +1910,25 @@ void Interface::LoadInitialValues(const ResRef& name, ieVarsMap& map) const
 
 bool Interface::IsFreezed() const
 {
-	return !update_scripts;
+	// the pause lives in the simulation (fork/ARCHITECTURE.md, S2)
+	return !game || game->IsPaused();
 }
 
 void Interface::GameLoop(void)
 {
 	TRACY(ZoneScoped);
-	update_scripts = false;
+	// presentation: viewport pan and screen shake, by the wall clock
+	timer.UpdatePresentation();
+
+	// the game runs once it is shown (headless runners call Game::SimulationTick() directly)
 	GameControl* gc = GetGameControl();
-	if (gc) {
-		update_scripts = !(gc->GetDialogueFlags() & DF_FREEZE_SCRIPTS);
-	}
-
-	bool do_update = GSUpdate(update_scripts);
-
-	if (game) {
-		if (gc && !game->selected.empty()) {
+	if (game && gc) {
+		if (!game->selected.empty()) {
 			gc->ChangeMap(GetFirstSelectedPC(true), false);
 		}
 		//in multi player (if we ever get to it), only the server must call this
-		if (do_update) {
-			// the game object will run the area scripts as well
-			game->UpdateScripts();
-		}
+		// the game object will run the area scripts as well
+		game->SimulationTick();
 	}
 }
 
@@ -2476,26 +2478,16 @@ void Interface::SetCutSceneMode(bool active)
 /** returns true if in dialogue or cutscene */
 bool Interface::InCutSceneMode(bool checkDialog) const
 {
-	const GameControl* gc = GetGameControl();
-	if (!gc) return false;
-	if (gc->GetScreenFlags().Test(ScreenFlags::Cutscene)) {
+	// the cutscene state is the game's (fork/ARCHITECTURE.md, S2), dialogue is still GameControl's
+	if (game && game->InCutscene()) {
 		return true;
 	}
+	const GameControl* gc = GetGameControl();
+	if (!gc) return false;
 	if (checkDialog && gc->InDialog()) {
 		return true;
 	}
 	return false;
-}
-
-/** Updates the Game Script Engine State */
-bool Interface::GSUpdate(bool update)
-{
-	if (update) {
-		return timer.Update();
-	} else {
-		timer.Freeze();
-		return false;
-	}
 }
 
 void Interface::QuitGame(int BackToMain)
@@ -2519,7 +2511,6 @@ void Interface::QuitGame(int BackToMain)
 	if (BackToMain) {
 		SetNextScript("Start");
 	}
-	GSUpdate(true);
 }
 
 void Interface::SetupLoadGame(Holder<SaveGame> sg, GAMVersion verOverride)

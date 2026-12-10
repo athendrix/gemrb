@@ -416,7 +416,7 @@ void GameControl::WillDraw(const Region& /*drawFrame*/, const Region& /*clip*/)
 
 	UpdateCursor();
 
-	bool update_scripts = !(DialogueFlags & DF_FREEZE_SCRIPTS);
+	bool update_scripts = !(GetDialogueFlags() & DF_FREEZE_SCRIPTS);
 
 	// handle keeping the actor in the spotlight, but only when unpaused
 	if (screenFlags.Test(ScreenFlags::AlwaysCenter) && update_scripts) {
@@ -593,7 +593,7 @@ void GameControl::DrawSelf(const Region& screen, const Region& /*clip*/)
 
 	DrawTrackingArrows();
 
-	if (lastActorID && !(DialogueFlags & DF_FREEZE_SCRIPTS)) {
+	if (lastActorID && !(GetDialogueFlags() & DF_FREEZE_SCRIPTS)) {
 		const Actor* actor = GetLastActor();
 		if (actor) {
 			DrawArrowMarker(actor->Pos, ColorGreen);
@@ -611,7 +611,7 @@ void GameControl::DrawSelf(const Region& screen, const Region& /*clip*/)
 	if (core->HasFeature(GFFlags::ONSCREEN_TEXT) && !DisplayText.empty()) {
 		Font::PrintColors colors = { displaymsg->GetColor(GUIColors::FLOAT_TXT_INFO), ColorBlack };
 		core->GetTextFont()->Print(screen, DisplayText, IE_FONT_ALIGN_CENTER | IE_FONT_ALIGN_MIDDLE, colors);
-		if (!(DialogueFlags & DF_FREEZE_SCRIPTS)) {
+		if (!(GetDialogueFlags() & DF_FREEZE_SCRIPTS)) {
 			// just replicating original engine behaviour
 			if (DisplayTextTime == 0) {
 				SetDisplayText(u"", 0);
@@ -2695,6 +2695,8 @@ void GameControl::MakeSelection(bool extend)
 void GameControl::SetCutSceneMode(bool active)
 {
 	WindowManager* wm = core->GetWindowManager();
+	Game* game = core->GetGame();
+	if (game) game->SetCutscene(active);
 	if (active) {
 		screenFlags.Set(ScreenFlags::Cutscene);
 		vpVector.reset();
@@ -2772,18 +2774,48 @@ void GameControl::FlagsChanged(unsigned int /*oldflags*/)
 	}
 }
 
+EnumBitset<ScreenFlags> GameControl::GetScreenFlags() const
+{
+	EnumBitset<ScreenFlags> flags = screenFlags;
+	const Game* game = core->GetGame();
+	if (game) {
+		if (game->InCutscene()) {
+			flags.Set(ScreenFlags::Cutscene);
+		} else {
+			flags.Clear(ScreenFlags::Cutscene);
+		}
+	}
+	return flags;
+}
+
 bool GameControl::SetScreenFlags(ScreenFlags value, BitOp mode)
 {
-	auto bits = screenFlags.to_ulong();
+	auto bits = GetScreenFlags().to_ulong();
 	bool toggled = SetBits(bits, (unsigned long) (1 << UnderType(value)), mode);
 	screenFlags = EnumBitset<ScreenFlags>(bits);
+	Game* game = core->GetGame();
+	if (game) game->SetCutscene(screenFlags.Test(ScreenFlags::Cutscene));
 	return toggled;
+}
+
+int GameControl::GetDialogueFlags() const
+{
+	unsigned int flags = DialogueFlags;
+	const Game* game = core->GetGame();
+	if (game) {
+		flags = game->IsPaused() ? (flags | DF_FREEZE_SCRIPTS) : (flags & ~DF_FREEZE_SCRIPTS);
+	}
+	return flags;
 }
 
 void GameControl::SetDialogueFlags(unsigned int value, BitOp mode)
 {
-	SetBits(DialogueFlags, value, mode);
-	SetFlags(IgnoreEvents, (DialogueFlags & DF_IN_DIALOG || screenFlags.Test(ScreenFlags::Cutscene)) ? BitOp::OR : BitOp::NAND);
+	unsigned int flags = GetDialogueFlags();
+	SetBits(flags, value, mode);
+	DialogueFlags = flags;
+	Game* game = core->GetGame();
+	if (game) game->SetPaused(DialogueFlags & DF_FREEZE_SCRIPTS);
+	SetFlags(IgnoreEvents, (DialogueFlags & DF_IN_DIALOG || GetScreenFlags().Test(ScreenFlags::Cutscene)) ? BitOp::OR : BitOp::NAND);
 }
 
 Map* GameControl::CurrentArea() const

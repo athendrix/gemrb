@@ -286,11 +286,9 @@ void Scriptable::TickScripting()
 
 void Scriptable::ExecuteScript(int scriptCount)
 {
-	const GameControl* gc = core->GetGameControl();
-
 	// area scripts still run for at least the current area, in bg1 (see ar2631, confirmed by testing)
 	// but not in bg2 (kill Abazigal in ar6005)
-	if (gc->GetScreenFlags().Test(ScreenFlags::Cutscene)) {
+	if (core->GetGame()->InCutscene()) {
 		if (!(core->HasFeature(GFFlags::CUTSCENE_AREASCRIPTS) && (Type == ST_AREA || Type == ST_PROXIMITY))) {
 			return;
 		}
@@ -323,6 +321,9 @@ void Scriptable::ExecuteScript(int scriptCount)
 	if (UnselectableTimer && (UnselectableType & 1) == 0) {
 		if (!act || !act->InParty || act->GetName() != u"Edwin") return;
 	}
+
+	// dialogue state is still GameControl's (an S3 topic)
+	const GameControl* gc = core->GetGameControl();
 
 	// don't run if the final dialog action queue is still playing out (we're already out of dialog!)
 	// currently limited with GFFlags::CUTSCENE_AREASCRIPTS and to area scripts, to minimize risk into known test cases

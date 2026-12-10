@@ -14,22 +14,6 @@
 
 namespace GemRB {
 
-void GlobalTimer::Freeze()
-{
-	tick_t thisTime = GetMilliseconds();
-
-	if (UpdateViewport(thisTime) == false) {
-		return;
-	}
-
-	startTime = thisTime;
-	Game* game = core->GetGame();
-	if (!game) {
-		return;
-	}
-	game->RealTime++;
-}
-
 bool GlobalTimer::IsFading() const
 {
 	return fadeToCounter || fadeFromCounter != fadeFromMax; // add fadeOutFallback if needed, doesn't seem outright right
@@ -68,6 +52,7 @@ void GlobalTimer::DoStep(int count)
 	}
 
 	GameControl* gc = core->GetGameControl();
+	if (!gc) return;
 
 	Point p = currentVP.origin;
 	if (p != goal && !goal.IsInvalid()) {
@@ -93,111 +78,58 @@ void GlobalTimer::DoStep(int count)
 	// do a possible shake in addition to the standard pan
 	// this is separate because it is unbounded by the map boundaries
 	// and we assume it is possible to get a shake and pan simultaneously
+	// (the shake's duration is counted in simulation ticks, see SimTick())
 	if (shakeCounter > 0) {
-		shakeCounter = std::max(0, shakeCounter - count);
-		if (shakeCounter) {
-			Point shakeP = gc->Viewport().origin;
-			shakeP += CosmeticRandomPoint(-shakeVec.x, shakeVec.x, -shakeVec.y, shakeVec.y);
-			gc->MoveViewportUnlockedTo(shakeP, false);
-		}
+		Point shakeP = gc->Viewport().origin;
+		shakeP += CosmeticRandomPoint(-shakeVec.x, shakeVec.x, -shakeVec.y, shakeVec.y);
+		gc->MoveViewportUnlockedTo(shakeP, false);
 	}
 
 	currentVP = gc->Viewport();
 }
 
-bool GlobalTimer::UpdateViewport(tick_t thisTime)
+void GlobalTimer::UpdatePresentation()
 {
+	tick_t thisTime = GetMilliseconds();
+	if (!startTime) {
+		startTime = thisTime;
+		return;
+	}
+
 	tick_t advance = thisTime - startTime;
 	tick_t interval = 1000 / core->Time.ticksPerSec; // length of a tick in ms
 	if (advance < interval) {
-		return false;
+		return;
 	}
 
-	ieDword count = ieDword(advance / interval);
-	DoStep(count);
-	DoFadeStep(count);
-	return true;
+	startTime = thisTime;
+	DoStep(int(advance / interval));
 }
 
-bool GlobalTimer::Update()
+void GlobalTimer::SimTick()
 {
-	Map* map;
-	Game* game;
-	const GameControl* gc;
-	tick_t thisTime = GetMilliseconds();
-
-	if (!startTime) {
-		goto end;
-	}
-
-	gc = core->GetGameControl();
-	if (!gc) {
-		goto end;
-	}
-
 	// init fallback duration here, since it's not known in the ctor
 	if (lastFadeDuration == 0) {
 		lastFadeDuration = core->Time.fade_default;
 	}
 
-	if (UpdateViewport(thisTime) == false) {
-		return false;
+	if (shakeCounter > 0) {
+		--shakeCounter;
 	}
-
-	game = core->GetGame();
-	if (!game) {
-		goto end;
-	}
-	map = game->GetCurrentArea();
-	if (!map) {
-		goto end;
-	}
-
-	// don't update scripts if we're fading in or out or shaking the screen
-	if (IsFading() || shakeCounter) {
-		if (!fadeToCounter) map->UpdateFog(); // needed eg. when meeting Yoshimo for the first time
-		if (shakeCounter) map->UpdateProjectiles(); // needed when Lothar is destroying the wall
-		if (thisTime) {
-			game->RealTime++;
-		}
-		return false;
-	}
-
-	//do spell effects expire in dialogs?
-	//if yes, then we should remove this condition
-	if (!gc->InDialog() || !(gc->GetDialogueFlags() & DF_FREEZE_SCRIPTS)) {
-		map->UpdateFog();
-		map->UpdateEffects();
-		map->UpdateProjectiles();
-
-		if (thisTime) {
-			//this measures in-world time (affected by effects, actions, etc)
-			game->AdvanceTime(1);
-			// drop an area comment, party oneliner or initiate party banter (with Interact)
-			// party comments have a priority, but they happen half of the time, at most
-			if (!game->CheckPartyBanter()) {
-				game->CheckAreaComment();
-			}
-			game->CheckBored();
-		}
-	}
-	//this measures time spent in the game (including pauses)
-	if (thisTime) {
-		game->RealTime++;
-	}
-end:
-	startTime = thisTime;
-	return true;
+	DoFadeStep(1);
 }
 
 void GlobalTimer::DoFadeStep(ieDword count)
 {
+	// the counters are simulation state (they hold the scripts), the colour is presentation
 	WindowManager* wm = core->GetWindowManager();
+	Color unused;
+	Color& fadeColor = wm ? wm->FadeColor : unused;
 	if (fadeOutFallback > 0) {
 		--fadeOutFallback;
 		// activate fallback if no fade out was scheduled
 		if (fadeOutFallback == 0) {
-			wm->FadeColor.a = 0;
+			fadeColor.a = 0;
 			return;
 		}
 	}
@@ -212,7 +144,7 @@ void GlobalTimer::DoFadeStep(ieDword count)
 			fadeToCounter -= count;
 		}
 
-		wm->FadeColor.a = 255 * (double(fadeToMax - fadeToCounter) / fadeToMax / fadeToFactor);
+		fadeColor.a = 255 * (double(fadeToMax - fadeToCounter) / fadeToMax / fadeToFactor);
 	}
 	//i think this 'else' is needed now because of the 'goto' cut above
 	else if (fadeFromCounter != fadeFromMax) {
@@ -229,7 +161,7 @@ void GlobalTimer::DoFadeStep(ieDword count)
 				fadeToFactor = 1;
 			}
 		}
-		wm->FadeColor.a = 255 * (double(fadeFromMax - fadeFromCounter) / fadeFromMax / fadeFromFactor);
+		fadeColor.a = 255 * (double(fadeFromMax - fadeFromCounter) / fadeFromMax / fadeFromFactor);
 	}
 }
 
@@ -269,8 +201,8 @@ void GlobalTimer::SetScreenShake(const Point& shake, int count)
 	shakeVec.y = std::abs(shake.y);
 	shakeCounter = std::max(0, count + 1);
 
-	if (goal.IsInvalid()) {
-		const GameControl* gc = core->GetGameControl();
+	const GameControl* gc = core->GetGameControl();
+	if (goal.IsInvalid() && gc) {
 		currentVP = gc->Viewport();
 		goal = currentVP.origin;
 		speed = 1000;

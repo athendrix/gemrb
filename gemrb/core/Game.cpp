@@ -13,6 +13,7 @@
 #include "Determinism.h"
 #include "DisplayMessage.h"
 #include "GameData.h"
+#include "GlobalTimer.h"
 #include "IniSpawn.h"
 #include "Interface.h"
 #include "Map.h"
@@ -1457,12 +1458,16 @@ void Game::AdvanceTime(ieDword add, bool fatigue)
 	if (hours != hours2 && !healOnly) {
 		//asking for a new weather when the hour changes
 		WeatherBits &= ~WB_HASWEATHER;
-		//update clock display
-		core->GetGUIScriptEngine()->RunFunction("Clock", "UpdateClock");
+		//update clock display (presentation: skipped when there are no GUI scripts, as headless)
+		if (core->GetGUIScriptEngine()) {
+			core->GetGUIScriptEngine()->RunFunction("Clock", "UpdateClock");
+		}
 		// also check if any item expired and should get removed
-		const auto& actors = map->GetAllActors();
-		for (auto& actor : actors) {
-			actor->inventory.CheckExpiry(hours2);
+		// (in every loaded area, not only the one shown, fork/ARCHITECTURE.md S2)
+		for (const Map* map : Maps) {
+			for (auto& actor : map->GetAllActors()) {
+				actor->inventory.CheckExpiry(hours2);
+			}
 		}
 
 		// check for day/night transitions
@@ -1674,7 +1679,9 @@ void Game::UpdateScripts()
 	if (EveryoneDead()) {
 		//don't check it any more
 		protagonist = ProtagonistMode::No;
-		core->GetGUIScriptEngine()->RunFunction("GUIWORLD", "DeathWindow");
+		if (core->GetGUIScriptEngine()) {
+			core->GetGUIScriptEngine()->RunFunction("GUIWORLD", "DeathWindow");
+		}
 		// That's for BG as the action bars to the left and right remain visible.
 		core->ToggleViewsEnabled(false, "NOT_DLG");
 		return;
@@ -1682,9 +1689,59 @@ void Game::UpdateScripts()
 
 	if (PartyOverflow()) {
 		partysize = 0;
-		core->GetGUIScriptEngine()->RunFunction("PartyReform", "OpenReformPartyWindow");
+		if (core->GetGUIScriptEngine()) {
+			core->GetGUIScriptEngine()->RunFunction("PartyReform", "OpenReformPartyWindow");
+		}
 		return;
 	}
+}
+
+bool Game::SimulationTick()
+{
+	GlobalTimer& timer = core->timer;
+	// fades and shakes advance also while paused, as they did with the wall clock
+	timer.SimTick();
+
+	if (paused) {
+		//this measures time spent in the game (including pauses)
+		RealTime++;
+		return false;
+	}
+
+	// don't update scripts if we're fading in or out or shaking the screen
+	if (timer.HoldsScripts()) {
+		for (size_t idx = 0; idx < Maps.size(); ++idx) {
+			if (!timer.IsFadingTo()) Maps[idx]->UpdateFog(); // needed eg. when meeting Yoshimo for the first time
+			if (timer.IsShaking()) Maps[idx]->UpdateProjectiles(); // needed when Lothar is destroying the wall
+		}
+		RealTime++;
+		return false;
+	}
+
+	// every loaded area, not only the one shown (the original engine updated the current area
+	// only); by index, as effects can load areas
+	for (size_t idx = 0; idx < Maps.size(); ++idx) {
+		Maps[idx]->UpdateFog();
+	}
+	for (size_t idx = 0; idx < Maps.size(); ++idx) {
+		Maps[idx]->UpdateEffects();
+	}
+	for (size_t idx = 0; idx < Maps.size(); ++idx) {
+		Maps[idx]->UpdateProjectiles();
+	}
+
+	//this measures in-world time (affected by effects, actions, etc)
+	AdvanceTime(1);
+	// drop an area comment, party oneliner or initiate party banter (with Interact)
+	// party comments have a priority, but they happen half of the time, at most
+	if (!CheckPartyBanter()) {
+		CheckAreaComment();
+	}
+	CheckBored();
+
+	RealTime++;
+	UpdateScripts();
+	return true;
 }
 
 void Game::SetTimedEvent(EventHandler func, int count)

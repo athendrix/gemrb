@@ -469,9 +469,9 @@ void Map::UpdateScripts()
 	// This fixes starting a new IWD game. The above ProcessActions pauses the
 	// game for a textscreen, but one of the actor->ProcessActions calls
 	// below starts a cutscene, hiding the mouse. - wjp, 20060805
-	if (core->GetGameControl()->GetDialogueFlags() & DF_FREEZE_SCRIPTS) return;
-
 	Game* game = core->GetGame();
+	if (game->IsPaused()) return;
+
 	bool timestop = game->IsTimestopActive();
 	if (!timestop) {
 		game->SetTimestopOwner(nullptr);
@@ -1694,8 +1694,6 @@ bool Map::HandleAutopauseForVisible(Actor* actor, bool doPause) const
 //call this once, after area was loaded
 void Map::InitActors()
 {
-	if (core->config.UseAsLibrary) return;
-
 	// setting the map can run effects, so play on the safe side and ignore any actors that might get added
 	size_t i = actors.size();
 	while (i--) {

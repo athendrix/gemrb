@@ -232,6 +232,11 @@ private:
 	// the simulation RNG (RAND and friends draw from it while this is the newest Game);
 	// fixed seed in deterministic mode. TODO: not yet stored in saves, see fork/ARCHITECTURE.md
 	RNG simRNG;
+	// simulation-side pause and cutscene state (fork/ARCHITECTURE.md, S2); GameControl
+	// forwards its DF_FREEZE_SCRIPTS and ScreenFlags::Cutscene here. A new game starts paused,
+	// like a fresh GameControl did.
+	bool paused = true;
+	bool cutscene = false;
 
 public:
 	std::vector<Actor*> selected;
@@ -449,6 +454,18 @@ public:
 	/** Runs the script engine on the global script and the area scripts
 	areas run scripts on door, infopoint, container, actors too */
 	void UpdateScripts();
+	/**
+	 * Advances the simulation by exactly one tick (fork/ARCHITECTURE.md, S2): the fade and
+	 * shake counters, then, unless paused or held by a fade or shake, fog, effects and
+	 * projectiles of every loaded map, game time, banter and comments, and every script and
+	 * actor. Nothing in it depends on the wall clock or on drawing. Returns whether the
+	 * scripts ran.
+	 */
+	bool SimulationTick();
+	bool IsPaused() const noexcept { return paused; }
+	void SetPaused(bool pause) noexcept { paused = pause; }
+	bool InCutscene() const noexcept { return cutscene; }
+	void SetCutscene(bool active) noexcept { cutscene = active; }
 	/** checks if resting is possible */
 	bool CanPartyRest(RestChecks checks, ieStrRef* err = nullptr) const;
 	/** runs area functionality, sets partyrested trigger */
