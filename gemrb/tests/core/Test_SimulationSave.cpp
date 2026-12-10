@@ -12,6 +12,7 @@
 
 	#include "../../core/Determinism.h"
 	#include "../../core/FogRenderer.h"
+	#include "../../core/GameScript/GSUtils.h"
 	#include "../../core/GlobalTimer.h"
 	#include "../../core/Interface.h"
 	#include "../../core/PluginMgr.h"
@@ -704,6 +705,57 @@ TEST_F(StateHashCoverageTest, TrapsAndInfoPoints)
 	EXPECT_TRUE(OnlyChanged({ MapSection("runtime") }));
 }
 
+// S3: queued commands and held items are part of the save (a lockstep save must keep the
+// commands every peer has agreed on); they come back in order, stamped as they were
+TEST_F(SimulationSaveTest, PendingCommandsAndHeldItemsAreSaved)
+{
+	EnsureWorldMap();
+	Game* game = DeterminismHarness::LoadDemoGame();
+	ASSERT_NE(game, nullptr);
+	RunTicks(game, 0, 10);
+	Actor* pc0 = game->GetPC(0, false);
+
+	CommandQueue& queue = game->GetCommandQueue();
+	queue.inputDelay = 3; // as in lockstep: commands wait a few ticks
+	game->SubmitCommand(Command::Action(pc0->GetGlobalID(), "MoveToPoint([900.760])"));
+	Command peer(CommandVerb::Stop);
+	peer.actors.push_back(pc0->GetGlobalID());
+	peer.tick = game->RealTime + 2;
+	peer.seat = 1;
+	peer.sequence = 41;
+	queue.Insert(peer);
+	auto* ruby = new CREItem();
+	ASSERT_TRUE(CreateItemCore(ruby, ResRef("ruby"), 3, 0, 0));
+	game->SetHeldItem(1, ruby);
+	const std::vector<Command> pending = queue.PendingCommands();
+	ASSERT_EQ(pending.size(), 2u);
+
+	const path_t root = SaveRoot();
+	const path_t folder = Save(root);
+	ASSERT_FALSE(folder.empty());
+
+	core->LoadGame(SaveAt(folder), GAMVersion::GemRB);
+	Game* loaded = EnterLoadedGame();
+	ASSERT_NE(loaded, nullptr);
+	const CommandQueue& restored = loaded->GetCommandQueue();
+	EXPECT_EQ(restored.PendingCommands(), pending);
+	EXPECT_EQ(restored.NextSequence(0), 1u);
+	EXPECT_EQ(restored.NextSequence(1), 42u);
+	const CREItem* held = loaded->GetHeldItem(1);
+	ASSERT_NE(held, nullptr);
+	EXPECT_EQ(held->ItemResRef, ResRef("ruby"));
+	EXPECT_EQ(held->Usages[0], 3);
+	EXPECT_EQ(loaded->GetHeldItem(0), nullptr);
+
+	// they apply at their ticks after loading
+	loaded->GetCommandQueue().inputDelay = 3;
+	for (int i = 0; i < 4 && loaded->GetCommandQueue().Pending(); ++i) {
+		DeterminismHarness::Tick(loaded);
+	}
+	EXPECT_EQ(loaded->GetCommandQueue().Pending(), 0u);
+	loaded->GetCommandQueue().inputDelay = 0;
+	RemoveTree(root);
+}
 }
 
 #endif
