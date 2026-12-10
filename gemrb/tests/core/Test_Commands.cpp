@@ -733,6 +733,35 @@ TEST_F(CommandVerbsTest, PeerCommandsAreChecked)
 	EXPECT_EQ(CheckVariable(game, "S3PEER", "GLOBAL"), 1u);
 }
 
+// the "screen" script actions and triggers see is the party's, not the local camera's
+TEST_F(CommandTest, ScreenTriggersFollowTheParty)
+{
+	Game* game = DeterminismHarness::LoadDemoGame();
+	ASSERT_NE(game, nullptr);
+	Actor* pc0 = game->GetPC(0, false);
+	Actor* pc1 = game->GetPC(1, false);
+	pc1->SetPosition(pc0->Pos + Point(60, 20), true);
+	const Map* map = pc0->GetCurrentArea();
+	const Region view = PartyViewport(map);
+	EXPECT_EQ(view.w, 640);
+	EXPECT_EQ(view.h, 480);
+	const Point mean((pc0->Pos.x + pc1->Pos.x) / 2, (pc0->Pos.y + pc1->Pos.y) / 2);
+	EXPECT_EQ(view.Center(), mean);
+
+	GameControl* gc = core->GetGameControl();
+	const Actor* stranger = FirstNonParty(game);
+	ASSERT_NE(stranger, nullptr);
+	auto onScreen = [](Actor* who) { return GameScript::OnScreen(who, nullptr); };
+	gc->MoveViewportTo(Point(0, 0), false);
+	const int pcSeen = onScreen(pc0);
+	const int strangerSeen = onScreen(const_cast<Actor*>(stranger));
+	gc->MoveViewportTo(stranger->Pos, true);
+	EXPECT_EQ(onScreen(pc0), pcSeen);
+	EXPECT_EQ(onScreen(const_cast<Actor*>(stranger)), strangerSeen);
+	EXPECT_EQ(pcSeen, 1);
+	EXPECT_EQ(PartyViewport(map), view);
+}
+
 // which scripts run must not depend on where the local camera looks: neutral creatures used to
 // skip their AI while off screen (without the START_ACTIVE feature; the demo has it), now while
 // the party does not see them (the demo's riddler diverged at tick 15 before)

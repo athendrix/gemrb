@@ -67,6 +67,14 @@ enum class MNT {
 };
 
 GEM_EXPORT int GetReaction(const Actor* target, const Scriptable* Sender);
+/**
+ * The "screen" rules see (fork/ARCHITECTURE.md, S3): the original 640x480 view centred on the
+ * party members in map (the integer mean of their positions; the map's centre if none is
+ * there). Script actions and triggers that asked the local camera (OnScreen,
+ * MoveToCenterOfScreen, RandomTurn, offscreen creation, escaping) use it, so they do not
+ * depend on where a player's camera looks; the camera itself stays presentation.
+ */
+GEM_EXPORT Region PartyViewport(const Map* map);
 GEM_EXPORT ieWordSigned GetHappiness(const Scriptable* Sender, int reputation);
 int GetHPPercent(const Scriptable* Sender);
 unsigned int StoreCountItems(const ResRef& storeName, const ResRef& itemName);
