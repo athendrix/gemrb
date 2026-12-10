@@ -18,6 +18,7 @@
 #include "Strings/String.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <cstdlib>
 
 namespace GemRB {
@@ -85,6 +86,16 @@ FifthEditionRules FifthEditionRules::Load()
 			rules.preparedPriests = value != 0;
 		} else if (name == "SPONTANEOUS_SCROLLS") {
 			rules.spontaneousScrolls = value != 0;
+		} else if (name == "MULTICLASS_TOGETHER") {
+			rules.multiclassTogether = value != 0;
+		} else if (name == "MULTICLASS_XP_PERCENT") {
+			if (value > 0) {
+				rules.multiclassXPPercent = value;
+			} else {
+				Log(WARNING, "Rules5e", "MULTICLASS_XP_PERCENT must be positive, keeping {}", rules.multiclassXPPercent);
+			}
+		} else if (name == "DUALCLASS_5E") {
+			rules.dualClass5e = value != 0;
 		} else if (name == "ADV_ATTACK") {
 			rules.advantageAttackState = value;
 		} else if (name == "DISADV_ATTACK") {
@@ -169,6 +180,138 @@ int FifthEditionRules::ConBonusLevelCap(int tableCap) const
 	return conBonusMaxLevel > 0 ? conBonusMaxLevel : tableCap;
 }
 
+int FifthEditionRules::CharacterLevelXP(const std::vector<int>& xpTable, int characterLevel)
+{
+	if (characterLevel <= 1) return 0;
+	if (size_t(characterLevel) > xpTable.size()) return -1;
+	return xpTable[characterLevel - 1];
+}
+
+int FifthEditionRules::MulticlassXP(const std::vector<int>& xpTable, int classCount, int classLevel, int percent)
+{
+	classCount = std::max(1, classCount);
+	if (classLevel <= 1) return 0;
+	int characterLevel = classCount * classLevel;
+	if (characterLevel > MaxCharacterLevel) return -1;
+	int full = CharacterLevelXP(xpTable, characterLevel);
+	if (full < 0) return -1;
+	// ceil(percent * full / 100) in 64 bits: thresholds reach millions
+	int64_t scaled = int64_t(full) * percent;
+	return int((scaled + 99) / 100);
+}
+
+int FifthEditionRules::MulticlassLevelForXP(const std::vector<int>& xpTable, int classCount, int xp, int percent)
+{
+	int level = 1;
+	while (true) {
+		int needed = MulticlassXP(xpTable, classCount, level + 1, percent);
+		if (needed < 0 || xp < needed) break;
+		++level;
+	}
+	return level;
+}
+
+int FifthEditionRules::DualClassXP(const std::vector<int>& xpTable, int oldLevel, int newLevel)
+{
+	if (oldLevel + newLevel > MaxCharacterLevel) return -1;
+	return CharacterLevelXP(xpTable, oldLevel + newLevel);
+}
+
+int FifthEditionRules::DualClassLevelForXP(const std::vector<int>& xpTable, int oldLevel, int currentLevel, int xp)
+{
+	int level = currentLevel;
+	while (true) {
+		int needed = DualClassXP(xpTable, oldLevel, level + 1);
+		if (needed < 0 || xp < needed) break;
+		++level;
+	}
+	return level;
+}
+
+int FifthEditionRules::LevelHitPoints(const HitDie& die, bool maximum)
+{
+	if (die.rolls <= 0 || die.sides <= 0) return die.bonus;
+	if (maximum) return die.rolls * die.sides + die.bonus;
+	// die / 2 + 1 per die, as 5e's fixed hit points: the average rounded up
+	return die.rolls * (die.sides / 2 + 1) + die.bonus;
+}
+
+int FifthEditionRules::MulticlassHitPoints(const std::vector<ClassLevelGain>& classes)
+{
+	bool firstCharacterLevel = std::all_of(classes.begin(), classes.end(), [](const ClassLevelGain& gain) {
+		return gain.fromLevel <= 0;
+	});
+	int hp = 0;
+	for (size_t i = 0; i < classes.size(); ++i) {
+		const ClassLevelGain& gain = classes[i];
+		if (!gain.table || gain.table->empty()) continue;
+		int lastRow = int(gain.table->size()) - 1;
+		for (int level = std::max(0, gain.fromLevel); level < gain.toLevel; ++level) {
+			bool maximum = firstCharacterLevel && i == 0 && level == 0;
+			// rows from 0; only the very first character level uses row 0 (the first level's die)
+			int row = maximum ? 0 : std::min(std::max(level, 1), lastRow);
+			hp += std::max(1, LevelHitPoints((*gain.table)[row], maximum));
+		}
+	}
+	return hp;
+}
+
+int FifthEditionRules::ConBonusLevels(int characterLevel, int cap)
+{
+	return Clamp(characterLevel, 0, std::max(0, cap));
+}
+
+bool FifthEditionRules::DualClassInactive(int oldLevel, int averageLevel) const
+{
+	if (dualClass5e) return false;
+	return oldLevel >= averageLevel;
+}
+
+std::vector<int> FifthEditionRules::LoadXPTable(const std::string& className)
+{
+	std::vector<int> xp;
+	AutoTable table = gamedata->LoadTable("xplevel", true);
+	if (!table) return xp;
+	auto row = table->GetRowIndex(className);
+	if (row == TableMgr::npos) return xp;
+	for (TableMgr::index_t col = 0; col < table->GetColumnCount(row); ++col) {
+		xp.push_back(table->QueryFieldSigned<int>(row, col));
+	}
+	return xp;
+}
+
+int FifthEditionRules::CharacterLevel(const Actor& actor) const
+{
+	if (multiclassTogether && actor.IsMultiClassed()) {
+		int classes = std::min(3, int(CountBits(actor.multiclass)));
+		static const std::array<unsigned int, 3> levelStats = { IE_LEVEL, IE_LEVEL2, IE_LEVEL3 };
+		int total = 0;
+		for (int i = 0; i < classes; ++i) {
+			total += int(actor.GetBase(levelStats[i]));
+		}
+		return total;
+	}
+	if (dualClass5e && actor.IsDualClassed()) {
+		return int(actor.GetBase(IE_LEVEL) + actor.GetBase(IE_LEVEL2));
+	}
+	return 0;
+}
+
+int FifthEditionRules::ProficiencyLevel(const Actor& actor) const
+{
+	int level = CharacterLevel(actor);
+	return level > 0 ? level : int(actor.GetHighestLevel());
+}
+
+ieDword FifthEditionRules::SaveClass(const Actor& actor) const
+{
+	if (dualClass5e) {
+		ieDword oldClass = actor.GetDualClassOldClass();
+		if (oldClass) return oldClass;
+	}
+	return actor.GetBase(IE_CLASS);
+}
+
 int FifthEditionRules::ProficiencyBonus(int level)
 {
 	level = Clamp(level, 1, 17);
@@ -204,9 +347,9 @@ static const std::array<unsigned int, 5> saveStats = { IE_SAVEVSSPELL, IE_SAVEVS
 int FifthEditionRules::SaveModifier(const Actor& target, ieDword type) const
 {
 	int modifier = AbilityModifier(int(target.GetStat(SaveAbility(type, target))));
-	const ClassRules* cls = GetClass(target.GetBase(IE_CLASS));
+	const ClassRules* cls = GetClass(SaveClass(target));
 	if (cls && cls->saveProficiencies & (1 << type)) {
-		modifier += ProficiencyBonus(int(target.GetHighestLevel()));
+		modifier += ProficiencyBonus(ProficiencyLevel(target));
 	}
 	// effects (items, spells) improve 2e saves by lowering the save stat
 	unsigned int stat = saveStats[std::min<size_t>(type, saveStats.size() - 1)];
@@ -218,7 +361,7 @@ int FifthEditionRules::SaveDC(const Actor* caster, const Effect* fx) const
 {
 	const ClassRules* cls = caster ? GetClass(caster->GetBase(IE_CLASS)) : nullptr;
 	if (cls && cls->castingStat) {
-		return 8 + ProficiencyBonus(int(caster->GetHighestLevel())) + AbilityModifier(int(caster->GetStat(cls->castingStat)));
+		return 8 + ProficiencyBonus(ProficiencyLevel(*caster)) + AbilityModifier(int(caster->GetStat(cls->castingStat)));
 	}
 	size_t level = fx ? std::min<size_t>(fx->SpellLevel, fallbackSaveDC.size() - 1) : 0;
 	return fallbackSaveDC[level];

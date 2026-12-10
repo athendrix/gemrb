@@ -2952,7 +2952,14 @@ void Actor::RefreshHP()
 	// 5erules.2da CON_BONUS_LEVEL can replace the CONBONLVL of classes.2da
 	// (iwd2 has no such table and ignores the cap)
 	const int tableBonusLevel = bonindex < maxLevelForHpRoll.size() ? maxLevelForHpRoll[bonindex] : 0;
-	const int maxBonusLevel = FifthEditionRules::Active().ConBonusLevelCap(tableBonusLevel);
+	const FifthEditionRules& rules5e = FifthEditionRules::Active();
+	const int maxBonusLevel = rules5e.ConBonusLevelCap(tableBonusLevel);
+
+	// 5e multi- and dual-classes get the bonus for every class level, up to the cap of the character level
+	const bool dual5e = rules5e.dualClass5e && IsDualClassed();
+	if (rules5e.multiclassTogether && IsMultiClassed()) {
+		bonlevel = FifthEditionRules::ConBonusLevels(rules5e.CharacterLevel(*this), maxBonusLevel);
+	}
 
 	//we must limit the levels to the max allowable
 	if (!third && bonlevel > maxBonusLevel) {
@@ -2967,7 +2974,10 @@ void Actor::RefreshHP()
 		oldlevel = (oldlevel > maxBonusLevel) ? maxBonusLevel : oldlevel;
 		// give the bonus only for the levels where there were actually rolls
 		// if we wanted to be really strict, the old bonindex and max roll level would need to be looked up
-		if (oldlevel == maxBonusLevel) {
+		if (dual5e) {
+			// every new class level rolls (no inactive levels), up to the cap of the character level
+			bonlevel = FifthEditionRules::ConBonusLevels(bonlevel + oldlevel, maxBonusLevel) - oldlevel;
+		} else if (oldlevel == maxBonusLevel) {
 			bonlevel = 0;
 		} else {
 			bonlevel -= oldlevel; // the actual number of "rolling" levels for the new bonus
@@ -10937,7 +10947,18 @@ bool Actor::IsDualInactive() const
 
 	//since GetXPLevel returns the average of the 2 levels, oldclasslevel will
 	//only be less than GetXPLevel when the new class surpasses it
-	return oldlevel >= GetXPLevel(false);
+	// (5erules.2da DUALCLASS_5E: dual-classing takes levels in a new class, the old one stays active)
+	return FifthEditionRules::Active().DualClassInactive(int(oldlevel), int(GetXPLevel(false)));
+}
+
+ieDword Actor::GetDualClassOldClass() const
+{
+	if (!IsDualClassed()) return 0;
+	int mcwas = Modified[IE_MC_FLAGS] & MC_WAS_ANY;
+	for (int isClass = 0; isClass < ISCLASSES; isClass++) {
+		if (mcwas == mcwasflags[isClass]) return classesiwd2[isClass];
+	}
+	return 0;
 }
 
 bool Actor::IsDualSwap() const

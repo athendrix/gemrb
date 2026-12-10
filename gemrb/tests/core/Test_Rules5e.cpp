@@ -69,6 +69,8 @@ protected:
 
 	void TearDown() override
 	{
+		target->SetBase(IE_LEVEL2, 0);
+		target->ResetMC();
 		game->rules5e = saved;
 		target->RefreshEffects();
 		caster->RefreshEffects();
@@ -137,6 +139,9 @@ TEST_F(Rules5eTest, OffWithoutTheGameTables)
 	EXPECT_FALSE(loaded.preparedPriests);
 	EXPECT_FALSE(loaded.spontaneousScrolls);
 	EXPECT_FALSE(loaded.HasSaveAdvantageStates());
+	EXPECT_FALSE(loaded.multiclassTogether);
+	EXPECT_EQ(loaded.multiclassXPPercent, 75);
+	EXPECT_FALSE(loaded.dualClass5e);
 	EXPECT_TRUE(loaded.classes.empty());
 
 	// the game's own rules are the active ones
@@ -218,6 +223,59 @@ TEST_F(Rules5eTest, SaveModifierAndDC)
 	// casters without a casting class (traps, items) use the spell level table
 	EXPECT_EQ(rules.SaveDC(nullptr, &fx), 15);
 	EXPECT_EQ(rules.SaveDC(nullptr, nullptr), 12);
+}
+
+// the demo has no class tables, so the multiclass bits are set by hand: a fighter/mage 3/3
+TEST_F(Rules5eTest, MulticlassProficiencyFromTheCharacterLevel)
+{
+	SwitchOn();
+	SetUpDuel();
+	target->SetBase(IE_LEVEL, 3);
+	target->SetBase(IE_LEVEL2, 3);
+	target->multiclass = 3;
+	ASSERT_TRUE(target->IsMultiClassed());
+	FifthEditionRules& rules = game->rules5e;
+	const int wis = 3; // WIS 16
+
+	// switch off: proficiency of the highest class level (+2 at 3), no character level
+	EXPECT_EQ(rules.CharacterLevel(*target), 0);
+	EXPECT_EQ(rules.ProficiencyLevel(*target), 3);
+	EXPECT_EQ(rules.SaveModifier(*target, 0), wis + 2 + EffectSaveBonus(IE_SAVEVSSPELL));
+
+	// MULTICLASS_TOGETHER: character level 6, +3
+	rules.multiclassTogether = true;
+	EXPECT_EQ(rules.CharacterLevel(*target), 6);
+	EXPECT_EQ(rules.ProficiencyLevel(*target), 6);
+	EXPECT_EQ(rules.SaveModifier(*target, 0), wis + 3 + EffectSaveBonus(IE_SAVEVSSPELL));
+
+	// a three class 3/3/3 is at 9: +4, for its spell DCs too (INT 18: 8 + 4 + 4)
+	target->SetBase(IE_LEVEL3, 3);
+	target->multiclass = 7;
+	target->SetBase(IE_INT, 18);
+	EXPECT_EQ(rules.ProficiencyLevel(*target), 9);
+	Effect fx = SpellFrom(target, 3);
+	FifthEditionRules::ClassRules& cls = rules.classes[target->GetBase(IE_CLASS)];
+	cls.castingStat = IE_INT;
+	EXPECT_EQ(rules.SaveDC(target, &fx), 16);
+	target->SetBase(IE_LEVEL3, 0);
+}
+
+TEST_F(Rules5eTest, SingleClassesKeepTheirLevel)
+{
+	SwitchOn();
+	SetUpDuel();
+	FifthEditionRules& rules = game->rules5e;
+	rules.multiclassTogether = true;
+	rules.dualClass5e = true;
+	ASSERT_FALSE(target->IsMultiClassed());
+	ASSERT_FALSE(target->IsDualClassed());
+	EXPECT_EQ(rules.CharacterLevel(*target), 0);
+	EXPECT_EQ(rules.ProficiencyLevel(*target), 5);
+	EXPECT_EQ(rules.SaveClass(*target), target->GetBase(IE_CLASS));
+	EXPECT_FALSE(target->IsDualInactive());
+	EXPECT_EQ(target->GetDualClassOldClass(), 0u);
+	// the demo has no XPLEVEL.2DA rows
+	EXPECT_TRUE(FifthEditionRules::LoadXPTable("FIGHTER").empty());
 }
 
 TEST_F(Rules5eTest, SavingThrowAgainstTheCastersDC)
@@ -333,6 +391,9 @@ TEST_F(Rules5eSampleTablesTest, SamplesParse)
 	EXPECT_TRUE(rules.classBookTypes);
 	EXPECT_TRUE(rules.preparedPriests);
 	EXPECT_TRUE(rules.spontaneousScrolls);
+	EXPECT_TRUE(rules.multiclassTogether);
+	EXPECT_EQ(rules.multiclassXPPercent, 75);
+	EXPECT_TRUE(rules.dualClass5e);
 	EXPECT_FALSE(rules.HasSaveAdvantageStates()) << "the mod fills in its spell states";
 	EXPECT_EQ(rules.advantageAttackState, -1);
 	EXPECT_EQ(rules.fallbackSaveDC[3], 15);
