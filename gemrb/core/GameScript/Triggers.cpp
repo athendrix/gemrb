@@ -3554,7 +3554,7 @@ int GameScript::NightmareModeOn(Scriptable* /*Sender*/, const Trigger* /*paramet
 	const Game* game = core->GetGame();
 
 	if (game->version == GAMVersion::IWD) {
-		diff = core->GetDictionary().Get("Nightmare Mode", 0);
+		diff = game->ruleOptions.nightmareMode;
 	} else if (game->version == GAMVersion::IWD2) {
 		diff = game->HOFMode;
 	}
@@ -3567,7 +3567,7 @@ int GameScript::NightmareModeOn(Scriptable* /*Sender*/, const Trigger* /*paramet
 
 int GameScript::StoryModeOn(Scriptable* /*Sender*/, const Trigger* /*parameters*/)
 {
-	ieDword mode = core->GetDictionary().Get("Story Mode", 0);
+	ieDword mode = core->GetGame()->ruleOptions.storyMode;
 	if (mode) {
 		return 1;
 	}
@@ -3584,7 +3584,7 @@ int GameScript::CheckAreaDiffLevel(Scriptable* /*Sender*/, const Trigger* parame
 
 int GameScript::Difficulty(Scriptable* /*Sender*/, const Trigger* parameters)
 {
-	ieDword diff = core->GetDictionary().Get("Difficulty Level", 0);
+	ieDword diff = core->GetGame()->ruleOptions.difficultyLevel;
 	DiffMode mode = static_cast<DiffMode>(parameters->int1Parameter);
 	//hack for compatibility
 	if (!mode) {
@@ -3595,14 +3595,14 @@ int GameScript::Difficulty(Scriptable* /*Sender*/, const Trigger* parameters)
 
 int GameScript::DifficultyGT(Scriptable* /*Sender*/, const Trigger* parameters)
 {
-	ieDword diff = core->GetDictionary().Get("Difficulty Level", 0);
+	ieDword diff = core->GetGame()->ruleOptions.difficultyLevel;
 
 	return diff + 1 > (ieDword) parameters->int0Parameter;
 }
 
 int GameScript::DifficultyLT(Scriptable* /*Sender*/, const Trigger* parameters)
 {
-	ieDword diff = core->GetDictionary().Get("Difficulty Level", 0);
+	ieDword diff = core->GetGame()->ruleOptions.difficultyLevel;
 
 	return diff + 1 < (ieDword) parameters->int0Parameter;
 }

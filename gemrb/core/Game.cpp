@@ -79,6 +79,8 @@ Game::Game(void)
 	// a game being built (loaded or new) already rolls for its contents
 	RNG::SetSimulation(&simRNG);
 
+	ruleOptions = RuleOptions::FromConfig();
+
 	SetScript(core->GlobalScript, 0);
 	weather = std::make_unique<Particles>(200);
 	weather->SetRegion(0, 0, core->config.Width, core->config.Height);
@@ -1443,6 +1445,23 @@ void Game::AddGold(int add)
 	}
 }
 
+Game::RuleOptions Game::RuleOptions::FromConfig()
+{
+	const auto& vars = core->GetDictionary();
+	RuleOptions options;
+	options.difficultyLevel = vars.Get("Difficulty Level", 0);
+	options.nightmareMode = vars.Get("Nightmare Mode", 0);
+	options.storyMode = vars.Get("Story Mode", 0);
+	options.healPartyOnRest = vars.Get("Heal Party on Rest", 0);
+	options.suppressExtraDifficultyDamage = vars.Get("Suppress Extra Difficulty Damage", 0);
+	options.preferSneakAttack = vars.Get("3E Thief Sneak Attack", 0);
+	options.critHitShake = vars.Get("Critical Hit Screen Shake", 1);
+	options.gore = vars.Get("Gore", 0);
+	options.detailLevel = vars.Get("Detail Level", 0);
+	options.boredTimeout = vars.Get("Bored Timeout", 3000);
+	return options;
+}
+
 //later this could be more complicated
 void Game::AdvanceTime(ieDword add, bool fatigue)
 {
@@ -1451,7 +1470,7 @@ void Game::AdvanceTime(ieDword add, bool fatigue)
 	ieDword hours = GameTime / core->Time.hour_size;
 	GameTime += add;
 	// if rest until healed is in action, skip most of this function
-	bool healOnly = core->GetDictionary().Get("Heal Party on Rest", 0) == 99;
+	bool healOnly = restingUntilHealed;
 
 	ieDword hours2 = GameTime / core->Time.hour_size;
 	Map* map = GetCurrentArea();
@@ -2008,7 +2027,7 @@ bool Game::RestParty(RestChecks checks, int dream, int hp)
 	}
 
 	// rest once
-	ieDword restUntilHealed = core->GetDictionary().Get("Heal Party on Rest", 0);
+	ieDword restUntilHealed = ruleOptions.healPartyOnRest;
 	ieDword allowRepeatedRests = restUntilHealed && !(checks & RestChecks::NoRepeats);
 	bool interrupted = false;
 	int hours = 8;
@@ -2023,12 +2042,12 @@ bool Game::RestParty(RestChecks checks, int dream, int hp)
 	} else if (!interrupted) { // someone still needs healing
 		int hours2 = 8;
 		// skip further checks and avoid repeated movie play in areas with day/night movies
-		core->GetDictionary().Set("Heal Party on Rest", 99);
+		restingUntilHealed = true;
 		while (RestPartyInternal(RestChecks::NoCheck, hp, hours2)) {
 			hours += 8;
 			hours2 = 8;
 		}
-		core->GetDictionary().Set("Heal Party on Rest", restUntilHealed);
+		restingUntilHealed = false;
 		// fake a proper time transition to trigger any day/night changes without wasting more time
 		GameTime -= 8 * core->Time.hour_size;
 		AdvanceTime(8 * core->Time.hour_size);
@@ -2548,7 +2567,7 @@ void Game::ResetPartyCommentTimes() const
 // this function is deliberately called only for normal passage of time
 void Game::CheckBored()
 {
-	static int boredTimeout = core->GetDictionary().Get("Bored Timeout", 3000);
+	int boredTimeout = int(ruleOptions.boredTimeout);
 	if (!boredTimeout) return;
 	if (core->InCutSceneMode()) return;
 

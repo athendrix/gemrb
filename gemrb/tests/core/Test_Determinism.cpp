@@ -358,6 +358,26 @@ TEST_F(DeterminismTest, AttackAnimationTimingFollowsTicks)
 	EXPECT_EQ(hp[0], hp[2]);
 }
 
+// S2: the options the rules read are game state: a local config change reaches the game only
+// through the options path (UpdateActorConfig(), as GemRB.SetVar calls it)
+TEST_F(DeterminismTest, RuleOptionsAreGameState)
+{
+	Game* game = DeterminismHarness::LoadDemoGame();
+	ASSERT_NE(game, nullptr);
+	auto& vars = core->GetDictionary();
+	const ieDword before = vars.Get("Difficulty Level", 0);
+	EXPECT_EQ(game->ruleOptions.difficultyLevel, before);
+
+	vars.Set("Difficulty Level", before + 1);
+	EXPECT_EQ(game->ruleOptions.difficultyLevel, before) << "rules read the live config";
+	UpdateActorConfig();
+	EXPECT_EQ(game->ruleOptions.difficultyLevel, before + 1);
+
+	vars.Set("Difficulty Level", before);
+	UpdateActorConfig();
+	EXPECT_EQ(game->ruleOptions.difficultyLevel, before);
+}
+
 TEST_F(DeterminismTest, CommandsChangeTheOutcome)
 {
 	auto scenario = PartyScenario();

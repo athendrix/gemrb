@@ -1569,7 +1569,15 @@ static int IsClassFromName(const std::string& name)
 
 GEM_EXPORT void UpdateActorConfig()
 {
-	CFGCache.critHitShake = core->GetDictionary().Get("Critical Hit Screen Shake", 1);
+	// the options the rules read are game state (fork/ARCHITECTURE.md, S2): an options change
+	// reaches the rules by being copied into the game here
+	Game* game = core->GetGame();
+	if (game) {
+		game->ruleOptions = Game::RuleOptions::FromConfig();
+	}
+	const Game::RuleOptions options = game ? game->ruleOptions : Game::RuleOptions::FromConfig();
+
+	CFGCache.critHitShake = options.critHitShake;
 
 	unsigned int effectTextLevel = core->GetDictionary().Get("Effect Text Level", 0);
 	core->SetFeedbackLevel(effectTextLevel);
@@ -1580,31 +1588,32 @@ GEM_EXPORT void UpdateActorConfig()
 	if (!(effectTextLevel & FT_SELECTION)) CFGCache.selectionSndFreq = 0;
 	if (!(effectTextLevel & FT_ACTIONS)) CFGCache.commandSndFreq = 0;
 
-	CFGCache.boredTimeout = core->GetDictionary().Get("Bored Timeout", 3000);
+	CFGCache.boredTimeout = options.boredTimeout;
 	CFGCache.footstepSnds = core->GetDictionary().Get("Footsteps", 1);
 	CFGCache.warCries = core->GetDictionary().Get("Attack Sounds", 1);
-	CFGCache.preferSneakAttack = core->GetDictionary().Get("3E Thief Sneak Attack", 0);
+	CFGCache.preferSneakAttack = options.preferSneakAttack;
 
 	//Handle Game Difficulty and Nightmare Mode
 	// iwd2 had it saved in the GAM, iwd1 only relied on the ini value
-	bool nightMare = core->GetDictionary().Get("Nightmare Mode", 0);
+	bool nightMare = options.nightmareMode;
 
 	auto& vars = core->GetDictionary();
-	Game* game = core->GetGame();
 	if (nightMare || (game && game->HOFMode)) {
 		CFGCache.gameDifficulty = Difficulty::Insane;
 		if (game) game->HOFMode = true;
 		// also set it for GUIOPT
 		vars.Set("Difficulty Level", UnderType(Difficulty::Hard));
+		if (game) game->ruleOptions.difficultyLevel = UnderType(Difficulty::Hard);
 	} else {
-		int diff = core->GetDictionary().Get("Difficulty Level", 0);
+		int diff = int(options.difficultyLevel);
 		CFGCache.gameDifficulty = Difficulty(++diff); // slider starts at 0, real levels at 1
 	}
-	ieDword newMode = core->GetDictionary().Get("Story Mode", 0);
+	ieDword newMode = options.storyMode;
 	if (newMode != CFGCache.storyMode) {
 		if (newMode) {
 			CFGCache.gameDifficulty = Difficulty::Easy;
 			vars.Set("Difficulty Level", UnderType(Difficulty::Default));
+			if (game) game->ruleOptions.difficultyLevel = UnderType(Difficulty::Default);
 
 			// add all the immunities and bonuses to party
 			for (int i = 0; game && i < game->GetPartySize(false); i++) {
@@ -1627,7 +1636,7 @@ GEM_EXPORT void UpdateActorConfig()
 	CFGCache.difficultySaveMod = gamedata->GetDifficultyMod(3, CFGCache.gameDifficulty);
 
 	// iwd has a config option for leniency
-	CFGCache.noExtraDifficultyDmg = core->GetDictionary().Get("Suppress Extra Difficulty Damage", 0);
+	CFGCache.noExtraDifficultyDmg = options.suppressExtraDifficultyDamage;
 	CFGCache.translucentShadows = core->GetDictionary().Get("Translucent Shadows", 0);
 }
 
@@ -5665,7 +5674,7 @@ void Actor::Die(Scriptable* killer, bool grantXP)
 	//remove IDLE so the actor gets a chance to die properly
 	InternalFlags &= ~IF_IDLE;
 
-	ieDword gore = core->GetDictionary().Get("Gore", 0);
+	bool gore = core->GetGame()->ruleOptions.gore;
 	if (LastDamageType & DAMAGE_CHUNKING && gore) {
 		ChunkActor(this);
 	} else if (GetStance() != IE_ANI_DIE) {

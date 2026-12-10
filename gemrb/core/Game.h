@@ -209,6 +209,26 @@ class GEM_EXPORT Game : public Scriptable {
 public:
 	using kaputz_t = ieVarsMap;
 
+	/**
+	 * The game options the rules read (fork/ARCHITECTURE.md, S2). They are game state, so every
+	 * peer of a game plays by the same ones: copied from the config when the game is created and
+	 * whenever the options change (UpdateActorConfig(), as GemRB.SetVar calls it).
+	 */
+	struct RuleOptions {
+		ieDword difficultyLevel = 0; // "Difficulty Level": the slider, 0-based
+		bool nightmareMode = false; // "Nightmare Mode"
+		bool storyMode = false; // "Story Mode"
+		ieDword healPartyOnRest = 0; // "Heal Party on Rest": rest until healed
+		bool suppressExtraDifficultyDamage = false; // "Suppress Extra Difficulty Damage"
+		bool preferSneakAttack = false; // "3E Thief Sneak Attack"
+		bool critHitShake = true; // "Critical Hit Screen Shake": a shake holds the scripts
+		bool gore = false; // "Gore": chunked deaths
+		ieDword detailLevel = 0; // "Detail Level": PST spawn.ini creature detail
+		ieDword boredTimeout = 3000; // "Bored Timeout": bored one-liners are triggers
+
+		static RuleOptions FromConfig();
+	};
+
 	Game(void);
 	~Game(void) override;
 
@@ -237,6 +257,8 @@ private:
 	// like a fresh GameControl did.
 	bool paused = true;
 	bool cutscene = false;
+	// resting until healed: AdvanceTime() skips the hourly work
+	bool restingUntilHealed = false;
 
 public:
 	std::vector<Actor*> selected;
@@ -284,6 +306,8 @@ public:
 	ResRef CurrentCampaign; // eg. "SOD"
 	ieDword FamiliarOwner = 0; // IWDEE: which player has the familiar? InParty - 1
 	FixedSizeString<20> RandomEncounterEntry;
+
+	RuleOptions ruleOptions;
 
 	std::unique_ptr<Particles> weather;
 	int eventTimer = 0;
