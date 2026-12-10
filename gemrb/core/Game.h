@@ -18,6 +18,7 @@
 
 #include "Callback.h"
 #include "RNG.h"
+#include "Rules5e.h"
 
 #include "Scriptable/Scriptable.h"
 
@@ -308,6 +309,8 @@ public:
 	FixedSizeString<20> RandomEncounterEntry;
 
 	RuleOptions ruleOptions;
+	// optional 5e rules, from game data (core/Rules5e.h, fork/5e/README.md)
+	FifthEditionRules rules5e;
 
 	std::unique_ptr<Particles> weather;
 	int eventTimer = 0;

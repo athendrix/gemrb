@@ -39,6 +39,7 @@ SpellsCancelButton = 0		# << cancel chargen
 
 IWD2 = False
 SpellBookType = IE_SPELL_TYPE_WIZARD
+PriestMask = None # 5erules.2da PREPARED_PRIESTS: choose priest spells of this class flag
 if GameCheck.IsIWD2():
 	IWD2 = True
 
@@ -47,7 +48,7 @@ NewScrollBarID = 1000
 # sorcerer types always need just the learning step
 # arcane types need learning and memorization, but only during chargen
 # divine types need just the memorization step, but only during chargen
-def OpenSpellsWindow (actor, table, level, diff, kit=0, gen=0, recommend=True, booktype=0):
+def OpenSpellsWindow (actor, table, level, diff, kit=0, gen=0, recommend=True, booktype=0, priestmask=None):
 	"""Opens the spells selection window. It handles spell learning,
 	memorization or both, depending on class and game specifics.
 
@@ -56,12 +57,14 @@ def OpenSpellsWindow (actor, table, level, diff, kit=0, gen=0, recommend=True, b
 	diff contains the difference from the old level.
 	kit should always be GetKitIndex except when dualclassing.
 	gen is true if this is for character generation.
-	recommend is used in bg2 for spell recommendation / autopick."""
+	recommend is used in bg2 for spell recommendation / autopick.
+	priestmask (not iwd2) chooses priest spells of that class flag instead of mage spells,
+	for 5erules.2da PREPARED_PRIESTS; table is then the priest slot table."""
 
 	global SpellsWindow, DoneButton, SpellsSelectPointsLeft, Spells, chargen, SpellPointsLeftLabel
 	global SpellsTextArea, SpellBook, SpellLevel, pc, SpellStart, BonusPoints
 	global KitMask, EnhanceGUI, Memorization, SpellBookType, SpellsPickButton, ButtonCount, Class
-	global NewScrollBarID, MemoOnlyMode, MemoBook
+	global NewScrollBarID, MemoOnlyMode, MemoBook, PriestMask
 
 	#enhance GUI?
 	if not IWD2 and not GameCheck.IsAnyEE () and not GameCheck.IsIWD1 ():
@@ -82,11 +85,14 @@ def OpenSpellsWindow (actor, table, level, diff, kit=0, gen=0, recommend=True, b
 		SpellBookType = booktype
 		if not chargen:
 			ButtonCount = 30
+	elif priestmask is not None:
+		SpellBookType = IE_SPELL_TYPE_PRIEST
 	else:
 		SpellBookType = IE_SPELL_TYPE_WIZARD
+	PriestMask = None if IWD2 else priestmask
 
 	className = GUICommon.GetClassRowName (pc)
-	MemoOnlyMode = NeedsOnlyMemoStep (pc, SpellBookType, chargen)
+	MemoOnlyMode = PriestMask is None and NeedsOnlyMemoStep (pc, SpellBookType, chargen)
 	if MemoOnlyMode:
 		# force priests
 		table = CommonTables.ClassSkills.GetValue (className, "CLERICSPELL")
@@ -177,7 +183,7 @@ def OpenSpellsWindow (actor, table, level, diff, kit=0, gen=0, recommend=True, b
 	DoneButton.MakeDefault()
 
 	# adjust the table for the amount of spells available for learning for free
-	SpellLearnTable = Spellbook.GetSpellLearningTable (table)
+	SpellLearnTable = Spellbook.GetSpellLearningTable (table, className)
 	SpellLearnTable = GemRB.LoadTable (SpellLearnTable)
 
 	AlreadyShown = 0
@@ -194,6 +200,9 @@ def OpenSpellsWindow (actor, table, level, diff, kit=0, gen=0, recommend=True, b
 		if MemoOnlyMode:
 			Spells[i] = Spellbook.GetKnownPriestSpells (pc, i, SpellBookType)
 			SpellBook = Spells[i] # just to simplify later checks
+		elif PriestMask is not None:
+			Alignment = GemRB.GetPlayerStat (pc, IE_ALIGNMENT)
+			Spells[i] = [[spell, 1] for spell in Spellbook.GetLearnablePriestSpells (PriestMask, Alignment, i+1)]
 		else:
 			Spells[i] = Spellbook.GetMageSpells (KitMask, GemRB.GetPlayerStat (pc, IE_ALIGNMENT), i+1, Class)
 

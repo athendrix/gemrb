@@ -7,6 +7,7 @@
 import GemRB
 import CommonTables
 import GameCheck
+import Rules5e
 from GUIDefines import *
 from ie_stats import *
 from ie_action import ACT_LEFT, ACT_RIGHT
@@ -515,7 +516,8 @@ def GetIWD2Spells (kit, usability, level, baseClass = -1):
 def GetMageSpells (Kit, Alignment, Level, baseClass = -1):
 	MageSpells = []
 	v = CommonTables.Aligns.FindValue (3, Alignment)
-	Usability = Kit | CommonTables.Aligns.GetValue(v, 5)
+	# 5erules.2da NO_OPPOSITION drops the specialist school bits
+	Usability = Rules5e.MageUsability (Kit, CommonTables.Aligns.GetValue(v, 5))
 	WildMages = True
 
 	if GameCheck.IsIWD2():
@@ -659,7 +661,9 @@ def SetupSpellLevels (pc, TableName, Type, Level):
 		# specialist mages get an extra spell if they already know that level
 		# same for sorcerer kits in the ees
 		# FIXME: get a general routine to find specialists
-		school = GemRB.GetVar ("MAGESCHOOL") or int(IsSorcererKit (pc))
+		# 5erules.2da NO_SPECIALIST_SLOT drops the specialist slot (not the sorcerer kit one, which mxsplDD offsets)
+		specialist = GemRB.GetVar ("MAGESCHOOL") and not Rules5e.NoSpecialistSlot ()
+		school = specialist or int(IsSorcererKit (pc))
 		if (Type == IE_SPELL_TYPE_WIZARD and school != 0) or \
 			(GameCheck.IsIWD2() and Type == IE_IWD2_SPELL_WIZARD and not (kit&0x4000)):
 			if value > 0:
@@ -711,11 +715,30 @@ def HasSorcererBook (pc, cls=-1):
 	SorcererBook = CommonTables.ClassSkills.GetValue (ClassName, "BOOKTYPE")
 	if SorcererBook == "*" or ClassName == "":
 		return 0
+	# 5erules.2da CLASS_BOOKTYPES: 5eclass.2da can make any class spontaneous
+	SorcererBook = Rules5e.BookType (ClassName, SorcererBook)
 	return SorcererBook if IsSorcererBook (SorcererBook) else 0
+
+def HasPreparedPriestBook (pc, cls=-1):
+	"""5erules.2da PREPARED_PRIESTS: a spontaneous priest book that chooses its spells
+	at level up instead of knowing the whole list."""
+
+	return Rules5e.PreparedPriests () and HasSorcererBook (pc, cls) == 3
+
+def CannotLearnScrolls (pc):
+	"""Sorcerers can't learn from scrolls; with 5erules.2da SPONTANEOUS_SCROLLS any arcane caster can."""
+
+	if not HasSorcererBook (pc):
+		return False
+	if not Rules5e.SpontaneousScrolls ():
+		return True
+	import GUICommon
+	ClassName = GUICommon.GetClassRowName (pc)
+	return CommonTables.ClassSkills.GetValue (ClassName, "MAGESPELL", GTV_STR) == "*"
 
 def CannotLearnSlotSpell (slot_item, pc):
 	# disqualify sorcerers immediately
-	if HasSorcererBook (pc):
+	if CannotLearnScrolls (pc):
 		return LSR_STAT
 
 	booktype = IE_SPELL_TYPE_WIZARD
@@ -913,7 +936,12 @@ def GetClassFlag(tableName):
 	else:
 		return 0
 
-def GetSpellLearningTable (tableName):
+def GetSpellLearningTable (tableName, className=None):
+	# 5eclass.2da KNOWN: a 5e class's own table of spells to choose
+	known = Rules5e.KnownSpellsTable (className)
+	if known:
+		return known
+
 	# bg2 had splsrckn, iwd2 also splbrdkn, ees added splshmkn, but all the others lacked the tables
 	# we provide a shared splwizkn.2da and splbrdkn.2da
 	# TODO: move to clskills

@@ -215,6 +215,7 @@ IF (BUILD_TESTING)
     tests/core/Test_Palette.cpp
     tests/core/Test_PathFinder.cpp
     tests/core/Test_RadialMenu.cpp
+    tests/core/Test_Rules5e.cpp
     tests/core/Test_SaveGame.cpp
     tests/core/Test_SimulationSave.cpp
     tests/core/Test_Spellbook.cpp

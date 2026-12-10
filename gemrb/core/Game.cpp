@@ -80,6 +80,9 @@ Game::Game(void)
 	RNG::SetSimulation(&simRNG);
 
 	ruleOptions = RuleOptions::FromConfig();
+	// like the RNG, a game being built already plays by its own rules
+	rules5e = FifthEditionRules::Load();
+	FifthEditionRules::SetActive(&rules5e);
 
 	SetScript(core->GlobalScript, 0);
 	weather = std::make_unique<Particles>(200);
@@ -139,6 +142,10 @@ Game::~Game(void)
 		// a discarded game (eg. a failed load) hands the RNG back to the running one
 		Game* current = core->GetGame();
 		RNG::SetSimulation(current && current != this ? &current->simRNG : nullptr);
+	}
+	if (FifthEditionRules::GetRegisteredActive() == &rules5e) {
+		Game* current = core->GetGame();
+		FifthEditionRules::SetActive(current && current != this ? &current->rules5e : nullptr);
 	}
 	for (auto map : Maps) {
 		delete map;

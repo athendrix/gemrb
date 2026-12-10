@@ -9,6 +9,7 @@ from ie_stats import *
 from ie_restype import RES_2DA
 import GameCheck
 import GUICommon
+import Rules5e
 import Spellbook
 import CommonTables
 import LUSpellSelection
@@ -271,10 +272,25 @@ def OpenLevelUpWindow():
 
 	# if we have a sorcerer who can learn spells, we need to do spell selection
 	for c in range(NumClasses):
-		if Spellbook.HasSorcererBook (pc, Classes[c]) and DeltaWSpells > 0:
-			ClassName = GUICommon.GetClassRowName (Classes[c], "class")
-			MageTable = CommonTables.ClassSkills.GetValue (ClassName, "MAGESPELL", GTV_STR)
+		ClassName = GUICommon.GetClassRowName (Classes[c], "class")
+		MageTable = CommonTables.ClassSkills.GetValue (ClassName, "MAGESPELL", GTV_STR)
+		if Spellbook.HasSorcererBook (pc, Classes[c]) and DeltaWSpells > 0 and MageTable != "*":
 			LUSpellSelection.OpenSpellsWindow (pc, MageTable, Level[c], LevelDiff[c])
+		elif Spellbook.HasPreparedPriestBook (pc, Classes[c]):
+			# 5erules.2da PREPARED_PRIESTS: choose from the class's priest spells (the window
+			# closes itself when the known spells table gives nothing new at this level)
+			OpenPriestSpellsWindow (pc, ClassName, Level[c], LevelDiff[c])
+
+def OpenPriestSpellsWindow (pc, ClassName, level, diff):
+	ClericTable = CommonTables.ClassSkills.GetValue (ClassName, "CLERICSPELL", GTV_STR)
+	DruidTable = CommonTables.ClassSkills.GetValue (ClassName, "DRUIDSPELL", GTV_STR)
+	if ClericTable != "*":
+		Table, ClassFlag = ClericTable, Spellbook.GetClassFlag (ClericTable)
+	elif DruidTable != "*":
+		Table, ClassFlag = Spellbook.GetPriestSpellTable (DruidTable), Spellbook.GetClassFlag (DruidTable)
+	else:
+		return
+	LUSpellSelection.OpenSpellsWindow (pc, Table, level, diff, priestmask=ClassFlag)
 
 def HideSkills(i):
 	"""Hides the given skill label from view."""
@@ -595,6 +611,9 @@ def ReactivateBaseClass ():
 			#	they will now only get druid spells up to the level they could cast
 			#	this should probably be noted somewhere (ranger/cleric multis still function the same,
 			#	but that could be remedied if desired)
+			# 5erules.2da PREPARED_PRIESTS: only the chosen spells
+			if Spellbook.HasPreparedPriestBook (pc):
+				continue
 			Learnable = Spellbook.GetLearnablePriestSpells(ClassMask, GemRB.GetPlayerStat (pc, IE_ALIGNMENT), i+1)
 			for k in range (len (Learnable)): # loop through all the learnable spells
 				if Spellbook.HasSpell (pc, IE_SPELL_TYPE_PRIEST, i, Learnable[k]) < 0: # only write it if we don't yet know it
@@ -630,7 +649,8 @@ def GetNewSpells(actor, Classes, Level, LevelDiff, Kit=0):
 		if MageTable != "*":
 			# we get 1 extra spell per level if we're a specialist
 			Specialist = 0
-			if CommonTables.KitList.GetValue (Kit, 7) == 1: # see if we're a kitted mage
+			# see if we're a kitted mage (5erules.2da NO_SPECIALIST_SLOT drops the extra slot)
+			if CommonTables.KitList.GetValue (Kit, 7) == 1 and not Rules5e.NoSpecialistSlot ():
 				Specialist = 1
 
 			MageTable = GemRB.LoadTable (MageTable)
@@ -692,6 +712,9 @@ def SaveNewSpells():
 			IsDruid = CommonTables.ClassSkills.GetValue (TmpClassName, "DRUIDSPELL", GTV_STR)
 			IsCleric = CommonTables.ClassSkills.GetValue (TmpClassName, "CLERICSPELL", GTV_STR)
 			if IsCleric == "*" and IsDruid == "*": # no divine spells (so mage/cleric multis don't screw up)
+				continue
+			# 5erules.2da PREPARED_PRIESTS: the spells were chosen in the spell window
+			if Spellbook.HasPreparedPriestBook (pc, Classes[j]):
 				continue
 			if IsCleric == "*":
 				ClassFlag = Spellbook.GetClassFlag (IsDruid)

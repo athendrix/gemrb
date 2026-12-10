@@ -29,6 +29,7 @@
 #include "Projectile.h"
 #include "ProjectileServer.h"
 #include "RNG.h"
+#include "Rules5e.h"
 #include "ScriptEngine.h"
 #include "ScriptedAnimation.h"
 #include "Spell.h"
@@ -1064,7 +1065,8 @@ void Actor::ChangeSorcererType(ieDword classIdx)
 {
 	int sorcerer = 0;
 	if (classIdx < (ieDword) classcount) {
-		switch (bookTypes[classIdx]) {
+		// 5erules.2da CLASS_BOOKTYPES can make any class a spontaneous caster
+		switch (FifthEditionRules::Active().BookType(classIdx, bookTypes[classIdx])) {
 			case 2:
 				// arcane sorcerer-style
 				if (third) {
@@ -2946,10 +2948,14 @@ void Actor::RefreshHP()
 	// and sometimes marginally wrong for multi-classed (but we usually round the average up)
 	int bonlevel = GetXPLevel(true);
 	ieDword bonindex = BaseStats[IE_CLASS] - 1;
+	// 5erules.2da CON_BONUS_LEVEL can replace the CONBONLVL of classes.2da
+	// (iwd2 has no such table and ignores the cap)
+	const int tableBonusLevel = bonindex < maxLevelForHpRoll.size() ? maxLevelForHpRoll[bonindex] : 0;
+	const int maxBonusLevel = FifthEditionRules::Active().ConBonusLevelCap(tableBonusLevel);
 
 	//we must limit the levels to the max allowable
-	if (!third && bonlevel > maxLevelForHpRoll[bonindex]) {
-		bonlevel = maxLevelForHpRoll[bonindex];
+	if (!third && bonlevel > maxBonusLevel) {
+		bonlevel = maxBonusLevel;
 	}
 	if (IsDualClassed()) {
 		int oldbonus = 0;
@@ -2957,15 +2963,15 @@ void Actor::RefreshHP()
 		// just the old consititution bonus
 		int oldlevel = IsDualSwap() ? BaseStats[IE_LEVEL] : BaseStats[IE_LEVEL2];
 		bonlevel = IsDualSwap() ? BaseStats[IE_LEVEL2] : BaseStats[IE_LEVEL];
-		oldlevel = (oldlevel > maxLevelForHpRoll[bonindex]) ? maxLevelForHpRoll[bonindex] : oldlevel;
+		oldlevel = (oldlevel > maxBonusLevel) ? maxBonusLevel : oldlevel;
 		// give the bonus only for the levels where there were actually rolls
 		// if we wanted to be really strict, the old bonindex and max roll level would need to be looked up
-		if (oldlevel == maxLevelForHpRoll[bonindex]) {
+		if (oldlevel == maxBonusLevel) {
 			bonlevel = 0;
 		} else {
 			bonlevel -= oldlevel; // the actual number of "rolling" levels for the new bonus
-			if (bonlevel + oldlevel > maxLevelForHpRoll[bonindex]) {
-				bonlevel = maxLevelForHpRoll[bonindex] - oldlevel;
+			if (bonlevel + oldlevel > maxBonusLevel) {
+				bonlevel = maxBonusLevel - oldlevel;
 			}
 		}
 		if (bonlevel < 0) bonlevel = 0;
@@ -3246,6 +3252,12 @@ void Actor::RollSaves()
 		for (auto& save : lastSave.savingThrow) {
 			save = RAND<ieByte>(1, saveDiceSides);
 		}
+		// only games with 5e advantage states draw the extra dice
+		if (FifthEditionRules::Active().HasSaveAdvantageStates()) {
+			for (auto& save : lastSave.secondThrow) {
+				save = RAND<ieByte>(1, saveDiceSides);
+			}
+		}
 		InternalFlags &= ~IF_USEDSAVE;
 	}
 }
@@ -3292,6 +3304,11 @@ bool Actor::GetSavingThrow(ieDword type, int modifier, const Effect* fx)
 	int ret = lastSave.savingThrow[type];
 	if (Modified[IE_STATE_ID] & STATE_DEAD) return false; // just to shut some errant feedback, should be fine
 	const Effect* sfx = fxqueue.HasEffect(fx_save_vs_school_bonus_ref);
+
+	const FifthEditionRules& rules5e = FifthEditionRules::Active();
+	if (rules5e.saves && !third) {
+		return GetSavingThrow5e(type, modifier, fx, sfx);
+	}
 
 	if (!third) {
 		ret += modifier + GetStat(IE_LUCK);
@@ -3405,6 +3422,39 @@ bool Actor::GetSavingThrow(ieDword type, int modifier, const Effect* fx)
 		displaymsg->DisplayRollStringName(ieStrRef::ROLL23, GUIColors::LIGHTGREY, this, roll, save, modifier, spellLevel, saveBonus);
 		return false;
 	}
+}
+
+// 5erules.2da SAVES: d20 + ability modifier + proficiency (+ the usual bonuses) against the caster's DC;
+// a natural 20 or 1 is just a number, as for 5e saves
+bool Actor::GetSavingThrow5e(ieDword type, int modifier, const Effect* fx, const Effect* sfx)
+{
+	const FifthEditionRules& rules5e = FifthEditionRules::Active();
+	int roll = lastSave.savingThrow[type];
+	int advantage = rules5e.SaveAdvantage(*this);
+	if (advantage > 0) {
+		roll = std::max<int>(roll, lastSave.secondThrow[type]);
+	} else if (advantage < 0) {
+		roll = std::min<int>(roll, lastSave.secondThrow[type]);
+	}
+
+	const Game* game = core->GetGame();
+	const Actor* caster = fx && game ? game->GetActorByGlobalID(fx->CasterID) : nullptr;
+	int saveDC = rules5e.SaveDC(caster, fx);
+	// the effect's own save bonus (in modifier) and luck stay additive
+	int total = roll + rules5e.SaveModifier(*this, type) + modifier + GetStat(IE_LUCK);
+	if (fx && sfx) {
+		total = AdjustSaveVsSchool(total, fx->PrimaryType, sfx);
+	}
+
+	bool success = total >= saveDC;
+	if (core->HasFeedback(FT_COMBAT) && (lastSave.prevType != type || lastSave.prevRoll != total)) {
+		String msg = core->GetString(HCStrings(ieDword(HCStrings::SaveSpell) + type));
+		msg += fmt::format(u" {} (d20 {}) vs. DC {}", total, roll, saveDC);
+		displaymsg->DisplayStringName(std::move(msg), success ? GUIColors::WHITE : GUIColors::LIGHTGREY, this);
+	}
+	lastSave.prevType = type;
+	lastSave.prevRoll = total;
+	return success;
 }
 
 /** implements a generic opcode function, modify modified stats
@@ -6440,7 +6490,8 @@ int Actor::LearnSpell(const ResRef& spellname, ieDword flags, int bookmask, int 
 		int roll = LuckyRoll(1, 100, 0);
 		// adjust the roll for specialist mages
 		// doesn't work in bg1, since its spells don't have PrimaryType set (0 is NONE)
-		if (!third && GetKitIndex(kit) && spell->PrimaryType) {
+		// 5erules.2da NO_OPPOSITION: specialists learn all schools alike
+		if (!third && GetKitIndex(kit) && spell->PrimaryType && !FifthEditionRules::Active().noOppositionSchools) {
 			if (kit == (unsigned) 1 << (spell->PrimaryType + 5)) { // +5 since the kit values start at 0x40
 				roll += 15;
 			} else {
@@ -7541,6 +7592,12 @@ void Actor::PerformAttack(ieDword gameTime)
 	// CriticalBonus is positive, it is added to the minimum roll needed for a critical hit
 	// IE_CRITICALHITBONUS is positive, it is subtracted
 	int roll = LuckyRoll(1, attackRollDiceSides, 0, LR_CRITICAL);
+	// 5e advantage and disadvantage (5erules.2da spell states): roll twice, keep the better or worse
+	int advantage = FifthEditionRules::Active().AttackAdvantage(*this, target);
+	if (advantage) {
+		int secondRoll = LuckyRoll(1, attackRollDiceSides, 0, LR_CRITICAL);
+		roll = advantage > 0 ? std::max(roll, secondRoll) : std::min(roll, secondRoll);
+	}
 	int criticalroll = roll + (int) GetStat(IE_CRITICALHITBONUS) + CriticalBonus;
 	if (third) {
 		int ThreatRangeMin = wi.critrange;

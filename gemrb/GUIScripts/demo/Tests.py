@@ -12,7 +12,7 @@ import inspect
 
 # runs individual test groups and keeps score
 def RunTests():
-	groups = [ RunTextAreaTests, RunRadialMenuTests ]
+	groups = [ RunTextAreaTests, RunRadialMenuTests, RunRules5eTests ]
 
 	successes = 0
 	failures = 0
@@ -228,6 +228,48 @@ def RunRadialMenuTests():
 		RadialMenu.RadialHighlight (GemRB.GetVar ("RadialMenuDemo") - 1)
 
 	msg = "Testing the radial menu\n"
+	successes = sum (1 for r in results if r[0])
+	failures = len(results) - successes
+	for r in results:
+		msg += r[1]
+	print (msg)
+	return (successes, failures, msg)
+
+###################################################
+# optional 5e rules (GUIScripts/Rules5e.py, fork/5e/README.md): off without the game's tables,
+# and the decisions with switches faked on
+
+def RunRules5eTests():
+	import Rules5e
+	results = []
+	ABJURER = 0x40
+	GENERALIST = 0x4000
+	CHAOTIC = 0x20 # some alignment exclusion bit
+
+	# the demo ships no 5erules.2da or 5eclass.2da
+	results.append (DisplayTestResult ("5e_OffSwitches", [Rules5e.NoSpecialistSlot (), Rules5e.NoOppositionSchools (), \
+		Rules5e.PreparedPriests (), Rules5e.SpontaneousScrolls (), Rules5e.Switch ("SAVES")], [False] * 4 + [0]))
+	results.append (DisplayTestResult ("5e_OffBookType", Rules5e.BookType ("CLERIC", 1), 1))
+	results.append (DisplayTestResult ("5e_OffKnown", Rules5e.KnownSpellsTable ("CLERIC"), None))
+	results.append (DisplayTestResult ("5e_OffUsability", Rules5e.MageUsability (ABJURER, CHAOTIC), ABJURER | CHAOTIC))
+
+	# fake the tables
+	switches = { "NO_OPPOSITION": 1, "CLASS_BOOKTYPES": 1, "PREPARED_PRIESTS": 1 }
+	classData = { ("CLERIC", "BOOKTYPE"): "3", ("MAGE", "BOOKTYPE"): "*" }
+	oldSwitch, oldClassValue = Rules5e.Switch, Rules5e.ClassValue
+	Rules5e.Switch = lambda name: switches.get (name, 0)
+	Rules5e.ClassValue = lambda className, column: classData.get ((className, column), "*")
+	try:
+		results.append (DisplayTestResult ("5e_OnUsability", Rules5e.MageUsability (ABJURER, CHAOTIC), CHAOTIC))
+		results.append (DisplayTestResult ("5e_OnGeneralist", Rules5e.MageUsability (GENERALIST, 0), GENERALIST))
+		results.append (DisplayTestResult ("5e_OnBookType", Rules5e.BookType ("CLERIC", 1), 3))
+		results.append (DisplayTestResult ("5e_OnBookTypeKept", Rules5e.BookType ("MAGE", 1), 1))
+		results.append (DisplayTestResult ("5e_OnPrepared", Rules5e.PreparedPriests (), True))
+		results.append (DisplayTestResult ("5e_OnSpecialistSlotKept", Rules5e.NoSpecialistSlot (), False))
+	finally:
+		Rules5e.Switch, Rules5e.ClassValue = oldSwitch, oldClassValue
+
+	msg = "Testing the 5e rules\n"
 	successes = sum (1 for r in results if r[0])
 	failures = len(results) - successes
 	for r in results:

@@ -300,6 +300,8 @@ struct ModalState {
 
 struct SaveInfo {
 	ieByte savingThrow[5] {};
+	// the second die for 5e advantage and disadvantage; only rolled while 5erules.2da has such states
+	ieByte secondThrow[5] {};
 	// for feedback rate limiting
 	ieDword prevType = ieDword(-1);
 	int prevRoll = -1;
@@ -660,6 +662,8 @@ public:
 	void RollSaves();
 	/** returns a saving throw */
 	bool GetSavingThrow(ieDword type, int modifier, const Effect* fx = nullptr);
+	/** the 5e saving throw of 5erules.2da SAVES (core/Rules5e.h); sfx is a save vs school bonus */
+	bool GetSavingThrow5e(ieDword type, int modifier, const Effect* fx, const Effect* sfx);
 	/* returns the weapon proficiency stat of the actor */
 	int GetProficiency(ieByte proftype) const;
 	/** Returns true if the actor is targetable */
