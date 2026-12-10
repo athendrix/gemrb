@@ -8412,7 +8412,7 @@ int fx_floattext(Scriptable* /*Owner*/, Actor* target, Effect* fx)
 			if (EXTSTATE_GET(EXTSTATE_FLOATTEXTS)) {
 				const auto CynicismList = core->GetListFrom2DA(fx->Resource);
 				if (!CynicismList->empty()) {
-					DisplayStringCore(target, ieStrRef(CynicismList->at(RAND<size_t>(0, CynicismList->size() - 1))), DS_HEAD);
+					DisplayStringCore(target, ieStrRef(CynicismList->at(CosmeticRAND<size_t>(0, CynicismList->size() - 1))), DS_HEAD);
 				}
 			}
 			return FX_APPLIED;

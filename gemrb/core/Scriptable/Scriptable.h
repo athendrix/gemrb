@@ -249,6 +249,8 @@ private:
 	ScriptID globalID = 0;
 
 protected: //let Actor access this
+	/** Takes the next global ID, for an object created before RestartGlobalIDs() */
+	void RenewGlobalID();
 	std::list<TriggerEntry> triggers;
 	Map* area = nullptr;
 	ieVariable scriptName;
@@ -357,6 +359,7 @@ public:
 	void AddAction(Holder<Action> aC);
 	void AddActionInFront(Holder<Action> aC);
 	Holder<Action> GetCurrentAction() const { return CurrentAction; }
+	const std::list<Holder<Action>>& GetActionQueue() const { return actionQueue; }
 	Holder<Action> GetNextAction() const;
 	Holder<Action> PopNextAction();
 	void ClearActions(int skipFlags = 0);
@@ -386,6 +389,8 @@ public:
 	void CastSpellPointEnd(int level, bool keepStance);
 	void CastSpellEnd(int level, bool keepStance);
 	ScriptID GetGlobalID() const { return globalID; }
+	/** Restarts global ID numbering (deterministic mode: every Game numbers its objects alike) */
+	static void RestartGlobalIDs();
 	/** timer functions (numeric ID, not saved) */
 	bool TimerActive(ieDword ID);
 	bool TimerExpired(ieDword ID);

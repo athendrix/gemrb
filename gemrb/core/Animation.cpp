@@ -18,7 +18,7 @@ Animation::Animation(std::vector<frame_t> fr, float customFPS) noexcept
 {
 	size_t count = frames.size();
 	assert(count > 0);
-	frameIdx = RAND<index_t>(0, count - 1);
+	frameIdx = CosmeticRAND<index_t>(0, count - 1);
 	flags = Flags::Active;
 	fps = customFPS;
 

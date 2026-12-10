@@ -26,7 +26,8 @@
 namespace GemRB {
 
 // we start this at a non-zero value to make debugging easier
-static ieDword globalActorCounter = 10000;
+static constexpr ieDword firstGlobalID = 10000;
+static ieDword globalActorCounter = firstGlobalID;
 static bool startActive = false;
 static bool third = false;
 static bool pst_flags = false;
@@ -36,6 +37,16 @@ unsigned int Scriptable::VOODOO_VISUAL_RANGE = 28;
 /***********************
  *  Scriptable Class   *
  ***********************/
+void Scriptable::RestartGlobalIDs()
+{
+	globalActorCounter = firstGlobalID;
+}
+
+void Scriptable::RenewGlobalID()
+{
+	globalID = ++globalActorCounter;
+}
+
 Scriptable::Scriptable(ScriptableType type)
 {
 	startActive = core->HasFeature(GFFlags::START_ACTIVE);

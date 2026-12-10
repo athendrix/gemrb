@@ -12,6 +12,7 @@
 
 #include <array>
 #include <cstdint>
+#include <cstdlib>
 #include <limits>
 #include <thread>
 
@@ -328,6 +329,12 @@ CoreSettings LoadFromDictionary(InterfaceConfig cfg)
 	    config.PathfinderMainThreadMode != PathfinderMainThreadModeQueued) {
 		Log(WARNING, "Interface", "Invalid PathfinderMainThreadMode detected, setting to immediate.");
 		config.PathfinderMainThreadMode = PathfinderMainThreadModeImmediate;
+	}
+
+	CONFIG_INT("DeterministicMode", config.DeterministicMode);
+	if (cfg.Contains("DeterministicSeed")) {
+		config.DeterministicSeed = std::strtoull(cfg.Get("DeterministicSeed")->c_str(), nullptr, 0);
+		cfg.Erase("DeterministicSeed");
 	}
 
 	auto value = cfg.Get("ModPath", "");

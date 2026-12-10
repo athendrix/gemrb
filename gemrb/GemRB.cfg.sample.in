@@ -215,6 +215,14 @@ PathfinderThreadsCount=-1
 #       pathfinder with thread-safety concerns removed.
 PathfinderMainThreadMode=immediate
 
+# Deterministic simulation (fork feature, for testing, replays and lockstep):
+# the game's random numbers come from a fixed seed (DeterministicSeed, decimal
+# or 0x-prefixed hex), pathfinding runs synchronously on the main thread
+# regardless of the two options above and the A* search has no time limit.
+# Saved games do not store the random generator state yet.
+#DeterministicMode=0
+#DeterministicSeed=0x47656D5242536D6D
+
 ###############################################################################
 #  Paths                                                                      #
 ###############################################################################

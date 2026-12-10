@@ -18,6 +18,7 @@ FILE(GLOB gemrb_core_LIB_SRCS
 	CharAnimations.cpp
 	Core.cpp
 	Debug.cpp
+	Determinism.cpp
 	Dialog.cpp
 	DialogHandler.cpp
 	DisplayMessage.cpp
@@ -69,6 +70,7 @@ FILE(GLOB gemrb_core_LIB_SRCS
 	Sprite2D.cpp
 	SpriteCover.cpp
 	SrcMgr.cpp
+	StateHash.cpp
 	Store.cpp
 	TileMap.cpp
 	TileOverlay.cpp

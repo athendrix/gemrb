@@ -479,7 +479,13 @@ public:
 	{
 		return game.get();
 	}
-	void SetGame(std::unique_ptr<Game> newGame) { game = std::move(newGame); };
+	void SetGame(std::unique_ptr<Game> newGame);
+	/**
+	 * Turns deterministic simulation on or off (see Determinism.h). On: games created from now on
+	 * seed their RNG with seed, and pathfinding is restarted synchronously (0 workers, immediate).
+	 * Off: pathfinding goes back to the configured threads. The current game's RNG is not reseeded.
+	 */
+	void SetDeterministicMode(bool enabled, uint64_t seed);
 	/** Gets the Calendar class */
 	const std::unique_ptr<Calendar>& GetCalendar() const
 	{

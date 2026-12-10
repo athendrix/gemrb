@@ -97,7 +97,7 @@ void GlobalTimer::DoStep(int count)
 		shakeCounter = std::max(0, shakeCounter - count);
 		if (shakeCounter) {
 			Point shakeP = gc->Viewport().origin;
-			shakeP += RandomPoint(-shakeVec.x, shakeVec.x, -shakeVec.y, shakeVec.y);
+			shakeP += CosmeticRandomPoint(-shakeVec.x, shakeVec.x, -shakeVec.y, shakeVec.y);
 			gc->MoveViewportUnlockedTo(shakeP, false);
 		}
 	}

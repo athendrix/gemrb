@@ -119,6 +119,10 @@ struct CoreSettings {
 	int PathfinderThreadsCount = -1;
 	std::string PathfinderMainThreadMode = "immediate";
 
+	// fork: deterministic simulation (see Determinism.h); forces synchronous pathfinding
+	bool DeterministicMode = false;
+	uint64_t DeterministicSeed = 0x47656D5242536D6DULL; // Determinism::DefaultSeed
+
 	variables_t vars;
 };
 
