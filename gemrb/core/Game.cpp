@@ -10,6 +10,7 @@
 #include "ie_stats.h"
 #include "strrefs.h"
 
+#include "Determinism.h"
 #include "DisplayMessage.h"
 #include "GameData.h"
 #include "IniSpawn.h"
@@ -69,6 +70,12 @@ struct Injured {
 Game::Game(void)
 	: Scriptable(ST_GLOBAL)
 {
+	if (Determinism::IsEnabled()) {
+		// number this game's objects from scratch, starting with the game itself
+		RestartGlobalIDs();
+		RenewGlobalID();
+	}
+
 	SetScript(core->GlobalScript, 0);
 	weather = std::make_unique<Particles>(200);
 	weather->SetRegion(0, 0, core->config.Width, core->config.Height);

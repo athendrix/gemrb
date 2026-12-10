@@ -16,6 +16,7 @@
 #include "Calendar.h"
 #include "DataFileMgr.h"
 #include "Debug.h"
+#include "Determinism.h"
 #include "DialogHandler.h"
 #include "DialogMgr.h"
 #include "DisplayMessage.h"
@@ -670,7 +671,24 @@ Interface::Interface(CoreSettings&& cfg)
 	};
 	EventMgr::RegisterHotKeyCallback(ToggleConsole, ' ', GEM_MOD_CTRL);
 
-	PathFinderScheduler::Start(config.PathfinderThreadsCount, config.PathfinderMainThreadMode);
+	Determinism::SetEnabled(config.DeterministicMode, config.DeterministicSeed);
+	if (Determinism::IsEnabled()) {
+		Log(MESSAGE, "Core", "Deterministic simulation mode, seed {:#x}; pathfinding runs on the main thread.", config.DeterministicSeed);
+		PathFinderScheduler::Start(0, "immediate");
+	} else {
+		PathFinderScheduler::Start(config.PathfinderThreadsCount, config.PathfinderMainThreadMode);
+	}
+}
+
+void Interface::SetDeterministicMode(bool enabled, uint64_t seed)
+{
+	Determinism::SetEnabled(enabled, seed);
+	PathFinderScheduler::Stop();
+	if (enabled) {
+		PathFinderScheduler::Start(0, "immediate");
+	} else {
+		PathFinderScheduler::Start(config.PathfinderThreadsCount, config.PathfinderMainThreadMode);
+	}
 }
 
 Interface::~Interface() noexcept

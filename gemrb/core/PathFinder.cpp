@@ -22,6 +22,7 @@
 
 #include "BucketPriorityQueue.h"
 #include "Debug.h"
+#include "Determinism.h"
 #include "GameData.h"
 #include "Interface.h"
 #include "Map.h"
@@ -343,6 +344,7 @@ Path PathFinder::FindPath(const TraversabilityCache::Data_t& traversabilityCache
 	const bool useBigSize = actorCircleSize > 2;
 
 	const auto timeOfStartMs = GetMilliseconds();
+	const bool deterministic = Determinism::IsEnabled();
 
 	// keep most data storage for this algorithm alive across calls, to avoid memory allocations;
 	// each run we just clear the storage, which is keeping the underlying allocated memory at
@@ -429,9 +431,10 @@ Path PathFinder::FindPath(const TraversabilityCache::Data_t& traversabilityCache
 	constexpr uint8_t ITERATION_FREQUENCY_OF_CHECKING_TIMEOUT = 25;
 	uint8_t iterationCounterForCheckingTimeout = 0;
 	while (!open.IsEmpty()) {
-		// guard against stuck paths
+		// guard against stuck paths; a wall-clock limit would make the result depend on the
+		// machine's speed, so deterministic mode searches to the end
 		++iterationCounterForCheckingTimeout;
-		if (iterationCounterForCheckingTimeout >= ITERATION_FREQUENCY_OF_CHECKING_TIMEOUT) {
+		if (iterationCounterForCheckingTimeout >= ITERATION_FREQUENCY_OF_CHECKING_TIMEOUT && !deterministic) {
 			iterationCounterForCheckingTimeout = 0;
 			constexpr tick_t FindPathTimeThresholdMs = 15 * 1000;
 			const auto timeFromStartMs = GetMilliseconds() - timeOfStartMs;

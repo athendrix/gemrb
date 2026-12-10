@@ -18,6 +18,7 @@ FILE(GLOB gemrb_core_LIB_SRCS
 	CharAnimations.cpp
 	Core.cpp
 	Debug.cpp
+	Determinism.cpp
 	Dialog.cpp
 	DialogHandler.cpp
 	DisplayMessage.cpp
