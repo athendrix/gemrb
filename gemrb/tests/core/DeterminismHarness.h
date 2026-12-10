@@ -21,6 +21,7 @@
 #include "../../core/SaveGameMgr.h"
 #include "../../core/Scriptable/Actor.h"
 #include "../../core/StateHash.h"
+#include "../../core/System/VFS.h"
 #include "../../core/VEFObject.h"
 
 #include <chrono>
@@ -85,6 +86,12 @@ namespace DeterminismHarness {
 	{
 		// get rid of the previous run's game first, so nothing of it is reachable while loading
 		core->SetGame(nullptr);
+		// and of the areas a loaded save left behind, as Interface::LoadGame() does (even with
+		// KeepCache: the harness needs the pristine demo). The cache comes before the game data,
+		// so an area a save left there (extracted on loading, stored on saving) would replace
+		// the demo's own, and the run would start from that save's fog and actors.
+		DelTree(core->config.CachePath, true);
+		core->saveGameAREExtractor = SaveGameAREExtractor(nullptr);
 
 		auto gamStream = gamedata->GetResourceStream("gem-demo", IE_GAM_CLASS_ID);
 		auto gamMgr = GetImporter<SaveGameMgr>(IE_GAM_CLASS_ID, gamStream);
