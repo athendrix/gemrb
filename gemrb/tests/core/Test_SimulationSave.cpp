@@ -12,11 +12,13 @@
 
 	#include "../../core/Determinism.h"
 	#include "../../core/FogRenderer.h"
+	#include "../../core/GlobalTimer.h"
 	#include "../../core/Interface.h"
 	#include "../../core/PluginMgr.h"
 	#include "../../core/Projectile.h"
 	#include "../../core/SaveGame.h"
 	#include "../../core/SaveGameIterator.h"
+	#include "../../core/ScriptedAnimation.h"
 	#include "../../core/SimulationSave.h"
 	#include "../../core/Spellbook.h"
 	#include "../../core/Store.h"
@@ -516,6 +518,44 @@ TEST_F(StateHashCoverageTest, ScriptTimersTriggersAndObjectReferences)
 
 	map->StartTimer(3, 10);
 	EXPECT_TRUE(OnlyChanged({ MapSection("runtime") }));
+}
+
+// the state S2 added: rule options, pause, cutscene, resting, fades and shakes, the stance
+// clock and visual effects
+TEST_F(StateHashCoverageTest, SimulationClocksAndOptions)
+{
+	game->ruleOptions.gore = !game->ruleOptions.gore;
+	EXPECT_TRUE(OnlyChanged({ "game/options" }));
+	game->ruleOptions.weather = !game->ruleOptions.weather;
+	EXPECT_TRUE(OnlyChanged({ "game/options" }));
+
+	game->SetPaused(!game->IsPaused());
+	EXPECT_TRUE(OnlyChanged({ "game/runtime" }));
+	game->SetCutscene(!game->InCutscene());
+	EXPECT_TRUE(OnlyChanged({ "game/runtime" }));
+	game->SetRestingUntilHealed(!game->IsRestingUntilHealed());
+	EXPECT_TRUE(OnlyChanged({ "game/runtime" }));
+	const GlobalTimer::SimState timer = core->timer.GetSimState();
+	core->timer.SetScreenShake(Point(4, 4), 10);
+	EXPECT_TRUE(OnlyChanged({ "game/runtime" }));
+	core->timer.SetSimState(timer);
+	EXPECT_TRUE(OnlyChanged({ "game/runtime" }));
+
+	pc->AdvanceStanceClock();
+	EXPECT_TRUE(OnlyChanged({ ActorSection(pc, "runtime") }));
+
+	auto vvc = gamedata->GetScriptedAnimation(ResRef("firescis"), false);
+	ASSERT_NE(vvc, nullptr);
+	pc->AddVVCell(std::move(vvc));
+	EXPECT_TRUE(OnlyChanged({ ActorSection(pc, "runtime") }));
+	vvc = gamedata->GetScriptedAnimation(ResRef("firescis"), false);
+	ASSERT_NE(vvc, nullptr);
+	vvc->SetPos(pc->Pos);
+	map->AddVVCell(std::move(vvc));
+	EXPECT_TRUE(OnlyChanged({ MapSection("vfx") }));
+	// a tick of the clock: both cells wait for their first frame
+	map->UpdateVisualEffects();
+	EXPECT_TRUE(OnlyChanged({ ActorSection(pc, "runtime"), MapSection("vfx") }));
 }
 
 TEST_F(StateHashCoverageTest, FogOfWar)

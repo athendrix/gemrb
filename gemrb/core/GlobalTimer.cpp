@@ -106,6 +106,12 @@ void GlobalTimer::UpdatePresentation()
 	DoStep(int(advance / interval));
 }
 
+GlobalTimer::SimState GlobalTimer::GetSimState() const noexcept
+{
+	const tick_t fadeDuration = lastFadeDuration ? lastFadeDuration : tick_t(core->Time.fade_default);
+	return { fadeDuration, fadeToCounter, fadeToMax, fadeOutFallback, fadeFromCounter, fadeFromMax, fadeToFactor, fadeFromFactor, shakeCounter, shakeVec };
+}
+
 void GlobalTimer::SimTick()
 {
 	// init fallback duration here, since it's not known in the ctor

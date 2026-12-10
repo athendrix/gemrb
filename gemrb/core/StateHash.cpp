@@ -7,6 +7,7 @@
 #include "EffectQueue.h"
 #include "Game.h"
 #include "GameData.h"
+#include "GlobalTimer.h"
 #include "Interface.h"
 #include "Inventory.h"
 #include "Map.h"
@@ -425,6 +426,7 @@ namespace {
 	{
 		AddPoint(h, actor.Destination);
 		h.Add8(actor.GetStance());
+		h.Add32(actor.GetStanceTicks());
 		h.Add8(uint8_t(actor.GetMovementState()));
 		const Path& path = actor.GetPath();
 		h.Add64(path.currentStep);
@@ -542,7 +544,7 @@ namespace {
 		h.AddBytes(explored.data(), size_t(explored.Bytes()));
 	}
 
-	// identity, position and target only: how projectiles advance is a stage S2 topic
+	// identity, position, target and the travel clock (the path itself follows from these)
 	void AddProjectiles(StateHasher& h, const Map& map)
 	{
 		proIterator iter;
@@ -556,6 +558,8 @@ namespace {
 			h.Add32(pro->GetTargetID());
 			AddPoint(h, pro->GetPos());
 			AddPoint(h, pro->GetDestination());
+			h.Add32(pro->GetSimTicks());
+			h.Add64(pro->GetStepStart());
 		}
 	}
 
@@ -599,6 +603,7 @@ namespace {
 		h.Add32(game.BanterBlockFlag);
 		h.Add32(game.BanterBlockTime);
 		h.Add16(game.WhichFormation);
+		h.Add16(game.WeatherBits);
 		AddName(h, game.CurrentArea);
 		const int partySize = game.GetPartySize(false);
 		h.AddSigned(partySize);
@@ -606,6 +611,47 @@ namespace {
 			const Actor* pc = game.GetPC(size_t(i), false);
 			AddName(h, pc->GetScriptName());
 		}
+	}
+
+	// what the game's own runtime adds to the scriptable runtime: pause, cutscene and rest
+	// state, and the fade and shake counters that hold the scripts (kept by the Interface)
+	void AddGameRuntime(StateHasher& h, const Game& game)
+	{
+		AddScriptableRuntime(h, game);
+		h.Add8(game.IsPaused());
+		h.Add8(game.InCutscene());
+		h.Add8(game.IsRestingUntilHealed());
+		if (!core) {
+			h.Add8(0);
+			return;
+		}
+		h.Add8(1);
+		const GlobalTimer::SimState timer = core->timer.GetSimState();
+		h.Add64(timer.lastFadeDuration);
+		h.Add64(timer.fadeToCounter);
+		h.Add64(timer.fadeToMax);
+		h.Add64(timer.fadeOutFallback);
+		h.Add64(timer.fadeFromCounter);
+		h.Add64(timer.fadeFromMax);
+		h.Add16(timer.fadeToFactor);
+		h.Add16(timer.fadeFromFactor);
+		h.AddSigned(timer.shakeCounter);
+		AddPoint(h, timer.shakeVec);
+	}
+
+	void AddRuleOptions(StateHasher& h, const Game::RuleOptions& o)
+	{
+		h.Add32(o.difficultyLevel);
+		h.Add8(o.nightmareMode);
+		h.Add8(o.storyMode);
+		h.Add32(o.healPartyOnRest);
+		h.Add8(o.suppressExtraDifficultyDamage);
+		h.Add8(o.preferSneakAttack);
+		h.Add8(o.critHitShake);
+		h.Add8(o.gore);
+		h.Add32(o.detailLevel);
+		h.Add32(o.boredTimeout);
+		h.Add8(o.weather);
 	}
 
 	void AddJournal(StateHasher& h, const Game& game)
@@ -703,7 +749,8 @@ uint64_t ComputeStateHash(const Game& game, std::vector<StateHashSection>* secti
 			AddVariables(p, game.locals);
 			AddVariables(p, game.kaputz);
 		});
-		sec.Part(g, "game/runtime", [&](StateHasher& p) { AddScriptableRuntime(p, game); });
+		sec.Part(g, "game/options", [&](StateHasher& p) { AddRuleOptions(p, game.ruleOptions); });
+		sec.Part(g, "game/runtime", [&](StateHasher& p) { AddGameRuntime(p, game); });
 		sec.Part(g, "game/journal", [&](StateHasher& p) { AddJournal(p, game); });
 		sec.Part(g, "game/worldmap", [&](StateHasher& p) { AddWorldMaps(p); });
 		sec.Part(g, "game/stores", [&](StateHasher& p) { AddStores(p); });

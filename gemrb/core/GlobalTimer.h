@@ -34,7 +34,37 @@ private:
 	void DoFadeStep(ieDword count);
 
 public:
+	/** The simulation side of the timer: fade and shake counters (state hash, SimulationSave). */
+	struct SimState {
+		tick_t lastFadeDuration = 0;
+		tick_t fadeToCounter = 0;
+		tick_t fadeToMax = 0;
+		tick_t fadeOutFallback = 0;
+		tick_t fadeFromCounter = 0;
+		tick_t fadeFromMax = 0;
+		unsigned short fadeToFactor = 1;
+		unsigned short fadeFromFactor = 1;
+		int shakeCounter = 0;
+		Point shakeVec;
+	};
+
 	GlobalTimer() noexcept = default;
+
+	/** The fallback fade duration is reported as in effect (it is initialised on the first tick). */
+	SimState GetSimState() const noexcept;
+	void SetSimState(const SimState& state) noexcept
+	{
+		lastFadeDuration = state.lastFadeDuration;
+		fadeToCounter = state.fadeToCounter;
+		fadeToMax = state.fadeToMax;
+		fadeOutFallback = state.fadeOutFallback;
+		fadeFromCounter = state.fadeFromCounter;
+		fadeFromMax = state.fadeFromMax;
+		fadeToFactor = state.fadeToFactor;
+		fadeFromFactor = state.fadeFromFactor;
+		shakeCounter = state.shakeCounter;
+		shakeVec = state.shakeVec;
+	}
 
 	GlobalTimer(GlobalTimer&&) noexcept = default;
 	GlobalTimer& operator=(GlobalTimer&&) noexcept = default;

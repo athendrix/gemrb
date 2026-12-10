@@ -491,6 +491,8 @@ public:
 	void SetPaused(bool pause) noexcept { paused = pause; }
 	bool InCutscene() const noexcept { return cutscene; }
 	void SetCutscene(bool active) noexcept { cutscene = active; }
+	bool IsRestingUntilHealed() const noexcept { return restingUntilHealed; }
+	void SetRestingUntilHealed(bool resting) noexcept { restingUntilHealed = resting; }
 	/** checks if resting is possible */
 	bool CanPartyRest(RestChecks checks, ieStrRef* err = nullptr) const;
 	/** runs area functionality, sets partyrested trigger */

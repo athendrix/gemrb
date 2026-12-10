@@ -52,11 +52,16 @@ struct StateHashSection {
  * The hash is built from named parts; every part is hashed on its own and its value fed to its
  * parent, so a divergence can be traced to a part. Covered, in this order:
  * - game/core: GameTime, RealTime, party gold, reputation, combat counter, state-override and
- *   banter-block flags and timers, formation, current area name, the party (scripting names in
+ *   banter-block flags and timers, formation, weather bits, current area name, the party (scripting names in
  *   party order);
  * - game/rng: the simulation RNG state;
  * - game/vars: global variables, then kaputz variables (each sorted by name);
- * - game/runtime: the game's own scriptable runtime (see below);
+ * - game/options: the rule options (Game::ruleOptions: difficulty, Nightmare and Story Mode,
+ *   rest until healed, extra difficulty damage, sneak attack, crit-hit shake, gore, detail
+ *   level, bored timeout, weather);
+ * - game/runtime: the game's own scriptable runtime (see below), then pause, cutscene and
+ *   resting-until-healed state and the GlobalTimer's fade and shake counters (which hold
+ *   the scripts; kept by the Interface, not the Game);
  * - game/journal: the journal entries in order (text, time, chapter, section, group);
  * - game/worldmap: for every world map its area entries (name and status: visible, reachable,
  *   visited, ...) and link count; read from the Interface (core), not the Game;
@@ -72,7 +77,7 @@ struct StateHashSection {
  *   - runtime: the scriptable runtime of the map and of its doors, containers and info points;
  *   - fog: the explored bitmap (fog of war);
  *   - projectiles: projectiles in flight, in the map's order: name, type, caster and target
- *     global IDs, position and destination (no timing internals yet);
+ *     global IDs, position, destination and the travel clock (ticks, step start);
  *   - vfx: the area's visual effects (VEF/VVC cells) in drawing order: name, position, the
  *     schedule of composite effects and per cell its simulation state (see below);
  *   - then every actor in the map's own actor order ("map NAME/actor I SCRIPTNAME"), with the
@@ -83,7 +88,7 @@ struct StateHashSection {
  *     their depletion flags), pcstats (PCStatsStruct: kills, favourites, quick spells,
  *     weapons, items and slots, iwd2 settings, interactions, happiness; not the portrait
  *     state icons or the sound set), vars (local variables) and runtime (destination,
- *     stance, movement state, walk path progress, the pre-rolled saving
+ *     stance and stance clock, movement state, walk path progress, the pre-rolled saving
  *     throws, the visual effects in drawing order and the scriptable runtime).
  * - visual effect (ScriptedAnimation): name, sequence flags, orientation, phase, start
  *   delay (frames and ticks waited), ticks the phase has played, explicit duration, active
@@ -96,9 +101,9 @@ struct StateHashSection {
  *   (LastAttacker, LastTarget & co., as global IDs).
  *
  * Not covered yet: global NPCs outside the loaded maps, spawn points, map notes, the
- * visible (not explored) fog bitmap, which is recomputed from the actors, GlobalTimer (fades,
- * shakes), the S2 clocks (stance clock, projectile clocks), pause and rule options, the
- * planar and saved party locations, the Game's familiar and bestiary records, the pathfinder caches and
+ * visible (not explored) fog bitmap, which is recomputed from the actors, the viewport and
+ * weather particles (presentation), projectile internals beyond the travel clock (path,
+ * children, phase), the planar and saved party locations, the Game's familiar and bestiary records, the pathfinder caches and
  * anything in presentation (animations, sounds, GUI).
  *
  * If sections is given, it receives every part's name and hash, children before their parent,
