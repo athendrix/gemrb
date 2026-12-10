@@ -35,15 +35,21 @@ static std::vector<EffectDesc> effectnames;
 
 void EffectQueue_RegisterOpcodes(int count, const EffectDesc* opcodes)
 {
-	// a second Interface in the same process (the tests) registers the plugins' opcodes again:
-	// keep the entries Globals already numbered, or name lookups could find an unnumbered copy
+	// a second Interface in the same process (the tests) registers the plugins' opcodes again.
+	// Keep exactly one entry per name: refresh an existing one (keeping any opcode number Globals
+	// gave it) instead of adding a copy, or the name lookup's binary search could land on an
+	// unnumbered copy and cache "no such effect" in a static EffectRef.
 	for (int i = 0; i < count; ++i) {
 		const EffectDesc& desc = opcodes[i];
-		bool known = std::any_of(effectnames.begin(), effectnames.end(), [&desc](const EffectDesc& other) {
-			return other.opcode != -1 && stricmp(other.Name, desc.Name) == 0;
+		auto existing = std::find_if(effectnames.begin(), effectnames.end(), [&desc](const EffectDesc& other) {
+			return stricmp(other.Name, desc.Name) == 0;
 		});
-		if (!known) {
+		if (existing == effectnames.end()) {
 			effectnames.push_back(desc);
+		} else {
+			int opcode = existing->opcode;
+			*existing = desc;
+			existing->opcode = opcode;
 		}
 	}
 
