@@ -88,6 +88,13 @@ def OnLoad():
 		#set our memorizable counts
 		Spellbook.SetupSpellLevels (MyChar, TableName, IE_SPELL_TYPE_PRIEST, Levels[index])
 
+		# 5erules.2da PREPARED_PRIESTS: choose the spells instead, over the overview
+		if Spellbook.HasPreparedPriestBook (MyChar):
+			CharGenCommon.DisplayOverview (6)
+			import LUSpellSelection
+			LUSpellSelection.OpenSpellsWindow (MyChar, TableName, Levels[index], Levels[index], priestmask=ClassFlag)
+			return
+
 		#learn all our priest spells up to the level we can learn
 		for level in range (8):
 			if GemRB.GetMemorizableSpellsCount (MyChar, IE_SPELL_TYPE_PRIEST, level, 0) <= 0:

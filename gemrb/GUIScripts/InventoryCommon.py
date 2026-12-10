@@ -1105,7 +1105,7 @@ def UpdateInventorySlot (pc, Button, Slot, Type, Equipped=False):
 	knowsScroll = False
 	if Slot["Flags"] & IE_INV_ITEM_IDENTIFIED and GemRB.GetVar ("GUIEnhancements") & GE_MARK_SCROLLS:
 		scroll = item["Function"] & ITM_F_READ
-	if scroll and not Spellbook.HasSorcererBook (pc):
+	if scroll and not Spellbook.CannotLearnScrolls (pc):
 		knowsScroll = Spellbook.CannotLearnSlotSpell (Slot, pc) == LSR_KNOWN
 
 	# MaxStackAmount holds the *maximum* item count in the stack while Usages0 holds the actual
