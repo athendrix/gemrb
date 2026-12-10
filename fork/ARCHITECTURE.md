@@ -99,3 +99,6 @@ Design goals:
 **Seat-aware:** input devices map to seats, so several pads drive several players in split-screen (prepares for
 Valhalla seats and native split-screen). Configurable bindings in a table or ini; sane defaults for Xbox/PlayStation
 layouts via SDL's GameController API.
+
+Design, default bindings, configuration and status: [CONTROLLER.md](CONTROLLER.md). Enable with `ControllerMode=1`;
+code in `gemrb/core/Input/` (bindings in `unhardcoded/shared/ctlbind.2da`).
