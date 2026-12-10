@@ -1,0 +1,27 @@
+2DA V1.0
+*
+# Controller mode bindings (ControllerMode=1 in GemRB.cfg), see fork/CONTROLLER.md.
+# Rows: SDL GameController button names (Xbox labels; PlayStation: a=Cross b=Circle x=Square y=Triangle
+#       back=Share/Select start=Options leftshoulder=L1 lefttrigger=L2 leftstick=L3 ...).
+# ACTION: what the button does; MODIFIED: what it does while a "modifier" button is held (* = same as ACTION).
+# Actions: click click_add cancel escape pause party_next party_prev select_all center_camera
+#          nav_up nav_down nav_left nav_right highlight modifier text_input none
+#          keymap:<row of keymap.2da>, e.g. keymap:Inventory, keymap:Cast_Spell, keymap:Quick_Save
+                ACTION              MODIFIED
+a               click               click_add
+b               cancel              escape
+x               keymap:Cast_Spell   keymap:Use_Item
+y               keymap:Inventory    keymap:Character_Record
+back            keymap:Map          keymap:Journal
+guide           text_input          *
+start           pause               keymap:Options
+leftstick       select_all          *
+rightstick      center_camera       *
+leftshoulder    party_prev          keymap:Special_Abilities
+rightshoulder   party_next          keymap:Group_Attack
+dpup            nav_up              keymap:Spell_Slot_1
+dpdown          nav_down            keymap:Item_Slot_1
+dpleft          nav_left            keymap:Weapon_Slot_1
+dpright         nav_right           keymap:Weapon_Slot_2
+lefttrigger     modifier            *
+righttrigger    highlight           *

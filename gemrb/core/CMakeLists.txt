@@ -110,6 +110,7 @@ FILE(GLOB gemrb_core_LIB_SRCS
 	GUI/WindowManager.cpp
 	GUI/WorldMapControl.cpp
 	Input/ControllerBindings.cpp
+	Input/ControllerMode.cpp
 	Input/PadNavigation.cpp
 	Input/SeatMap.cpp
 	RNG.cpp

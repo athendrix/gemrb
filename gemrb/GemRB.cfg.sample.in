@@ -169,6 +169,18 @@ Height=480
 #GamepadLDeadZone=5000
 #GamepadRDeadZone=5000
 
+# Controller mode (fork): play fully with a pad. Replaces the plain gamepad handling above
+# (the dead zones still apply). Bindings are in unhardcoded/shared/ctlbind.2da (override it per game).
+# See fork/CONTROLLER.md for the default layout.
+#ControllerMode=0
+# Cursor speed at full stick deflection (px/s), camera (right stick) speed (px/s)
+#ControllerCursorSpeed=900
+#ControllerCameraSpeed=1200
+# Slow the cursor down over interactive objects and settle it onto them when the stick is released
+#ControllerSnap=1
+# Centre the view on the party member selected with the bumpers
+#ControllerFollowSelection=1
+
 # Vita specific options
 #VitaKeepAspectRatio=1
 

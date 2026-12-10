@@ -205,6 +205,7 @@ IF (BUILD_TESTING)
     tests/core/Test_BucketPriorityQueue.cpp
     tests/core/Test_CharAnimations.cpp
     tests/core/Test_ControllerInput.cpp
+    tests/core/Test_ControllerMode.cpp
     tests/core/Test_Game.cpp
     tests/core/Test_Map.cpp
     tests/core/Test_Movement.cpp

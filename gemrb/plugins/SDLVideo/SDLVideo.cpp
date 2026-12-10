@@ -7,6 +7,7 @@
 #include "Interface.h"
 #include "SDLSurfaceDrawing.h"
 
+#include "Input/ControllerMode.h"
 #include "Video/RLE.h"
 
 using namespace GemRB;
@@ -43,7 +44,9 @@ int SDLVideoDriver::PollEvents()
 	int ret = GEM_OK;
 	SDL_Event currentEvent;
 
-	if (SDL_NumJoysticks() > 0) {
+	if (ControllerMode* pads = ControllerMode::Get()) {
+		pads->Update(GetMilliseconds(), screenSize);
+	} else if (SDL_NumJoysticks() > 0) {
 		ProcessAxisMotion();
 	}
 
@@ -223,7 +226,9 @@ int SDLVideoDriver::ProcessEvent(const SDL_Event& event)
 			EvntManager->DispatchEvent(std::move(e));
 			break;
 		case SDL_MOUSEMOTION:
-			if (SDL_NumJoysticks() > 0) {
+			if (ControllerMode* pads = ControllerMode::Get()) {
+				pads->MouseMoved(Point(event.motion.x, event.motion.y));
+			} else if (SDL_NumJoysticks() > 0) {
 				gamepadControl.SetGamepadPosition(event.motion.x, event.motion.y);
 			}
 			e = EventMgr::CreateMouseMotionEvent(Point(event.motion.x, event.motion.y), modstate);

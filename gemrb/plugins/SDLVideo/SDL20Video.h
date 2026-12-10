@@ -216,6 +216,7 @@ private:
 	SDL_BlendMode srcBlender;
 
 	SDL_GameController* gameController = nullptr;
+	std::vector<SDL_GameController*> padControllers; // controller mode: every attached pad
 	DPadSoftKeyboard dPadSoftKeyboard;
 
 	GLSLProgram* blitRGBAShader = nullptr;
@@ -263,6 +264,8 @@ private:
 
 	int ProcessEvent(const SDL_Event& event) override;
 	bool ProcessControllerEvent(const SDL_Event& event);
+	bool ProcessControllerModeEvent(const SDL_Event& event);
+	void OpenPadController(int deviceIndex);
 
 	int CreateSDLDisplay(const char* title, bool vsync) override;
 	void SwapBuffers(VideoBuffers& buffers) override;

@@ -6,6 +6,9 @@
 
 #include "Interface.h"
 
+#include "Input/ControllerMode.h"
+
+#include <algorithm>
 #include <cmath>
 
 #ifdef USE_TRACY
@@ -77,6 +80,10 @@ SDL20VideoDriver::~SDL20VideoDriver() noexcept
 	if (SDL_GameControllerGetAttached(gameController)) {
 		SDL_GameControllerClose(gameController);
 	}
+	for (SDL_GameController* pad : padControllers) {
+		SDL_GameControllerClose(pad);
+	}
+	ControllerMode::Destroy();
 
 	// we must release all buffers before SDL_DestroyRenderer
 	// we cant rely on the base destructor here
@@ -101,6 +108,17 @@ int SDL20VideoDriver::Init()
 		return ret;
 	}
 
+	if (core->config.ControllerMode) {
+		Log(MESSAGE, "SDL2", "Controller mode enabled");
+		ControllerMode::Create(ControllerMode::SettingsFromConfig(core->config), [this](Event&& e) {
+			if (EvntManager) EvntManager->DispatchEvent(std::move(e));
+		});
+		for (int i = 0; i < SDL_NumJoysticks(); ++i) {
+			OpenPadController(i);
+		}
+		return ret;
+	}
+
 	for (int i = 0; i < SDL_NumJoysticks(); ++i) {
 		if (SDL_IsGameController(i)) {
 			gameController = SDL_GameControllerOpen(i);
@@ -111,6 +129,66 @@ int SDL20VideoDriver::Init()
 	}
 
 	return ret;
+}
+
+void SDL20VideoDriver::OpenPadController(int deviceIndex)
+{
+	if (!SDL_IsGameController(deviceIndex)) return;
+	SDL_JoystickID id = SDL_JoystickGetDeviceInstanceID(deviceIndex);
+	for (SDL_GameController* pad : padControllers) {
+		if (SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(pad)) == id) return; // already open
+	}
+
+	SDL_GameController* pad = SDL_GameControllerOpen(deviceIndex);
+	if (!pad) {
+		Log(ERROR, "SDL2", "Could not open pad {}: {}", deviceIndex, SDL_GetError());
+		return;
+	}
+	padControllers.push_back(pad);
+
+	char guid[33] = {};
+	SDL_JoystickGetGUIDString(SDL_JoystickGetGUID(SDL_GameControllerGetJoystick(pad)), guid, sizeof(guid));
+	const char* name = SDL_GameControllerName(pad);
+	Log(MESSAGE, "SDL2", "Pad attached: {} ({})", name ? name : "unknown", guid);
+	ControllerMode::Get()->DeviceAdded(id, guid);
+}
+
+bool SDL20VideoDriver::ProcessControllerModeEvent(const SDL_Event& event)
+{
+	ControllerMode* pads = ControllerMode::Get();
+	switch (event.type) {
+		case SDL_CONTROLLERDEVICEADDED:
+			OpenPadController(event.cdevice.which); // a device index here
+			return true;
+		case SDL_CONTROLLERDEVICEREMOVED:
+			{
+				SDL_JoystickID id = event.cdevice.which; // an instance id here
+				auto it = std::find_if(padControllers.begin(), padControllers.end(), [id](SDL_GameController* pad) {
+					return SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(pad)) == id;
+				});
+				if (it != padControllers.end()) {
+					SDL_GameControllerClose(*it);
+					padControllers.erase(it);
+				}
+				pads->DeviceRemoved(id);
+				return true;
+			}
+		case SDL_CONTROLLERAXISMOTION:
+			// SDL's axis order (LEFTX, LEFTY, RIGHTX, RIGHTY, TRIGGERLEFT, TRIGGERRIGHT) matches PadAxis
+			if (event.caxis.axis < static_cast<uint8_t>(PadAxis::count)) {
+				pads->AxisMotion(event.caxis.which, static_cast<PadAxis>(event.caxis.axis), event.caxis.value);
+			}
+			return true;
+		case SDL_CONTROLLERBUTTONDOWN:
+		case SDL_CONTROLLERBUTTONUP:
+			// the first 15 SDL buttons match PadButton; paddles, touchpad and misc buttons are ignored
+			if (event.cbutton.button < static_cast<uint8_t>(PadButton::LeftTrigger)) {
+				pads->ButtonEvent(event.cbutton.which, static_cast<PadButton>(event.cbutton.button), event.type == SDL_CONTROLLERBUTTONDOWN);
+			}
+			return true;
+		default:
+			return false;
+	}
 }
 
 int SDL20VideoDriver::CreateSDLDisplay(const char* title, bool vsync)
@@ -782,6 +860,26 @@ int SDL20VideoDriver::GetTouchFingers(TouchEvent::Finger (&fingers)[FINGER_MAX],
 bool SDL20VideoDriver::ProcessControllerEvent(const SDL_Event& event)
 {
 	bool processed = true;
+
+	// the soft keyboard keeps the D-pad while text input is active, in either mode
+	bool softKeyboard = false;
+	if (InTextInput() && event.type == SDL_CONTROLLERBUTTONDOWN) {
+		switch (event.cbutton.button) {
+			case SDL_CONTROLLER_BUTTON_DPAD_LEFT:
+			case SDL_CONTROLLER_BUTTON_DPAD_RIGHT:
+			case SDL_CONTROLLER_BUTTON_DPAD_UP:
+			case SDL_CONTROLLER_BUTTON_DPAD_DOWN:
+			case SDL_CONTROLLER_BUTTON_LEFTSHOULDER:
+			case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER:
+				softKeyboard = true;
+				break;
+			default:
+				break;
+		}
+	}
+	if (ControllerMode::Get() && !softKeyboard) {
+		return ProcessControllerModeEvent(event);
+	}
 
 	switch (event.type) {
 		case SDL_CONTROLLERDEVICEREMOVED:

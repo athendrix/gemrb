@@ -72,6 +72,12 @@ struct CoreSettings {
 	int GamepadPointerAccel = 103;
 	int GamepadLDeadZone = 5000;
 	int GamepadRDeadZone = 5000;
+	// fork: controller mode (fork/CONTROLLER.md)
+	int ControllerMode = 0;
+	int ControllerCursorSpeed = 900; // px/s at full deflection
+	int ControllerCameraSpeed = 1200; // px/s at full deflection
+	int ControllerSnap = 1; // cursor slows down and settles on interactive objects
+	int ControllerFollowSelection = 1; // centre the view when LB/RB select a party member
 	unsigned short NumFingScroll = 2;
 	unsigned short NumFingKboard = 3;
 	unsigned short NumFingInfo = 2;

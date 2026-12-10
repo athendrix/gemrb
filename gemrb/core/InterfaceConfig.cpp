@@ -195,6 +195,11 @@ CoreSettings LoadFromDictionary(InterfaceConfig cfg)
 	CONFIG_INT("GamepadPointerAccel", config.GamepadPointerAccel);
 	CONFIG_INT("GamepadLDeadZone", config.GamepadLDeadZone);
 	CONFIG_INT("GamepadRDeadZone", config.GamepadRDeadZone);
+	CONFIG_INT("ControllerMode", config.ControllerMode);
+	CONFIG_INT("ControllerCursorSpeed", config.ControllerCursorSpeed);
+	CONFIG_INT("ControllerCameraSpeed", config.ControllerCameraSpeed);
+	CONFIG_INT("ControllerSnap", config.ControllerSnap);
+	CONFIG_INT("ControllerFollowSelection", config.ControllerFollowSelection);
 	CONFIG_INT("Logging", config.Logging);
 	CONFIG_INT("LogColor", config.LogColor);
 

@@ -198,6 +198,7 @@ public:
 	View* RemoveSubview(const View*) noexcept;
 	View* RemoveFromSuperview();
 	virtual View* SubviewAt(const Point&, bool ignoreTransparency = false, bool recursive = false);
+	const std::list<View*>& Subviews() const { return subViews; }
 	Window* GetWindow() const;
 	bool ContainsView(const View* view) const;
 
