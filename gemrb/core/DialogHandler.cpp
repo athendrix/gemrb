@@ -50,6 +50,7 @@ void DialogHandler::UpdateJournalForTransition(const Holder<DialogTransition> tr
 //Try to start dialogue between two actors (one of them could be inanimate)
 bool DialogHandler::InitDialog(Scriptable* spk, Scriptable* tgt, const ResRef& dialogRef, ieDword si)
 {
+	++choiceSerial;
 	dlg = nullptr;
 
 	if (dialogRef.IsEmpty() || IsStar(dialogRef)) {
@@ -130,6 +131,7 @@ bool DialogHandler::InitDialog(Scriptable* spk, Scriptable* tgt, const ResRef& d
 /*try to break will only try to break it, false means unconditional stop*/
 void DialogHandler::EndDialog(bool try_to_break)
 {
+	++choiceSerial;
 	if (dlg == nullptr) {
 		return; // no dialog, nothing to do.
 	}
@@ -368,6 +370,7 @@ int DialogHandler::DialogChooseTransition(unsigned int choose, Scriptable*& targ
 
 bool DialogHandler::DialogChoose(unsigned int choose)
 {
+	++choiceSerial;
 	TextArea* ta = core->GetMessageTextArea();
 	if (!ta) {
 		Log(ERROR, "DialogHandler", "Dialog aborted???");
@@ -434,8 +437,9 @@ bool DialogHandler::DialogChoose(unsigned int choose)
 	String tmp;
 	ta->SetColor(displaymsg->GetSpeakerColor(tmp, speaker), TextArea::COLOR_SELECTED);
 	ta->SetSelectOptions(dialogOptions, true);
-	ControlEventHandler handler = [this](const Control* c) {
-		DialogChoose(c->GetValue());
+	// a player choice is a command, applied at the next tick (fork/ARCHITECTURE.md, S3)
+	ControlEventHandler handler = [](const Control* c) {
+		core->SubmitDialogChoice(int(c->GetValue()), false);
 	};
 	ta->SetAction(std::move(handler), TextArea::Action::Select);
 

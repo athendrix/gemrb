@@ -6569,6 +6569,7 @@ inline ieStrRef PersonalizePSTString(ieStrRef ref, const Actor* pc)
 
 void Actor::SetModal(enum Modal newstate, bool force)
 {
+	SimulationWriteGuard::Note("Actor::SetModal");
 	switch (newstate) {
 		case Modal::None:
 			break;

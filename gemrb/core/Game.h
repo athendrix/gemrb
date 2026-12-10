@@ -17,6 +17,7 @@
 #include "versions.h"
 
 #include "Callback.h"
+#include "Command.h"
 #include "RNG.h"
 
 #include "Scriptable/Scriptable.h"
@@ -259,6 +260,8 @@ private:
 	bool cutscene = false;
 	// resting until healed: AdvanceTime() skips the hourly work
 	bool restingUntilHealed = false;
+	// player commands waiting for their tick (fork/ARCHITECTURE.md, S3)
+	CommandQueue commands;
 
 public:
 	std::vector<Actor*> selected;
@@ -486,8 +489,20 @@ public:
 	 * scripts ran.
 	 */
 	bool SimulationTick();
+	/**
+	 * Queues a player command for the next tick (plus the queue's input delay); it is applied
+	 * at the start of that Game::SimulationTick(). The tick a command applies on is the value
+	 * of RealTime when that tick starts.
+	 */
+	const Command& SubmitCommand(Command cmd) { return commands.Submit(std::move(cmd), RealTime); }
+	CommandQueue& GetCommandQueue() noexcept { return commands; }
+	const CommandQueue& GetCommandQueue() const noexcept { return commands; }
 	bool IsPaused() const noexcept { return paused; }
-	void SetPaused(bool pause) noexcept { paused = pause; }
+	void SetPaused(bool pause) noexcept
+	{
+		if (pause != paused) SimulationWriteGuard::Note("Game::SetPaused");
+		paused = pause;
+	}
 	bool InCutscene() const noexcept { return cutscene; }
 	void SetCutscene(bool active) noexcept { cutscene = active; }
 	/** checks if resting is possible */

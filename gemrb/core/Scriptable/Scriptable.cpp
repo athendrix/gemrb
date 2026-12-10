@@ -389,6 +389,7 @@ void Scriptable::AddAction(std::string actStr)
 
 void Scriptable::AddAction(Holder<Action> aC)
 {
+	SimulationWriteGuard::Note("Scriptable::AddAction");
 	if (!aC) {
 		Log(WARNING, "Scriptable", "AA: NULL action encountered for {}!", scriptName);
 		return;
@@ -425,6 +426,7 @@ void Scriptable::AddAction(Holder<Action> aC)
 
 void Scriptable::AddActionInFront(Holder<Action> aC)
 {
+	SimulationWriteGuard::Note("Scriptable::AddActionInFront");
 	if (!aC) {
 		Log(WARNING, "Scriptable", "AAIF: null action encountered for {}!", scriptName);
 		return;
@@ -451,6 +453,7 @@ Holder<Action> Scriptable::PopNextAction()
 // clear all actions, unless some are marked to be preserved
 void Scriptable::ClearActions(int skipFlags)
 {
+	SimulationWriteGuard::Note("Scriptable::ClearActions");
 	// clear dialog target if it was us that wanted to talk
 	// this is here just to clear the target reticle back to a circle
 	if (CurrentAction && CurrentAction->actionID == 70) { // NIDSpecial1

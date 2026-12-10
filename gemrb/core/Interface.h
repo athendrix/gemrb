@@ -165,6 +165,7 @@ public:
 #define EF_RESETTARGET 2048 //reset the mouse cursor
 #define EF_TARGETMODE  4096 //update the mouse cursor
 #define EF_TEXTSCREEN  8192 //start a textscreen
+#define EF_COMMANDS    16384 //player commands were applied: refresh the open windows
 
 //autopause
 enum class AUTOPAUSE : ieDword {
@@ -601,10 +602,28 @@ public:
 	int WriteWorldMap(const path_t& folder);
 	/** saves the .are and .sto files to the destination folder */
 	int CompressSave(const path_t& folder, bool overrideRunning);
-	/** toggles the pause. returns either PAUSE_ON or PAUSE_OFF to reflect the script state after toggling. */
+	/**
+	 * Toggles the pause through a player command (applied at the next tick, fork/ARCHITECTURE.md
+	 * S3); returns the requested state (the current one if pausing is not allowed now).
+	 */
 	PauseState TogglePause() const;
-	/** returns true the passed pause setting was applied. false otherwise. */
+	/** The pause state once the pause commands waiting for their tick have applied. */
+	bool IsPauseRequested() const;
+	/** Player input: requests a pause change as a command; false if there is no game. */
+	bool RequestPause(PauseState pause, int flags = 0) const;
+	/**
+	 * Applies a pause change at once: for the simulation itself (script actions, autopause) and
+	 * for applying the pause command. Returns true if the passed pause setting was applied.
+	 */
 	bool SetPause(PauseState pause, int flags = 0) const;
+	/**
+	 * Player input: submits a dialogue choice (-1 opens the dialogue) as a command; guiFollowUp
+	 * runs the GUI's dialogue scripts after it (the DialogChoose variable path; a choice
+	 * clicked in the text area needs none).
+	 */
+	void SubmitDialogChoice(int choice, bool guiFollowUp = true) const;
+	/** Applies a dialogue choice command made in the dialogue at serial; false if stale. */
+	bool ApplyDialogChoice(int choice, unsigned int serial, bool guiFollowUp);
 	/** receives an autopause reason, returns true if autopause was accepted and successful */
 	bool Autopause(AUTOPAUSE flag, Scriptable* target) const;
 	/** registers engine opcodes */

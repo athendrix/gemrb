@@ -26,6 +26,8 @@
 
 namespace GemRB {
 
+struct Command;
+
 class Container;
 class DialogHandler;
 class Door;
@@ -122,6 +124,7 @@ private:
 
 	void PerformSelectedAction(const Point& p);
 	void CommandSelectedMovement(const Point& p, bool formation = true, bool append = false, bool tryToRun = false) const;
+	bool SetCastParameters(Command& cmd, const Actor* source, bool moreShots, bool aural) const;
 
 	bool OnGlobalMouseMove(const Event&);
 	bool OnCheatKeyRelease(const KeyboardEvent& key, unsigned short mod);
@@ -201,7 +204,7 @@ public:
 	void InitFormation(const Point&, bool rotating);
 	Point GetFormationOffset(size_t formation, uint8_t pos) const;
 	/** calls MoveToPoint or RunToPoint */
-	void CreateMovement(Actor* actor, const Point& p, bool append = true, bool tryToRun = false) const;
+	void CreateMovement(Actor* actor, const Point& p, bool append = true, bool tryToRun = false, uint32_t extraFlags = 0) const;
 	bool ShouldTriggerWorldMap(const Actor* pc) const;
 	/** checks if the actor should be running instead of walking */
 	bool CanRun(const Actor* actor) const;

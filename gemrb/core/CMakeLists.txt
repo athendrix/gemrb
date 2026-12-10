@@ -16,6 +16,8 @@ FILE(GLOB gemrb_core_LIB_SRCS
 	Audio/SpatialMonitor.cpp
 	Calendar.cpp
 	CharAnimations.cpp
+	Command.cpp
+	CommandApply.cpp
 	Core.cpp
 	Debug.cpp
 	Determinism.cpp

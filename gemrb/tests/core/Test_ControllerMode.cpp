@@ -180,9 +180,17 @@ TEST_F(ControllerModeTest, StartTogglesPause)
 	GameControl* gc = core->GetGameControl();
 	ASSERT_NE(gc, nullptr);
 	core->SetPause(PauseState::Off, PF_QUIET | PF_FORCED);
+	// pausing is a player command, applied at the start of the next tick (fork/ARCHITECTURE.md,
+	// S3); apply just the commands, as the rest of a tick can run scripts that pause
+	Game* game = core->GetGame();
+	ASSERT_NE(game, nullptr);
 	Press(PadButton::Start);
+	EXPECT_FALSE(gc->GetDialogueFlags() & DF_FREEZE_SCRIPTS);
+	EXPECT_TRUE(core->IsPauseRequested());
+	game->GetCommandQueue().ApplyDue(*game, game->RealTime);
 	EXPECT_TRUE(gc->GetDialogueFlags() & DF_FREEZE_SCRIPTS);
 	Press(PadButton::Start);
+	game->GetCommandQueue().ApplyDue(*game, game->RealTime);
 	EXPECT_FALSE(gc->GetDialogueFlags() & DF_FREEZE_SCRIPTS);
 }
 
