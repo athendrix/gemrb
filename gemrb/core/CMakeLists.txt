@@ -50,6 +50,11 @@ FILE(GLOB gemrb_core_LIB_SRCS
 	MapReverb.cpp
 	MoviePlayer.cpp
 	MurmurHash.cpp
+	Net/NetMessage.cpp
+	Net/NetPlay.cpp
+	Net/NetSession.cpp
+	Net/NetTransport.cpp
+	Net/SocketTransport.cpp
 	Palette.cpp
 	PalettedImageMgr.cpp
 	Particles.cpp
@@ -188,7 +193,7 @@ else (STATIC_LINK)
 endif (STATIC_LINK)
 
 IF(WIN32)
-	TARGET_LINK_LIBRARIES(gemrb_core shlwapi)
+	TARGET_LINK_LIBRARIES(gemrb_core shlwapi ws2_32)
 ENDIF()
 
 IF(USE_TRACY)
