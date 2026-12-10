@@ -305,6 +305,7 @@ private:
 public:
 	void SetCaster(ieDword t, int level);
 	ieDword GetCaster() const;
+	ieDword GetTargetID() const { return Target; } // read-only, for the state hash
 	bool FailedIDS(const Actor* target) const;
 	bool IsWaitingForTrigger() const;
 	void SetState(ProjectileState newState) { state = newState; };

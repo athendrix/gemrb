@@ -395,6 +395,9 @@ public:
 	bool TimerActive(ieDword ID);
 	bool TimerExpired(ieDword ID);
 	void StartTimer(ieDword ID, ieDword expiration);
+	/** read-only views for the state hash */
+	const std::map<ieDword, ieDword>& GetScriptTimers() const { return scriptTimers; }
+	const std::list<TriggerEntry>& GetTriggers() const { return triggers; }
 	String GetName() const;
 	bool AuraPolluted();
 	unsigned int GetVisualRange() const;

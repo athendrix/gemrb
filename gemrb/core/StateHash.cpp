@@ -6,14 +6,22 @@
 
 #include "EffectQueue.h"
 #include "Game.h"
+#include "GameData.h"
+#include "Interface.h"
 #include "Inventory.h"
 #include "Map.h"
+#include "Projectile.h"
+#include "Spellbook.h"
+#include "Store.h"
 #include "TileMap.h"
+#include "WorldMap.h"
 
 #include "GameScript/GameScript.h"
 #include "Scriptable/Actor.h"
 #include "Scriptable/Container.h"
 #include "Scriptable/Door.h"
+#include "Scriptable/InfoPoint.h"
+#include "Scriptable/PCStatStruct.h"
 
 #include <algorithm>
 #include <utility>
@@ -116,24 +124,78 @@ namespace {
 		AddName(h, action->string1Parameter);
 	}
 
-	void AddScriptable(StateHasher& h, const Scriptable& scr)
+	void AddStoredObjects(StateHasher& h, const StoredObjects& o)
 	{
+		h.Add32(o.LastAttacker);
+		h.Add32(o.LastCommander);
+		h.Add32(o.LastProtector);
+		h.Add32(o.LastProtectee);
+		h.Add32(o.LastHitter);
+		h.Add32(o.LastHelp);
+		h.Add32(o.LastTrigger);
+		h.Add32(o.LastSeen);
+		h.Add32(o.LastTalker);
+		h.Add32(o.LastHeard);
+		h.Add32(o.LastSummoner);
+		h.Add32(o.LastFollowed);
+		h.Add32(o.LastMarked);
+		h.Add32(o.MyTarget);
+		h.Add32(o.LastKilled);
+		h.AddSigned(o.LastMarkedSpell);
+		h.Add32(o.LastSpellTarget);
+		AddPoint(h, o.LastTargetPos);
+		h.Add32(o.LastTarget);
+		h.Add32(o.LastTargetPersistent);
+		h.Add32(o.LastSpellOnMe);
+	}
+
+	/**
+	 * The runtime scripting state of a scriptable: what no IE save format stores. Global IDs
+	 * are assigned at creation, so the ID and every stored object reference are here too.
+	 */
+	void AddScriptableRuntime(StateHasher& h, const Scriptable& scr)
+	{
+		h.Add32(scr.GetGlobalID());
 		h.Add32(scr.Ticks);
 		h.Add32(scr.AdjustedTicks);
 		h.Add32(scr.ScriptTicks);
 		h.Add32(scr.IdleTicks);
+		h.Add32(scr.AuraCooldown);
+		h.Add32(scr.TriggerCountdown);
+		h.Add32(scr.UnselectableTimer);
+		h.Add32(scr.UnselectableType);
 		h.Add64(scr.GetWait());
 		h.Add32(scr.GetInternalFlag());
 		AddAction(h, scr.GetCurrentAction().get());
 		h.AddSigned(scr.CurrentActionState);
 		h.Add32(scr.CurrentActionTarget);
+		h.Add8(scr.CurrentActionInterruptible);
 		h.Add32(scr.CurrentActionTicks);
 		const auto& queue = scr.GetActionQueue();
 		h.Add64(queue.size());
 		for (const auto& action : queue) {
 			h.Add16(action ? action->actionID : 0xffff);
 		}
-		AddVariables(h, scr.locals);
+		h.AddSigned(scr.SpellHeader);
+		AddName(h, scr.SpellResRef);
+		h.Add8(scr.InterruptCasting);
+		// script timers: ID -> expiry game time; std::map, so already in ID order
+		const auto& timers = scr.GetScriptTimers();
+		h.Add64(timers.size());
+		for (const auto& timer : timers) {
+			h.Add32(timer.first);
+			h.Add32(timer.second);
+		}
+		// pending triggers, in the order they were raised (the order scripts see them)
+		const auto& triggers = scr.GetTriggers();
+		h.Add64(triggers.size());
+		for (const auto& trigger : triggers) {
+			h.Add16(trigger.triggerID);
+			h.Add32(trigger.param1);
+			h.Add32(trigger.param2);
+			h.Add32(trigger.flags);
+		}
+		AddStoredObjects(h, scr.objects);
 	}
 
 	void AddEffect(StateHasher& h, const Effect& fx)
@@ -193,9 +255,94 @@ namespace {
 		}
 	}
 
-	void AddActor(StateHasher& h, const Actor& actor)
+	// per book type and level page: slot counts, known spells and memorised spells (with
+	// their depletion flag), in the spellbook's own order
+	void AddSpellbook(StateHasher& h, const Spellbook& book)
 	{
-		h.Add32(actor.GetGlobalID());
+		const int types = book.GetTypes();
+		h.AddSigned(types);
+		for (int type = 0; type < types; ++type) {
+			const unsigned int pages = book.GetSpellLevelCount(type);
+			h.Add32(pages);
+			for (unsigned int page = 0; page < pages; ++page) {
+				h.AddSigned(book.GetMemorizableSpellsCount(type, page, false));
+				h.AddSigned(book.GetMemorizableSpellsCount(type, page, true));
+				const unsigned int known = book.GetKnownSpellsCount(type, page);
+				h.Add32(known);
+				for (unsigned int i = 0; i < known; ++i) {
+					const auto spell = book.GetKnownSpell(type, page, i);
+					AddName(h, spell->SpellResRef);
+					h.Add16(spell->Level);
+					h.Add16(spell->Type);
+				}
+				const unsigned int memorised = book.GetMemorizedSpellsCount(type, page, false);
+				h.Add32(memorised);
+				for (unsigned int i = 0; i < memorised; ++i) {
+					const CREMemorizedSpell* spell = book.GetMemorizedSpell(type, page, i);
+					AddName(h, spell->SpellResRef);
+					h.Add32(spell->Flags);
+				}
+			}
+		}
+	}
+
+	// the rules side of PCStatsStruct; the portrait state icons and the sound set are presentation
+	void AddPCStats(StateHasher& h, const PCStatsStruct* stats)
+	{
+		if (!stats) {
+			h.Add8(0);
+			return;
+		}
+		h.Add8(1);
+		h.Add32(ieDword(stats->BestKilledName));
+		h.Add32(stats->BestKilledXP);
+		h.Add32(stats->AwayTime);
+		h.Add32(stats->JoinDate);
+		h.Add32(stats->unknown10);
+		h.Add32(stats->KillsChapterXP);
+		h.Add32(stats->KillsChapterCount);
+		h.Add32(stats->KillsTotalXP);
+		h.Add32(stats->KillsTotalCount);
+		for (const auto& fav : stats->FavouriteSpells) {
+			AddName(h, fav.first);
+			h.Add16(fav.second);
+		}
+		for (const auto& fav : stats->FavouriteWeapons) {
+			AddName(h, fav.first);
+			h.Add16(fav.second);
+		}
+		for (const auto setting : stats->ExtraSettings) {
+			h.Add32(setting);
+		}
+		for (const auto& spell : stats->QuickSpells) {
+			AddName(h, spell);
+		}
+		for (const auto slot : stats->QuickWeaponSlots) {
+			h.Add16(slot);
+		}
+		for (const auto header : stats->QuickWeaponHeaders) {
+			h.Add16(header);
+		}
+		for (const auto slot : stats->QuickItemSlots) {
+			h.Add16(slot);
+		}
+		for (const auto header : stats->QuickItemHeaders) {
+			h.Add16(header);
+		}
+		for (const auto slot : stats->QSlots) {
+			h.Add8(slot);
+		}
+		for (const auto type : stats->QuickSpellBookType) {
+			h.Add8(type);
+		}
+		for (const auto interact : stats->Interact) {
+			h.Add32(interact);
+		}
+		h.AddSigned(stats->Happiness);
+	}
+
+	void AddActorCore(StateHasher& h, const Actor& actor)
+	{
 		AddName(h, actor.GetScriptName());
 		const Map* area = actor.GetCurrentArea();
 		if (area) {
@@ -204,14 +351,9 @@ namespace {
 			h.Add32(0);
 		}
 		AddPoint(h, actor.Pos);
-		AddPoint(h, actor.Destination);
 		h.Add8(uint8_t(actor.GetOrientation()));
-		h.Add8(actor.GetStance());
-		h.Add8(uint8_t(actor.GetMovementState()));
-		const Path& path = actor.GetPath();
-		h.Add64(path.currentStep);
-		h.Add64(path.Size());
 		h.Add8(actor.InParty);
+		AddName(h, actor.GetDialog());
 		for (const auto stat : actor.BaseStats) {
 			h.Add32(stat);
 		}
@@ -226,79 +368,280 @@ namespace {
 		AddInventory(h, actor.inventory);
 		h.AddSigned(actor.inventory.GetEquipped());
 		h.AddSigned(actor.inventory.GetEquippedHeader());
-		AddScriptable(h, actor);
 	}
 
-	void AddMap(StateHasher& h, const Map& map, std::vector<StateHashSection>* sections, const std::string& mapName)
+	void AddActorRuntime(StateHasher& h, const Actor& actor)
+	{
+		AddPoint(h, actor.Destination);
+		h.Add8(actor.GetStance());
+		h.Add8(uint8_t(actor.GetMovementState()));
+		const Path& path = actor.GetPath();
+		h.Add64(path.currentStep);
+		h.Add64(path.Size());
+		for (const auto roll : actor.GetLastSave().savingThrow) {
+			h.Add8(roll);
+		}
+		AddScriptableRuntime(h, actor);
+	}
+
+	void AddHighlightable(StateHasher& h, const Highlightable& hl)
+	{
+		AddName(h, hl.GetScriptName());
+		h.Add16(hl.Trapped);
+		h.Add16(hl.TrapDetected);
+		h.Add16(hl.TrapDetectionDiff);
+		h.Add16(hl.TrapRemovalDiff);
+		AddPoint(h, hl.TrapLaunch);
+		AddName(h, hl.KeyResRef);
+	}
+
+	/** Builds a part hash, adds it to its parent and records it as a named section. */
+	class Sections {
+	public:
+		explicit Sections(std::vector<StateHashSection>* out) noexcept
+			: out(out) {}
+
+		template<typename F>
+		void Part(StateHasher& parent, const std::string& name, F&& fill)
+		{
+			StateHasher part;
+			fill(part);
+			parent.Add64(part.Value());
+			if (out) out->push_back({ name, part.Value() });
+		}
+
+	private:
+		std::vector<StateHashSection>* out;
+	};
+
+	void AddActor(StateHasher& h, const Actor& actor, Sections& sec, const std::string& name)
+	{
+		sec.Part(h, name + "/core", [&](StateHasher& p) { AddActorCore(p, actor); });
+		sec.Part(h, name + "/spellbook", [&](StateHasher& p) { AddSpellbook(p, actor.spellbook); });
+		sec.Part(h, name + "/pcstats", [&](StateHasher& p) { AddPCStats(p, actor.PCStats.get()); });
+		sec.Part(h, name + "/vars", [&](StateHasher& p) { AddVariables(p, actor.locals); });
+		sec.Part(h, name + "/runtime", [&](StateHasher& p) { AddActorRuntime(p, actor); });
+	}
+
+	void AddMapCore(StateHasher& h, const Map& map)
 	{
 		AddName(h, map.GetScriptName());
-		AddScriptable(h, map);
-
+		h.Add32(map.AreaFlags);
 		const TileMap* tiles = map.GetTileMap();
-		if (tiles) {
-			h.Add64(tiles->GetDoorCount());
-			for (size_t i = 0; i < tiles->GetDoorCount(); ++i) {
-				const Door* door = tiles->GetDoor(i);
-				AddName(h, door->GetScriptName());
-				h.Add32(door->Flags);
-				h.AddSigned(door->IsOpen());
-				h.Add16(door->Trapped);
-				h.Add16(door->TrapDetected);
-			}
-			h.Add64(tiles->GetContainerCount());
-			for (size_t i = 0; i < tiles->GetContainerCount(); ++i) {
-				const Container* container = tiles->GetContainer(i);
-				AddName(h, container->GetScriptName());
-				h.Add32(container->Flags);
-				h.Add16(container->Trapped);
-				h.Add16(container->TrapDetected);
-				AddInventory(h, container->inventory);
-			}
+		if (!tiles) {
+			h.Add8(0);
+			return;
 		}
+		h.Add8(1);
+		h.Add64(tiles->GetDoorCount());
+		for (size_t i = 0; i < tiles->GetDoorCount(); ++i) {
+			const Door* door = tiles->GetDoor(i);
+			AddHighlightable(h, *door);
+			h.Add32(door->Flags);
+			h.AddSigned(door->IsOpen());
+		}
+		h.Add64(tiles->GetContainerCount());
+		for (size_t i = 0; i < tiles->GetContainerCount(); ++i) {
+			const Container* container = tiles->GetContainer(i);
+			AddHighlightable(h, *container);
+			h.Add32(container->Flags);
+			AddInventory(h, container->inventory);
+		}
+		// trigger regions, traps and travel regions: what scripts and traps change
+		h.Add64(tiles->GetInfoPointCount());
+		for (size_t i = 0; i < tiles->GetInfoPointCount(); ++i) {
+			const InfoPoint* ip = tiles->GetInfoPoint(i);
+			AddHighlightable(h, *ip);
+			h.Add16(uint16_t(ip->Type));
+			h.Add32(ip->Flags);
+			AddName(h, ip->Destination);
+			AddName(h, ip->EntranceName);
+		}
+	}
+
+	// the map's own scripting runtime, then that of its doors, containers and info points
+	void AddMapRuntime(StateHasher& h, const Map& map)
+	{
+		AddScriptableRuntime(h, map);
+		const TileMap* tiles = map.GetTileMap();
+		if (!tiles) return;
+		for (size_t i = 0; i < tiles->GetDoorCount(); ++i) {
+			AddScriptableRuntime(h, *tiles->GetDoor(i));
+		}
+		for (size_t i = 0; i < tiles->GetContainerCount(); ++i) {
+			AddScriptableRuntime(h, *tiles->GetContainer(i));
+		}
+		for (size_t i = 0; i < tiles->GetInfoPointCount(); ++i) {
+			AddScriptableRuntime(h, *tiles->GetInfoPoint(i));
+		}
+	}
+
+	void AddFog(StateHasher& h, const Map& map)
+	{
+		const Bitmap& explored = map.ExploredBitmap;
+		const Size size = explored.GetSize();
+		h.AddSigned(size.w);
+		h.AddSigned(size.h);
+		h.AddSigned(explored.Bytes());
+		h.AddBytes(explored.data(), size_t(explored.Bytes()));
+	}
+
+	// identity, position and target only: how projectiles advance is a stage S2 topic
+	void AddProjectiles(StateHasher& h, const Map& map)
+	{
+		proIterator iter;
+		const size_t count = map.GetProjectileCount(iter);
+		h.Add64(count);
+		while (const Projectile* pro = map.GetNextProjectile(iter)) {
+			++iter;
+			AddName(h, pro->GetName());
+			h.Add16(pro->GetType());
+			h.Add32(pro->GetCaster());
+			h.Add32(pro->GetTargetID());
+			AddPoint(h, pro->GetPos());
+			AddPoint(h, pro->GetDestination());
+		}
+	}
+
+	void AddMap(StateHasher& h, const Map& map, Sections& sec, const std::string& mapName)
+	{
+		sec.Part(h, mapName + "/core", [&](StateHasher& p) { AddMapCore(p, map); });
+		sec.Part(h, mapName + "/vars", [&](StateHasher& p) { AddVariables(p, map.locals); });
+		sec.Part(h, mapName + "/runtime", [&](StateHasher& p) { AddMapRuntime(p, map); });
+		sec.Part(h, mapName + "/fog", [&](StateHasher& p) { AddFog(p, map); });
+		sec.Part(h, mapName + "/projectiles", [&](StateHasher& p) { AddProjectiles(p, map); });
 
 		const int actorCount = map.GetActorCount(true);
 		h.AddSigned(actorCount);
 		for (int i = 0; i < actorCount; ++i) {
 			const Actor* actor = map.GetActor(i, true);
-			if (!sections) {
-				AddActor(h, *actor);
-				continue;
-			}
-			StateHasher part;
-			AddActor(part, *actor);
-			h.Add64(part.Value());
 			const auto& name = actor->GetScriptName();
-			sections->push_back({ mapName + "/actor " + std::to_string(i) + " " + std::string(name.c_str(), name.length()), part.Value() });
+			const std::string actorName = mapName + "/actor " + std::to_string(i) + " " + std::string(name.c_str(), name.length());
+			sec.Part(h, actorName, [&](StateHasher& p) { AddActor(p, *actor, sec, actorName); });
 		}
 	}
 
+	void AddGameCore(StateHasher& h, const Game& game)
+	{
+		h.Add32(game.GameTime);
+		h.Add32(game.RealTime);
+		h.Add32(game.PartyGold);
+		h.Add32(game.Reputation);
+		h.Add32(game.CombatCounter);
+		h.Add32(game.StateOverrideFlag);
+		h.Add32(game.StateOverrideTime);
+		h.Add32(game.BanterBlockFlag);
+		h.Add32(game.BanterBlockTime);
+		h.Add16(game.WhichFormation);
+		AddName(h, game.CurrentArea);
+		const int partySize = game.GetPartySize(false);
+		h.AddSigned(partySize);
+		for (int i = 0; i < partySize; ++i) {
+			const Actor* pc = game.GetPC(size_t(i), false);
+			AddName(h, pc->GetScriptName());
+		}
+	}
+
+	void AddJournal(StateHasher& h, const Game& game)
+	{
+		const unsigned int count = game.GetJournalCount();
+		h.Add32(count);
+		for (unsigned int i = 0; i < count; ++i) {
+			const GAMJournalEntry* entry = game.GetJournalEntry(i);
+			h.Add32(ieDword(entry->Text));
+			h.Add32(entry->GameTime);
+			h.Add8(entry->Chapter);
+			h.Add8(entry->unknown09);
+			h.Add8(entry->Section);
+			h.Add8(entry->Group);
+		}
+	}
+
+	// the area entries of every world map: which areas exist and their status (visited,
+	// reachable, visible, ...)
+	void AddWorldMaps(StateHasher& h)
+	{
+		const WorldMapArray* maps = core ? core->GetWorldMapArray() : nullptr;
+		if (!maps) {
+			h.Add8(0);
+			return;
+		}
+		h.Add8(1);
+		h.Add64(maps->GetMapCount());
+		for (size_t m = 0; m < maps->GetMapCount(); ++m) {
+			const WorldMap* map = maps->GetWorldMap(m);
+			const int entries = map->GetEntryCount();
+			h.AddSigned(entries);
+			for (int i = 0; i < entries; ++i) {
+				const WMPAreaEntry* entry = map->GetEntry(unsigned(i));
+				AddName(h, entry->AreaName);
+				h.Add32(entry->GetAreaStatus());
+			}
+			h.AddSigned(map->GetLinkCount());
+		}
+	}
+
+	// the stores in memory, by name (the store table is unordered). A store saved to the cache
+	// (every save does that) is no longer in memory and drops out of this part.
+	void AddStores(StateHasher& h)
+	{
+		std::vector<const Store*> stores;
+		if (gamedata) stores = gamedata->GetLoadedStores();
+		std::sort(stores.begin(), stores.end(), [](const Store* a, const Store* b) {
+			return FoldedName(a->Name) < FoldedName(b->Name);
+		});
+		h.Add64(stores.size());
+		for (const Store* store : stores) {
+			AddName(h, store->Name);
+			h.Add32(uint32_t(store->Flags));
+			h.Add32(store->SellMarkup);
+			h.Add32(store->BuyMarkup);
+			h.Add32(store->DepreciationRate);
+			h.Add16(store->StealFailureChance);
+			h.Add16(store->Capacity);
+			h.Add32(store->Lore);
+			h.Add32(store->IDPrice);
+			h.Add32(store->AvailableRooms);
+			h.Add64(store->items.size());
+			for (const STOItem* item : store->items) {
+				AddName(h, item->ItemResRef);
+				h.Add16(item->PurchasedAmount);
+				for (const auto usage : item->Usages) {
+					h.Add16(usage);
+				}
+				h.Add32(item->Flags);
+				h.Add32(item->AmountInStock);
+				h.AddSigned(item->InfiniteSupply);
+			}
+			h.Add64(store->purchased_categories.size());
+			for (const auto category : store->purchased_categories) {
+				h.Add32(category);
+			}
+		}
+	}
 }
 
 uint64_t ComputeStateHash(const Game& game, std::vector<StateHashSection>* sections)
 {
 	StateHasher total;
+	Sections sec(sections);
 
-	StateHasher h;
-	h.Add32(game.GameTime);
-	h.Add32(game.Ticks);
-	for (const uint64_t word : game.GetSimRNG().GetState()) {
-		h.Add64(word);
-	}
-	h.Add32(game.PartyGold);
-	h.Add32(game.Reputation);
-	h.Add32(game.CombatCounter);
-	h.Add16(game.WhichFormation);
-	AddName(h, game.CurrentArea);
-	const int partySize = game.GetPartySize(false);
-	h.AddSigned(partySize);
-	for (int i = 0; i < partySize; ++i) {
-		const Actor* pc = game.GetPC(size_t(i), false);
-		AddName(h, pc->GetScriptName());
-	}
-	AddScriptable(h, game);
-	AddVariables(h, game.kaputz);
-	total.Add64(h.Value());
-	if (sections) sections->push_back({ "game", h.Value() });
+	sec.Part(total, "game", [&](StateHasher& g) {
+		sec.Part(g, "game/core", [&](StateHasher& p) { AddGameCore(p, game); });
+		sec.Part(g, "game/rng", [&](StateHasher& p) {
+			for (const uint64_t word : game.GetSimRNG().GetState()) {
+				p.Add64(word);
+			}
+		});
+		sec.Part(g, "game/vars", [&](StateHasher& p) {
+			AddVariables(p, game.locals);
+			AddVariables(p, game.kaputz);
+		});
+		sec.Part(g, "game/runtime", [&](StateHasher& p) { AddScriptableRuntime(p, game); });
+		sec.Part(g, "game/journal", [&](StateHasher& p) { AddJournal(p, game); });
+		sec.Part(g, "game/worldmap", [&](StateHasher& p) { AddWorldMaps(p); });
+		sec.Part(g, "game/stores", [&](StateHasher& p) { AddStores(p); });
+	});
 
 	const size_t mapCount = game.GetLoadedMapCount();
 	total.Add64(mapCount);
@@ -306,10 +649,7 @@ uint64_t ComputeStateHash(const Game& game, std::vector<StateHashSection>* secti
 		const Map* map = game.GetMap(unsigned(i));
 		const auto& name = map->GetScriptName();
 		const std::string mapName = "map " + std::string(name.c_str(), name.length());
-		StateHasher m;
-		AddMap(m, *map, sections, mapName);
-		total.Add64(m.Value());
-		if (sections) sections->push_back({ mapName, m.Value() });
+		sec.Part(total, mapName, [&](StateHasher& m) { AddMap(m, *map, sec, mapName); });
 	}
 
 	return total.Value();

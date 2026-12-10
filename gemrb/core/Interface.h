@@ -501,6 +501,8 @@ public:
 	/** Gets the WorldMap class, returns the current worldmap or the first worldmap containing the area*/
 	WorldMap* GetWorldMap() const;
 	WorldMap* GetWorldMap(const ResRef& area) const;
+	/** read-only, unlike GetWorldMap() it does not change the current map; for the state hash */
+	const WorldMapArray* GetWorldMapArray() const noexcept { return worldmap.get(); }
 	GameControl* GetGameControl() const { return game ? gamectrl : nullptr; }
 	/** if backtomain is not null then goes back to main screen */
 	void QuitGame(int backtomain);

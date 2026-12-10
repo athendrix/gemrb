@@ -375,6 +375,16 @@ Store* GameData::GetStore(const ResRef& resRef)
 	return store;
 }
 
+std::vector<const Store*> GameData::GetLoadedStores() const
+{
+	std::vector<const Store*> loaded;
+	loaded.reserve(stores.size());
+	for (const auto& entry : stores) {
+		loaded.push_back(entry.second);
+	}
+	return loaded;
+}
+
 void GameData::SaveStore(Store* store)
 {
 	if (!store)
