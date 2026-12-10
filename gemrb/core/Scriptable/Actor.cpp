@@ -1567,12 +1567,13 @@ static int IsClassFromName(const std::string& name)
 	return -1;
 }
 
-GEM_EXPORT void UpdateActorConfig()
+GEM_EXPORT void UpdateActorConfig(bool fromConfig)
 {
 	// the options the rules read are game state (fork/ARCHITECTURE.md, S2): an options change
-	// reaches the rules by being copied into the game here
+	// reaches the rules by being copied into the game here (unless the game's own options are
+	// to be applied, as after loading them from a save)
 	Game* game = core->GetGame();
-	if (game) {
+	if (game && fromConfig) {
 		game->ruleOptions = Game::RuleOptions::FromConfig();
 	}
 	const Game::RuleOptions options = game ? game->ruleOptions : Game::RuleOptions::FromConfig();

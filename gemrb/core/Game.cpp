@@ -75,6 +75,9 @@ Game::Game(void)
 		// number this game's objects from scratch, starting with the game itself
 		RestartGlobalIDs();
 		RenewGlobalID();
+		// fades and shakes are this game's (the Interface keeps them across games): start
+		// without the previous game's (a loaded game gets its saved ones from SimulationSave)
+		core->timer.SetSimState(GlobalTimer::SimState());
 	}
 	// a game being built (loaded or new) already rolls for its contents
 	RNG::SetSimulation(&simRNG);

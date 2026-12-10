@@ -436,7 +436,8 @@ enum class Verbal : unsigned int {
 	count = 100
 };
 
-GEM_EXPORT void UpdateActorConfig(); //call this from guiscripts when some variable has changed
+//call this from guiscripts when some variable has changed; fromConfig false applies the game's rule options as they are
+GEM_EXPORT void UpdateActorConfig(bool fromConfig = true);
 
 bool VVCSort(const std::unique_ptr<ScriptedAnimation>& lhs, const std::unique_ptr<ScriptedAnimation>& rhs);
 using vvcSet = std::multiset<std::unique_ptr<ScriptedAnimation>, decltype(VVCSort)*>;

@@ -74,6 +74,28 @@ static std::string Join(const std::set<std::string>& names)
 	return joined.empty() ? " (none)" : joined;
 }
 
+/** Removes path with everything in it (DelTree() only removes the files directly in it). */
+static void RemoveTree(const path_t& path)
+{
+	std::vector<path_t> subdirs;
+	{
+		DirectoryIterator dir(path);
+		dir.SetFlags(DirectoryIterator::Directories);
+		if (dir) {
+			do {
+				const path_t name = dir.GetName();
+				if (name == "." || name == "..") continue;
+				subdirs.push_back(dir.GetFullPath());
+			} while (++dir);
+		}
+	}
+	for (const auto& subdir : subdirs) {
+		RemoveTree(subdir);
+	}
+	DelTree(path, false);
+	RemoveDirectory(path);
+}
+
 static bool EndsWithPart(const std::string& name, const std::string& part)
 {
 	const std::string suffix = "/" + part;
@@ -144,7 +166,7 @@ public:
 	static path_t SaveRoot()
 	{
 		path_t root = PathJoin(path_t(testing::TempDir()), fmt::format("gemrb-simsave-{}", getpid()));
-		DelTree(root, false);
+		RemoveTree(root);
 		EXPECT_TRUE(MakeDirectories(root));
 		return root;
 	}
@@ -239,8 +261,90 @@ TEST_F(SimulationSaveTest, SidecarRoundTripsAndFallsBack)
 	junk.Close();
 	EXPECT_EQ(SimulationSave::Apply(folder, *loaded), SimulationSave::LoadResult::Invalid);
 
-	DelTree(root, false);
-	RemoveDirectory(root);
+	RemoveTree(root);
+}
+
+// version 2 keeps the state S2 added: rule options, pause/cutscene/rest flags, fades and shakes
+// and the actors' stance clocks; a version 1 sidecar still loads
+TEST_F(SimulationSaveTest, SidecarKeepsSimulationClocksAndOptions)
+{
+	EnsureWorldMap();
+	Game* game = DeterminismHarness::LoadDemoGame();
+	ASSERT_NE(game, nullptr);
+	RunTicks(game, 0, 40);
+	const GlobalTimer::SimState timerBefore = core->timer.GetSimState();
+
+	game->ruleOptions.gore = !game->ruleOptions.gore;
+	game->ruleOptions.weather = false;
+	game->ruleOptions.boredTimeout = 1234;
+	const Game::RuleOptions options = game->ruleOptions;
+	game->SetRestingUntilHealed(true);
+	core->timer.SetScreenShake(Point(2, 3), 7);
+	const int shake = core->timer.GetSimState().shakeCounter;
+	const ieDword stanceTicks[2] = { game->GetPC(0, false)->GetStanceTicks() + 5, game->GetPC(1, false)->GetStanceTicks() + 9 };
+	game->GetPC(0, false)->SetStanceTicks(stanceTicks[0]);
+	game->GetPC(1, false)->SetStanceTicks(stanceTicks[1]);
+	const ieDword pcID = game->GetPC(0, false)->GetGlobalID();
+
+	const path_t root = SaveRoot();
+	const path_t folder = Save(root);
+	ASSERT_FALSE(folder.empty());
+	game->SetRestingUntilHealed(false);
+	core->timer.SetSimState(timerBefore);
+
+	core->LoadGame(SaveAt(folder), GAMVersion::GemRB);
+	Game* loaded = EnterLoadedGame();
+	ASSERT_NE(loaded, nullptr);
+	EXPECT_EQ(loaded->ruleOptions.gore, options.gore);
+	EXPECT_FALSE(loaded->ruleOptions.weather);
+	EXPECT_EQ(loaded->ruleOptions.boredTimeout, 1234u);
+	EXPECT_TRUE(loaded->IsRestingUntilHealed());
+	EXPECT_EQ(core->timer.GetSimState().shakeCounter, shake);
+	EXPECT_EQ(core->timer.GetSimState().shakeVec, Point(2, 3));
+	// global IDs come back the same, so the clocks find their actors
+	EXPECT_EQ(loaded->GetPC(0, false)->GetGlobalID(), pcID);
+	EXPECT_EQ(loaded->GetPC(0, false)->GetStanceTicks(), stanceTicks[0]);
+	EXPECT_EQ(loaded->GetPC(1, false)->GetStanceTicks(), stanceTicks[1]);
+	loaded->SetRestingUntilHealed(false);
+	core->timer.SetSimState(timerBefore);
+
+	// an old (version 1) sidecar: the first 76 bytes, which still load, and nothing more
+	const path_t sidecar = PathJoin(folder, SimulationSave::FileName);
+	std::vector<uint8_t> bytes(76);
+	{
+		FileStream in;
+		ASSERT_TRUE(in.Open(sidecar));
+		ASSERT_EQ(in.Read(bytes.data(), bytes.size()), static_cast<strret_t>(bytes.size()));
+	}
+	bytes[4] = 1;
+	{
+		FileStream out;
+		ASSERT_TRUE(out.Create(sidecar));
+		out.Write(bytes.data(), bytes.size());
+	}
+	core->LoadGame(SaveAt(folder), GAMVersion::GemRB);
+	loaded = EnterLoadedGame();
+	ASSERT_NE(loaded, nullptr);
+	EXPECT_EQ(loaded->ruleOptions.boredTimeout, Game::RuleOptions::FromConfig().boredTimeout);
+	EXPECT_FALSE(loaded->IsRestingUntilHealed());
+	EXPECT_EQ(loaded->GetPC(0, false)->GetStanceTicks(), 0u);
+
+	// and a truncated chunk is ignored without harm
+	bytes[4] = 2;
+	const uint8_t partial[] = { 'O', 'P', 'T', 'S', 20, 0, 0, 0, 1, 2 };
+	bytes.insert(bytes.end(), std::begin(partial), std::end(partial));
+	{
+		FileStream out;
+		ASSERT_TRUE(out.Create(sidecar));
+		out.Write(bytes.data(), bytes.size());
+	}
+	EXPECT_EQ(SimulationSave::Apply(folder, *loaded), SimulationSave::LoadResult::Applied);
+	EXPECT_EQ(loaded->ruleOptions.boredTimeout, Game::RuleOptions::FromConfig().boredTimeout);
+	SimulationSave::Commit(*loaded);
+	// the rules' caches follow the config again, as before this test
+	UpdateActorConfig();
+
+	RemoveTree(root);
 }
 
 // Runs the scenario to tick N, saves, and continues to N + M; loads the save and runs the same
@@ -340,8 +444,7 @@ TEST_F(SimulationSaveTest, SaveLoadAndContinue)
 		}
 	}
 
-	DelTree(root, false);
-	RemoveDirectory(root);
+	RemoveTree(root);
 }
 
 class StateHashCoverageTest : public SimulationSaveTest {

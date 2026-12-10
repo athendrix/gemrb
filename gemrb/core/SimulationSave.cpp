@@ -6,14 +6,20 @@
 
 #include "Determinism.h"
 #include "Game.h"
+#include "GlobalTimer.h"
 #include "Interface.h"
+#include "Map.h"
 #include "RNG.h"
 
 #include "Logging/Logging.h"
+#include "Scriptable/Actor.h"
 #include "Streams/FileStream.h"
 
+#include <algorithm>
 #include <array>
 #include <cstring>
+#include <map>
+#include <string>
 #include <vector>
 
 namespace GemRB {
@@ -37,22 +43,56 @@ namespace SimulationSave {
 				U32(uint32_t(value));
 				U32(uint32_t(value >> 32));
 			}
+			void Name(const char* str, size_t length)
+			{
+				U32(uint32_t(length));
+				bytes.insert(bytes.end(), str, str + length);
+			}
+			/** Starts a tagged chunk; returns where its size goes, for EndChunk(). */
+			size_t BeginChunk(const char tag[4])
+			{
+				bytes.insert(bytes.end(), tag, tag + 4);
+				size_t at = bytes.size();
+				U32(0);
+				return at;
+			}
+			void EndChunk(size_t at)
+			{
+				const uint32_t size = uint32_t(bytes.size() - at - 4);
+				for (int i = 0; i < 4; ++i) {
+					bytes[at + i] = uint8_t(size >> (8 * i));
+				}
+			}
 			std::vector<uint8_t> bytes;
+		};
+
+		// the per-actor state that waits for Commit(), when the area's actors exist
+		struct ActorClock {
+			std::string name;
+			ieDword stanceTicks = 0;
 		};
 
 		// the RNG state Apply() restored, waiting for Commit()
 		struct Pending {
 			const Game* game = nullptr;
 			RNG::State state {};
+			bool hasOptions = false;
+			std::map<ieDword, ActorClock> actorClocks; // by global ID
 		};
 		Pending pending;
 
+		// bounds-checked: reading past the end gives zeros and marks the reader failed
 		class Reader {
 		public:
-			explicit Reader(const uint8_t* data) noexcept
-				: data(data) {}
+			Reader(const uint8_t* data, size_t size) noexcept
+				: data(data), size(size) {}
 			uint32_t U32() noexcept
 			{
+				if (pos > size || size - pos < 4) {
+					failed = true;
+					pos = size;
+					return 0;
+				}
 				uint32_t value = 0;
 				for (int i = 0; i < 4; ++i) {
 					value |= uint32_t(data[pos++]) << (8 * i);
@@ -64,12 +104,174 @@ namespace SimulationSave {
 				uint64_t low = U32();
 				return low | (uint64_t(U32()) << 32);
 			}
+			std::string Name()
+			{
+				const uint32_t length = U32();
+				if (length > size - pos) {
+					failed = true;
+					pos = size;
+					return std::string();
+				}
+				std::string name(reinterpret_cast<const char*>(data + pos), length);
+				pos += length;
+				return name;
+			}
+			void Tag(char tag[4]) noexcept
+			{
+				if (size - pos < 4) {
+					failed = true;
+					pos = size;
+					return;
+				}
+				std::memcpy(tag, data + pos, 4);
+				pos += 4;
+			}
+			bool AtEnd() const noexcept { return pos >= size; }
+			bool Failed() const noexcept { return failed; }
+			size_t Pos() const noexcept { return pos; }
+			void Skip(size_t count) noexcept { pos = count > size - pos ? size : pos + count; }
 
 		private:
 			const uint8_t* data;
+			size_t size;
 			size_t pos = 0;
+			bool failed = false;
 		};
 
+		constexpr uint32_t GameFlagPaused = 1;
+		constexpr uint32_t GameFlagCutscene = 2;
+		constexpr uint32_t GameFlagResting = 4;
+
+		void WriteGameState(Writer& w, const Game& game)
+		{
+			const size_t chunk = w.BeginChunk("GAME");
+			uint32_t flags = 0;
+			if (game.IsPaused()) flags |= GameFlagPaused;
+			if (game.InCutscene()) flags |= GameFlagCutscene;
+			if (game.IsRestingUntilHealed()) flags |= GameFlagResting;
+			w.U32(flags);
+			const GlobalTimer::SimState timer = core->timer.GetSimState();
+			w.U64(timer.lastFadeDuration);
+			w.U64(timer.fadeToCounter);
+			w.U64(timer.fadeToMax);
+			w.U64(timer.fadeOutFallback);
+			w.U64(timer.fadeFromCounter);
+			w.U64(timer.fadeFromMax);
+			w.U32(timer.fadeToFactor);
+			w.U32(timer.fadeFromFactor);
+			w.U32(uint32_t(timer.shakeCounter));
+			w.U32(uint32_t(timer.shakeVec.x));
+			w.U32(uint32_t(timer.shakeVec.y));
+			w.EndChunk(chunk);
+		}
+
+		void ReadGameState(Reader& r, Game& game)
+		{
+			const uint32_t flags = r.U32();
+			GlobalTimer::SimState timer;
+			timer.lastFadeDuration = r.U64();
+			timer.fadeToCounter = r.U64();
+			timer.fadeToMax = r.U64();
+			timer.fadeOutFallback = r.U64();
+			timer.fadeFromCounter = r.U64();
+			timer.fadeFromMax = r.U64();
+			timer.fadeToFactor = static_cast<unsigned short>(r.U32());
+			timer.fadeFromFactor = static_cast<unsigned short>(r.U32());
+			timer.shakeCounter = int(r.U32());
+			timer.shakeVec.x = int(r.U32());
+			timer.shakeVec.y = int(r.U32());
+			if (r.Failed()) return;
+			game.SetPaused(flags & GameFlagPaused);
+			game.SetCutscene(flags & GameFlagCutscene);
+			game.SetRestingUntilHealed(flags & GameFlagResting);
+			core->timer.SetSimState(timer);
+		}
+
+		enum OptionBits : uint32_t {
+			OptNightmare = 1,
+			OptStory = 2,
+			OptNoExtraDifficultyDamage = 4,
+			OptSneakAttack = 8,
+			OptCritHitShake = 16,
+			OptGore = 32,
+			OptWeather = 64
+		};
+
+		void WriteRuleOptions(Writer& w, const Game::RuleOptions& o)
+		{
+			const size_t chunk = w.BeginChunk("OPTS");
+			w.U32(o.difficultyLevel);
+			w.U32(o.healPartyOnRest);
+			w.U32(o.detailLevel);
+			w.U32(o.boredTimeout);
+			uint32_t bits = 0;
+			if (o.nightmareMode) bits |= OptNightmare;
+			if (o.storyMode) bits |= OptStory;
+			if (o.suppressExtraDifficultyDamage) bits |= OptNoExtraDifficultyDamage;
+			if (o.preferSneakAttack) bits |= OptSneakAttack;
+			if (o.critHitShake) bits |= OptCritHitShake;
+			if (o.gore) bits |= OptGore;
+			if (o.weather) bits |= OptWeather;
+			w.U32(bits);
+			w.EndChunk(chunk);
+		}
+
+		bool ReadRuleOptions(Reader& r, Game::RuleOptions& o)
+		{
+			Game::RuleOptions read;
+			read.difficultyLevel = r.U32();
+			read.healPartyOnRest = r.U32();
+			read.detailLevel = r.U32();
+			read.boredTimeout = r.U32();
+			const uint32_t bits = r.U32();
+			read.nightmareMode = bits & OptNightmare;
+			read.storyMode = bits & OptStory;
+			read.suppressExtraDifficultyDamage = bits & OptNoExtraDifficultyDamage;
+			read.preferSneakAttack = bits & OptSneakAttack;
+			read.critHitShake = bits & OptCritHitShake;
+			read.gore = bits & OptGore;
+			read.weather = bits & OptWeather;
+			if (r.Failed()) return false;
+			o = read;
+			return true;
+		}
+
+		template<typename F>
+		void ForEachActor(const Game& game, F&& visit)
+		{
+			for (size_t i = 0; i < game.GetLoadedMapCount(); ++i) {
+				for (Actor* actor : game.GetMap(unsigned(i))->GetAllActors()) {
+					visit(*actor);
+				}
+			}
+		}
+
+		void WriteActorClocks(Writer& w, const Game& game)
+		{
+			const size_t chunk = w.BeginChunk("CLKS");
+			uint32_t count = 0;
+			ForEachActor(game, [&count](const Actor&) { ++count; });
+			w.U32(count);
+			ForEachActor(game, [&w](const Actor& actor) {
+				w.U32(actor.GetGlobalID());
+				const auto& name = actor.GetScriptName();
+				w.Name(name.c_str(), name.length());
+				w.U32(actor.GetStanceTicks());
+			});
+			w.EndChunk(chunk);
+		}
+
+		void ReadActorClocks(Reader& r, std::map<ieDword, ActorClock>& clocks)
+		{
+			const uint32_t count = r.U32();
+			for (uint32_t i = 0; i < count && !r.Failed(); ++i) {
+				const ieDword id = r.U32();
+				ActorClock clock;
+				clock.name = r.Name();
+				clock.stanceTicks = r.U32();
+				if (!r.Failed()) clocks[id] = std::move(clock);
+			}
+		}
 	}
 
 	bool Write(const path_t& folder, const Game& game)
@@ -88,6 +290,10 @@ namespace SimulationSave {
 		w.U32(game.AdjustedTicks);
 		w.U32(game.ScriptTicks);
 		w.U32(game.IdleTicks);
+		// version 2: tagged chunks
+		WriteGameState(w, game);
+		WriteRuleOptions(w, game.ruleOptions);
+		WriteActorClocks(w, game);
 
 		FileStream str;
 		const path_t path = PathJoin(folder, FileName);
@@ -115,8 +321,9 @@ namespace SimulationSave {
 		}
 
 		FileStream str;
-		std::array<uint8_t, V1Size> data {};
-		if (!str.Open(path) || str.Size() < V1Size || str.Read(data.data(), V1Size) != static_cast<strret_t>(V1Size)) {
+		const size_t size = str.Open(path) ? size_t(str.Size()) : 0;
+		std::vector<uint8_t> data(std::max(size, V1Size));
+		if (size < V1Size || str.Read(data.data(), size) != static_cast<strret_t>(size)) {
 			Log(WARNING, "SimulationSave", "{} is unreadable or truncated, ignoring it", path);
 			return LoadResult::Invalid;
 		}
@@ -125,7 +332,7 @@ namespace SimulationSave {
 			return LoadResult::Invalid;
 		}
 
-		Reader r(data.data() + 4);
+		Reader r(data.data() + 4, V1Size - 4);
 		const uint32_t version = r.U32();
 		if (version < 1) {
 			Log(WARNING, "SimulationSave", "{} has an unknown version {}, ignoring it", path, version);
@@ -159,6 +366,29 @@ namespace SimulationSave {
 		game.IdleTicks = idleTicks;
 		pending.game = &game;
 		pending.state = state;
+
+		// version 2 and later: tagged chunks, unknown ones are skipped
+		if (version >= 2) {
+			Reader chunks(data.data() + V1Size, size - V1Size);
+			while (!chunks.AtEnd() && !chunks.Failed()) {
+				char tag[4] = {};
+				chunks.Tag(tag);
+				const uint32_t chunkSize = chunks.U32();
+				if (chunks.Failed() || chunkSize > size - V1Size - chunks.Pos()) {
+					Log(WARNING, "SimulationSave", "{} has a truncated chunk, ignoring the rest", path);
+					break;
+				}
+				Reader r2(data.data() + V1Size + chunks.Pos(), chunkSize);
+				if (std::memcmp(tag, "GAME", 4) == 0) {
+					ReadGameState(r2, game);
+				} else if (std::memcmp(tag, "OPTS", 4) == 0) {
+					pending.hasOptions = ReadRuleOptions(r2, game.ruleOptions);
+				} else if (std::memcmp(tag, "CLKS", 4) == 0) {
+					ReadActorClocks(r2, pending.actorClocks);
+				}
+				chunks.Skip(chunkSize);
+			}
+		}
 		return LoadResult::Applied;
 	}
 
@@ -167,7 +397,21 @@ namespace SimulationSave {
 		if (pending.game != &game) {
 			return false;
 		}
+		// the saved rule options are the game's: apply them to the rules' caches
+		if (pending.hasOptions && core->GetGame() == &game) {
+			UpdateActorConfig(false);
+		}
 		game.GetSimRNG().SetState(pending.state);
+
+		// the actors exist now: put their clocks back, where the global ID still names the
+		// same actor
+		ForEachActor(game, [](Actor& actor) {
+			const auto it = pending.actorClocks.find(actor.GetGlobalID());
+			if (it == pending.actorClocks.end()) return;
+			const auto& name = actor.GetScriptName();
+			if (it->second.name != std::string(name.c_str(), name.length())) return;
+			actor.SetStanceTicks(it->second.stanceTicks);
+		});
 		pending = Pending();
 		return true;
 	}
