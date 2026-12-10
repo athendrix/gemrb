@@ -105,22 +105,43 @@ Done (branch `sim-foundations`):
   `FindOffScreenPoint` (uses the viewport, see S2), `Interface::GetResRefFrom2DA`, `SrcVector::RandomRef`.
 - **Ordering**: actor queues sort by Y with the global ID as tie-breaker; spawn points are checked in actor order.
 - **State hash** (`core/StateHash.h`): FNV-1a 64 over a canonical little-endian serialisation; coverage and gaps are
-  listed in the header. `ComputeStateHash(game, &sections)` also gives per game/map/actor hashes.
+  listed in the header. `ComputeStateHash(game, &sections)` gives a hash per named part: `game/{core,rng,vars,
+  runtime,journal,worldmap,stores}`, `map X/{core,vars,runtime,fog,projectiles}` and per actor
+  `…/actor I NAME/{core,spellbook,pcstats,vars,runtime}`, children before their aggregate. `runtime` collects what no
+  IE save format stores (global ID, Ticks, actions, waits, script timers, pending triggers, stored object references,
+  path, stance, pre-rolled saves). Covered since `sim-saves`: spellbooks, PC stats, journal, world map area status,
+  stores in memory, projectiles in flight (identity, position, target), script timers, triggers, info points and
+  traps, LastAttacker & co., fog of war (explored bitmap).
+- **Saves** (`core/SimulationSave.h`, branch `sim-saves`): every save folder gets a 76-byte sidecar `gemrbsim.dat`
+  (magic, version, flags, seed, xoshiro state, exact GameTime in ticks, RealTime, the Game's tick counters). A sidecar
+  rather than a GAM extension: the original engines and GemRB's own save list ignore unknown files, and no GAM
+  reader is touched. Loading applies it only in deterministic mode (normal play keeps rerolling on reload), only
+  if its game and real time match the GAM, and in two steps: `Apply()` in `Interface::LoadGame()`, then `Commit()`
+  after entering the game, because recreating the area's actors draws from the RNG (every `Actor` rolls its saving
+  throws in its constructor) and those draws already happened before the save. Old saves load reseeded.
 - **Harness** (`tests/core/DeterminismHarness.h`, `Test_Determinism.cpp`): fresh demo load, two recruited
   protagonists, tick-stamped commands, a `Tick()` mirroring the simulation part of `GlobalTimer::Update()` +
   `GameLoop()`; two runs give equal hashes at every checkpoint (450 ticks in the test, 4000 checked by hand).
 
 Remaining / found on the way:
 
-- The simulation RNG state is **not saved** in the GAM yet (a load reseeds it): needs a GemRB-version GAM field or
-  a side record; until then save/load breaks replay equality.
+- Save/load (`Test_SimulationSave.cpp`): the RNG round-trips exactly, saving changes nothing, and right after loading
+  every part equals the saved game except the `runtime` parts (action queues, per-object Ticks, waits, trigger
+  countdowns, internal flags, stances, destinations, pre-rolled saves, pending triggers), party members' `core`
+  (the fist slot is not saved, so its equipped state resets) and `pcstats` (the GAM keeps four of the eight quick
+  weapon slots). Continuing with the same commands then diverges (stopped walks, scripts on other ticks, so the RNG
+  is drawn in another order): replay equality across a load needs the runtime state saved too (a later sidecar
+  version: per-object ticks and actions keyed by global ID, which the deterministic ID counter makes stable).
 - The harness drives the simulation without drawing, so the drawing-path rules (attack at animation frame 8,
   stance changes at animation end) never fire in it; attacks therefore do not land in the test. That is S2.
 - Pause lives in `GameControl`; the harness lifts it every tick (the demo's `IncrementChapter()` pauses for the
   chapter screen). `Map::InitActors()` is skipped with `UseAsLibrary`, so the harness sets actors' maps itself.
 - `Game::AdvanceTime()` runs a GUI script on every hour boundary; the harness avoids crossing one.
-- Not yet hashed: spellbooks, PC stats, journal, worldmap, stores, projectiles/area effects in flight, script
-  timers, triggers, stored object references, fog of war.
+- Not yet hashed: global NPCs outside loaded maps, spawn points, map notes, area effects (VEF/VVC), GlobalTimer
+  (fades/shakes, moving in S2), saved/planar party locations, familiars, bestiary.
+- Found while hashing spellbooks: `Spellbook::DepleteSpell(type, page, slot)` indexes `spells[page][type]` (swapped),
+  an upstream bug, left alone. The `Game.h` comment on `simRNG` ("not yet stored in saves") is stale; it is left for
+  the S2 merge, which owns `Game.*`.
 - Sim RNG accessed only from the main thread; worker-thread `FindPath()` does not draw from it (keep it that way).
 
 ## Controller mode
