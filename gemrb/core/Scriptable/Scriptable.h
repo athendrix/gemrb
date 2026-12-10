@@ -359,6 +359,7 @@ public:
 	void AddAction(Holder<Action> aC);
 	void AddActionInFront(Holder<Action> aC);
 	Holder<Action> GetCurrentAction() const { return CurrentAction; }
+	const std::list<Holder<Action>>& GetActionQueue() const { return actionQueue; }
 	Holder<Action> GetNextAction() const;
 	Holder<Action> PopNextAction();
 	void ClearActions(int skipFlags = 0);
