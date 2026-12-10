@@ -893,6 +893,32 @@ VEFObject* Map::GetNextScriptedAnimation(const scaIterator& iter) const
 	return iter->get();
 }
 
+bool Map::IsActorSeen(const Actor* actor) const
+{
+	// apparently birds and the dead are always visible?
+	return IsVisible(actor->Pos) || actor->Modified[IE_DONOTJUMP] & DNJ_BIRD || actor->GetInternalFlag() & IF_REALLYDIED;
+}
+
+void Map::UpdateShownArea()
+{
+	//area specific spawn.ini files (a PST feature)
+	if (INISpawn) {
+		INISpawn->CheckSpawn();
+	}
+
+	const auto& displayQueue = queue[int(Priority::Display)];
+	size_t index = displayQueue.size();
+	while (index--) {
+		Actor* actor = displayQueue[index];
+		bool visible = actor->GetAnims() && IsExplored(actor->Pos) && IsActorSeen(actor);
+		if (!visible || (actor->GetInternalFlag() & (IF_REALLYDIED | IF_ACTIVE)) == (IF_REALLYDIED | IF_ACTIVE)) {
+			actor->SetInternalFlag(IF_TRIGGER_AP, BitOp::NAND);
+			// turning actor inactive if there is no action next turn
+			actor->HibernateIfAble();
+		}
+	}
+}
+
 //Draw the game area (including overlays, actors, animations, weather)
 void Map::DrawMap(const Region& viewport, FogRenderer& fogRenderer, uint32_t dFlags)
 {
@@ -906,11 +932,6 @@ void Map::DrawMap(const Region& viewport, FogRenderer& fogRenderer, uint32_t dFl
 	if (core->HasFeature(GFFlags::HAS_EE_EFFECTS) && core->GetGameControl()->GetDialogueFlags() & DF_FREEZE_SCRIPTS) {
 		// also grey on pause
 		timestop = true;
-	}
-
-	//area specific spawn.ini files (a PST feature)
-	if (INISpawn) {
-		INISpawn->CheckSpawn();
 	}
 
 	// Map Drawing Strategy
@@ -1022,13 +1043,10 @@ void Map::DrawMap(const Region& viewport, FogRenderer& fogRenderer, uint32_t dFl
 	while (actor || a || sca || spark || pro || pile) {
 		switch (SelectObject(actor, q, a, sca, spark, pro, pile)) {
 			case AnimationObjectType::ACTOR:
-				bool visible;
-				visible = false;
 				// always update the animations even if we arent visible
+				// (hibernating unseen actors moved to UpdateShownArea(), the simulation)
 				if (actor->UpdateDrawingState() && IsExplored(actor->Pos)) {
-					// apparently birds and the dead are always visible?
-					visible = IsVisible(actor->Pos) || actor->Modified[IE_DONOTJUMP] & DNJ_BIRD || actor->GetInternalFlag() & IF_REALLYDIED;
-					if (visible) {
+					if (IsActorSeen(actor)) {
 						BlitFlags flags = SetDrawingStencilForScriptable(actor, viewport);
 						if (game->TimeStoppedFor(actor)) {
 							// when time stops, almost everything turns dull grey,
@@ -1043,11 +1061,6 @@ void Map::DrawMap(const Region& viewport, FogRenderer& fogRenderer, uint32_t dFl
 					}
 				}
 
-				if (!visible || (actor->GetInternalFlag() & (IF_REALLYDIED | IF_ACTIVE)) == (IF_REALLYDIED | IF_ACTIVE)) {
-					actor->SetInternalFlag(IF_TRIGGER_AP, BitOp::NAND);
-					// turning actor inactive if there is no action next turn
-					actor->HibernateIfAble();
-				}
 				actor = GetNextActor(q, index);
 				break;
 			case AnimationObjectType::PILE:

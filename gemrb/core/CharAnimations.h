@@ -191,6 +191,11 @@ public:
 
 	// returns an array of animations of size GetTotalPartCount()
 	const PartAnim* GetAnimation(unsigned char Stance, orient_t Orient);
+	/**
+	 * Supplies the animation of a stance and orientation instead of loading it (tests and
+	 * tools); parts must have GetTotalPartCount() entries. Stance is after MaybeOverrideStance().
+	 */
+	void SetStanceAnimation(unsigned char stance, orient_t orient, PartAnim parts);
 	int GetTotalPartCount() const;
 	const int* GetZOrder(unsigned char Orient) const;
 	const PartAnim* GetShadowAnimation(unsigned char Stance, orient_t OXrient);

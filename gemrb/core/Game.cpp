@@ -1634,6 +1634,9 @@ void Game::UpdateScripts()
 	for (size_t idx = 0; idx < Maps.size(); idx++) {
 		Maps[idx]->UpdateScripts();
 	}
+	if (Map* shown = GetCurrentArea()) {
+		if (!paused) shown->UpdateShownArea();
+	}
 
 	bool combatEnded = false;
 	if (PartyAttack) {

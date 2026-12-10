@@ -233,7 +233,8 @@ void Scriptable::TickScripting()
 		if (!map) return true;
 		if (!actor) return map->IsExplored(pos); // limit also by circle size?
 		// check all four corners, since actors can be bigger than a fog cell
-		Region rgn = actor->DrawingRegion();
+		// SimRegion(): DrawingRegion() changes only when drawn (fork/ARCHITECTURE.md, S2)
+		Region rgn = actor->SimRegion();
 		Point vert = rgn.Maximum();
 		if (map->IsExplored(vert)) return true;
 		vert.y = rgn.y;
@@ -256,7 +257,7 @@ void Scriptable::TickScripting()
 		bool forced = actor->GetSafeStat(IE_MC_FLAGS) & MC_IGNORE_INHIBIT_AI || actor->GetSafeStat(IE_ENABLEOFFSCREENAI);
 		if (!forced) {
 			Actor::stat_t ea = actor->GetSafeStat(IE_EA);
-			if (ea > EA_CONTROLLABLE && ea < EA_EVILCUTOFF && (!explored || !actor->DrawingRegion().IntersectsRegion(vp))) {
+			if (ea > EA_CONTROLLABLE && ea < EA_EVILCUTOFF && (!explored || !actor->SimRegion().IntersectsRegion(vp))) {
 				return;
 			}
 		}

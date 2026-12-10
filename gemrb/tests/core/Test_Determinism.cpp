@@ -81,7 +81,10 @@ TEST(StateHasher, IsFnv1aLittleEndian)
 
 	#include "DeterminismHarness.h"
 
+	#include "../../core/Animation.h"
+	#include "../../core/CharAnimations.h"
 	#include "../../core/Determinism.h"
+	#include "../../includes/ie_stats.h"
 
 namespace GemRB {
 
@@ -115,6 +118,89 @@ public:
 		};
 		return scenario;
 	}
+
+	// both protagonists go for a rabbit and keep at it
+	static DeterminismHarness::Scenario CombatScenario()
+	{
+		DeterminismHarness::Scenario scenario;
+		scenario.ticks = 450;
+		scenario.setup = [](Game* game) {
+			// the demo's rabbits have no scripting names, so name them after their area entries
+			int n = 0;
+			for (Actor* actor : game->GetCurrentArea()->GetAllActors()) {
+				if (actor->InParty || !actor->GetScriptName().IsEmpty()) continue;
+				actor->SetScriptName(ieVariable(fmt::format("rabbit{}", ++n)));
+			}
+			// the demo protagonists are unskilled brawlers who only ever land critical hits:
+			// give them a fighting chance (THAC0 0), so that attacks land within the run
+			for (int i = 0; i < game->GetPartySize(false); ++i) {
+				Actor* pc = game->GetPC(i, false);
+				pc->SetBase(IE_TOHIT, 0);
+			}
+		};
+		scenario.commands = {
+			{ 2, 0, "NIDSpecial3()", "rabbit1" },
+			{ 3, 1, "NIDSpecial3()", "rabbit1" },
+		};
+		return scenario;
+	}
+
+	static constexpr Animation::index_t SwingFrames = 12;
+
+	/**
+	 * The demo has no attack animations (attacks then land at once, the engine's fallback), so
+	 * give the attacker a 12-frame one built from its walking frames: one shared Animation for
+	 * every attack stance and orientation, returned for inspection.
+	 */
+	static Holder<Animation> GiveAttackAnimation(Actor* pc)
+	{
+		CharAnimations* ca = pc->GetAnims();
+		const auto* walk = ca ? ca->GetAnimation(IE_ANI_WALK, S) : nullptr;
+		if (!walk || walk->empty() || !walk->at(0)) return nullptr;
+		const Animation& walkMain = *walk->at(0);
+		std::vector<Animation::frame_t> frames;
+		for (Animation::index_t i = 0; i < SwingFrames; ++i) {
+			frames.push_back(walkMain.GetFrame(i % walkMain.GetFrameCount()));
+		}
+		auto swing = MakeHolder<Animation>(std::move(frames), ANI_DEFAULT_FRAMERATE);
+		swing->flags |= Animation::Flags::Once;
+		swing->gameAnimation = true;
+		CharAnimations::PartAnim parts(walk->size());
+		parts[0] = swing;
+		for (unsigned char stance : { IE_ANI_ATTACK, IE_ANI_ATTACK_JAB, IE_ANI_ATTACK_SLASH, IE_ANI_ATTACK_BACKSLASH }) {
+			for (orient_t o = S; o < MAX_ORIENT; o = orient_t(o + 1)) {
+				ca->SetStanceAnimation(stance, o, parts);
+			}
+		}
+		return swing;
+	}
+
+	static bool IsAttackStance(unsigned char stance)
+	{
+		return stance == IE_ANI_ATTACK || stance == IE_ANI_ATTACK_JAB || stance == IE_ANI_ATTACK_SLASH || stance == IE_ANI_ATTACK_BACKSLASH;
+	}
+
+	static Actor* Rabbit()
+	{
+		const Game* game = core->GetGame();
+		const Map* area = game ? game->GetCurrentArea() : nullptr;
+		return area ? area->GetActor(ieVariable("rabbit1"), 0) : nullptr;
+	}
+
+	static ieDword RabbitHP()
+	{
+		const Actor* rabbit = Rabbit();
+		return rabbit ? rabbit->GetBase(IE_HITPOINTS) : 0;
+	}
+
+	static std::vector<DeterminismHarness::Checkpoint> RunCombat(const DeterminismHarness::Scenario& scenario, ieDword& startHP)
+	{
+		// the harness loads the game itself, so read the rabbit's health after the first tick
+		startHP = 0;
+		return DeterminismHarness::Run(scenario, [&startHP](unsigned int tick) {
+			if (tick == 1) startHP = RabbitHP();
+		});
+	}
 };
 
 TEST_F(DeterminismTest, SameCommandsGiveSameHashes)
@@ -130,6 +216,21 @@ TEST_F(DeterminismTest, SameCommandsGiveSameHashes)
 	const Game* game = core->GetGame();
 	ASSERT_NE(game, nullptr);
 	EXPECT_FALSE(game->IsPaused());
+}
+
+// S2: the simulation advances on ticks only, so how often the presentation updates between two
+// ticks (not at all, as on a headless server, once, or several times) and how much real time
+// passes must not change the state
+TEST_F(DeterminismTest, FramesPerTickDoNotChangeTheState)
+{
+	auto scenario = PartyScenario();
+	const auto headless = DeterminismHarness::Run(scenario);
+	scenario.framesPerTick = 1;
+	const auto oneFrame = DeterminismHarness::Run(scenario);
+	EXPECT_TRUE(DeterminismHarness::SameRuns(headless, oneFrame));
+	scenario.framesPerTick = 3;
+	const auto threeFrames = DeterminismHarness::Run(scenario);
+	EXPECT_TRUE(DeterminismHarness::SameRuns(headless, threeFrames));
 }
 
 // a run that crosses an hour boundary, which used to call a GUI script from the simulation
@@ -155,6 +256,106 @@ TEST_F(DeterminismTest, HashingHasNoSideEffects)
 	scenario.hashEveryTick = true;
 	const auto hashedOften = DeterminismHarness::Run(scenario);
 	EXPECT_TRUE(DeterminismHarness::SameRuns(plain, hashedOften));
+}
+
+// S2: attacks land on the simulation's stance clock, so combat resolves the same way with and
+// without drawing, at different frame rates and with real time passing between frames
+TEST_F(DeterminismTest, CombatResolvesTheSameAtAnyFrameRate)
+{
+	auto scenario = CombatScenario();
+	ieDword startHP = 0;
+	const auto headless = RunCombat(scenario, startHP);
+	ASSERT_FALSE(headless.empty());
+	int endHP = int(RabbitHP());
+	EXPECT_GT(int(startHP), 0);
+	EXPECT_LT(endHP, int(startHP)) << "the attacks never landed";
+
+	for (unsigned int frames : { 1u, 3u }) {
+		scenario.framesPerTick = frames;
+		ieDword hp = 0;
+		const auto drawn = RunCombat(scenario, hp);
+		EXPECT_TRUE(DeterminismHarness::SameRuns(headless, drawn)) << frames << " frames per tick";
+		EXPECT_EQ(int(RabbitHP()), endHP);
+	}
+
+	// slow frames: wall-clock time between frames must not matter either
+	scenario.framesPerTick = 2;
+	scenario.msPerFrame = 9;
+	scenario.ticks = 150;
+	scenario.checkpointEvery = 10;
+	auto shortHeadless = scenario;
+	shortHeadless.framesPerTick = 0;
+	shortHeadless.msPerFrame = 0;
+	ieDword hp = 0;
+	const auto a = RunCombat(shortHeadless, hp);
+	const auto b = RunCombat(scenario, hp);
+	EXPECT_TRUE(DeterminismHarness::SameRuns(a, b));
+}
+
+// S2: with an attack animation the swing is timed by the stance clock: the attack projectile
+// leaves at frame 8 (8 ticks into the swing at the default 15 fps), the swing ends after its 12
+// frames, and drawing shows the clock's frame
+TEST_F(DeterminismTest, AttackAnimationTimingFollowsTicks)
+{
+	std::vector<DeterminismHarness::Checkpoint> runs[3];
+	int hp[3] = {};
+	unsigned int frameRates[3] = { 0, 1, 3 };
+	for (int r = 0; r < 3; ++r) {
+		auto scenario = CombatScenario();
+		scenario.commands.erase(scenario.commands.begin()); // only the second protagonist (the nearer one), with the animation
+		scenario.framesPerTick = frameRates[r];
+		Holder<Animation> swing;
+		auto baseSetup = scenario.setup;
+		scenario.setup = [&swing, baseSetup](Game* game) {
+			baseSetup(game);
+			Actor* pc = game->GetPC(1, false);
+			swing = GiveAttackAnimation(pc);
+			// start next to the rabbit, so the swings are not cut short by walking
+			pc->SetPosition(Rabbit()->Pos + Point(40, 0), true);
+		};
+
+		unsigned int swingStart = 0;
+		unsigned int swings = 0;
+		unsigned int completed = 0;
+		unsigned int projectileTicks = 0;
+		unsigned char lastStance = IE_ANI_AWAKE;
+		ieDword lastTicks = 0;
+		bool shownRight = true;
+		runs[r] = DeterminismHarness::Run(scenario, [&](unsigned int tick) {
+			const Actor* pc = core->GetGame()->GetPC(1, false);
+			const unsigned char stance = pc->GetStance();
+			if (IsAttackStance(stance) && (!IsAttackStance(lastStance) || pc->GetStanceTicks() <= lastTicks)) {
+				// a new swing (the clock ran 1 tick in the swing's own tick)
+				swingStart = tick;
+				++swings;
+			}
+			if (IsAttackStance(lastStance) && !IsAttackStance(stance)) {
+				// back to the ready stance when the 12 frames are over
+				EXPECT_EQ(tick - swingStart, unsigned(SwingFrames)) << "frames per tick " << frameRates[r];
+				++completed;
+			}
+			proIterator it;
+			if (swingStart && tick - swingStart == 8 && pc->GetCurrentArea()->GetProjectileCount(it)) {
+				++projectileTicks;
+			}
+			if (frameRates[r] && swing && IsAttackStance(stance)) {
+				shownRight &= swing->GetCurrentFrameIndex() == std::min<unsigned int>(pc->GetStanceTicks(), SwingFrames - 1);
+			}
+			lastStance = stance;
+			lastTicks = pc->GetStanceTicks();
+		});
+		ASSERT_TRUE(swing) << "no walking animation to build the swing from";
+		EXPECT_GT(swings, 0u);
+		EXPECT_GT(completed, 0u);
+		EXPECT_GT(projectileTicks, 0u) << "no attack projectile at frame 8";
+		EXPECT_TRUE(shownRight) << "drawing did not show the stance clock's frame";
+		hp[r] = int(RabbitHP());
+	}
+	EXPECT_TRUE(DeterminismHarness::SameRuns(runs[0], runs[1]));
+	EXPECT_TRUE(DeterminismHarness::SameRuns(runs[0], runs[2]));
+	EXPECT_LT(hp[0], 2) << "the rabbit was not hurt";
+	EXPECT_EQ(hp[0], hp[1]);
+	EXPECT_EQ(hp[0], hp[2]);
 }
 
 TEST_F(DeterminismTest, CommandsChangeTheOutcome)
