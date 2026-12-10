@@ -226,7 +226,7 @@ tick_t AmbientMgr::AmbientSource::Tick(tick_t ticks, Point listener, ieDword tim
 	lastticks = ticks;
 
 	if (ambient->GetFlags() & IE_AMBI_RANDOM) {
-		nextref = RAND<size_t>(0, ambient->sounds.size() - 1);
+		nextref = CosmeticRAND<size_t>(0, ambient->sounds.size() - 1);
 	} else if (++nextref >= ambient->sounds.size()) {
 		nextref = 0;
 	}

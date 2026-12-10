@@ -55,7 +55,7 @@ AnimArray Projectile::CreateAnimations(const ResRef& bam, ieByte seq)
 	}
 
 	if ((ExtFlags & PEF_CYCLE) && !seq) {
-		seq = RAND<ieByte>(0, maxCycle - 1);
+		seq = CosmeticRAND<ieByte>(0, maxCycle - 1);
 	}
 
 	//this hack is needed because bioware .pro files are sometimes

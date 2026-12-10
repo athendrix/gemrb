@@ -17,6 +17,7 @@
 #include "versions.h"
 
 #include "Callback.h"
+#include "RNG.h"
 
 #include "Scriptable/Scriptable.h"
 
@@ -228,6 +229,9 @@ private:
 	ResRef Familiars[9];
 	Actor* timestopper = nullptr;
 	ieDword timestopEnd = 0;
+	// the simulation RNG (RAND and friends draw from it while this is the newest Game);
+	// fixed seed in deterministic mode. TODO: not yet stored in saves, see fork/ARCHITECTURE.md
+	RNG simRNG;
 
 public:
 	std::vector<Actor*> selected;
@@ -434,6 +438,8 @@ public:
 	void SetProtagonistMode(ProtagonistMode value);
 	void StartRainOrSnow(bool conditional, ieWord weather);
 	size_t GetLoadedMapCount() const { return Maps.size(); }
+	RNG& GetSimRNG() noexcept { return simRNG; }
+	const RNG& GetSimRNG() const noexcept { return simRNG; }
 	/** Adds or removes gold */
 	void AddGold(int add);
 	/** Adds ticks to game time */

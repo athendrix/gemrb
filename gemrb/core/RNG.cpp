@@ -4,42 +4,114 @@
 
 #include "RNG.h"
 
+#include "Determinism.h"
+
+#include <chrono>
 #include <ctime>
 
 namespace GemRB {
 
-/**
- * The constructor initializes the random number generator with a 32bit integer seed
- * based on a hashed value of the current timestamp.
- * The singleton implementation guarantees that the constructor is called only once,
- * which means that the RNG is seeded only once which means that it is ok to use the
- * timestamp for seeding (because it can only be used once per second).
- */
-RNG::RNG()
+static uint64_t SplitMix64(uint64_t& x) noexcept
 {
-	time_t now = time(NULL);
-	const unsigned char* ptr = (unsigned char*) &now;
-	uint32_t seed = 0;
-
-	/* The actual value of a time_t may not be portable, so we compute a “hash” of the
-	 * bytes in it using a multiply-and-add technique. The factor used for
-	 * multiplication normally comes out as 257, a prime and therefore a good candidate.
-	 * According to Knuth the seed can be chosen arbitrarily, so whatever makes the
-	 * time_t value into a compatible integer, will work.
-	 */
-	for (size_t i = 0; i < sizeof(now); ++i) {
-		seed = seed * (std::numeric_limits<unsigned char>::max() + 2u) + ptr[i];
-	}
-
-	engine.seed(seed);
+	uint64_t z = (x += 0x9E3779B97F4A7C15ULL);
+	z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+	z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+	return z ^ (z >> 31);
 }
 
-/**
- * Singleton.
- */
-RNG& RNG::getInstance()
+static inline uint64_t RotL(uint64_t x, int k) noexcept
 {
-	static thread_local RNG instance;
+	return (x << k) | (x >> (64 - k));
+}
+
+RNG::RNG(uint64_t seed) noexcept
+{
+	Seed(seed);
+}
+
+void RNG::Seed(uint64_t seed) noexcept
+{
+	uint64_t x = seed;
+	for (auto& word : state) {
+		word = SplitMix64(x);
+	}
+}
+
+void RNG::SetState(const State& newState) noexcept
+{
+	state = newState;
+	// the all-zero state is the one fixed point of xoshiro
+	if (!(state[0] | state[1] | state[2] | state[3])) {
+		Seed(0);
+	}
+}
+
+// xoshiro256** 1.0, public domain, by David Blackman and Sebastiano Vigna
+uint64_t RNG::Next() noexcept
+{
+	const uint64_t result = RotL(state[1] * 5, 7) * 9;
+	const uint64_t t = state[1] << 17;
+
+	state[2] ^= state[0];
+	state[3] ^= state[1];
+	state[1] ^= state[2];
+	state[0] ^= state[3];
+	state[2] ^= t;
+	state[3] = RotL(state[3], 45);
+
+	return result;
+}
+
+uint64_t RNG::Below(uint64_t range) noexcept
+{
+	if (range == 0) return Next();
+	// 2^64 mod range: values below it would make the low residues more likely
+	const uint64_t threshold = (0 - range) % range;
+	while (true) {
+		const uint64_t x = Next();
+		if (x >= threshold) return x % range;
+	}
+}
+
+bool RNG::randPct(float_t pct) noexcept
+{
+	// the top 53 bits as a double in [0, 1); both steps are exact
+	const double unit = double(Next() >> 11) * (1.0 / 9007199254740992.0);
+	return unit < double(pct);
+}
+
+uint64_t RNG::TimeSeed() noexcept
+{
+	const auto now = std::chrono::high_resolution_clock::now().time_since_epoch().count();
+	return static_cast<uint64_t>(now) ^ (static_cast<uint64_t>(time(nullptr)) << 32);
+}
+
+static RNG* registeredSimulation = nullptr;
+
+static RNG& FallbackSimulation() noexcept
+{
+	static RNG fallback(Determinism::DefaultSeed);
+	return fallback;
+}
+
+RNG& RNG::Simulation() noexcept
+{
+	return registeredSimulation ? *registeredSimulation : FallbackSimulation();
+}
+
+void RNG::SetSimulation(RNG* rng) noexcept
+{
+	registeredSimulation = rng;
+}
+
+const RNG* RNG::GetRegisteredSimulation() noexcept
+{
+	return registeredSimulation;
+}
+
+RNG& RNG::Cosmetic() noexcept
+{
+	static thread_local RNG instance(TimeSeed());
 	return instance;
 }
 

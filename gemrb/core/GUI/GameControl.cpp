@@ -970,7 +970,7 @@ bool GameControl::OnCheatKeyRelease(const KeyboardEvent& key, unsigned short /*m
 			int size;
 			size = game->GetPartySize(true);
 			if (size < 2) break;
-			for (int i = core->Roll(1, size, 0); i < 2 * size; i++) {
+			for (int i = CosmeticRoll(1, size, 0); i < 2 * size; i++) {
 				const Actor* target = game->GetPC(i % size, true);
 				if (target == lastActor) continue;
 				if (target->GetStat(IE_MC_FLAGS) & MC_EXPORTABLE) continue; // user generated pc
@@ -1062,7 +1062,7 @@ bool GameControl::OnCheatKeyRelease(const KeyboardEvent& key, unsigned short /*m
 			PrintCollection("variables", core->GetDictionary());
 			break;
 		case 'v': // marks some of the map visited (random vision distance)
-			area->ExploreMapChunk(SearchmapPoint(gameMousePos), RAND(0, 29), 1);
+			area->ExploreMapChunk(SearchmapPoint(gameMousePos), CosmeticRAND(0, 29), 1);
 			break;
 		case 'w': // consolidates found ground piles under the pointed pc
 			area->MoveVisibleGroundPiles(gameMousePos);

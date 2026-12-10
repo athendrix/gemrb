@@ -68,13 +68,15 @@ struct Injured {
 #define MAX_MAPS_LOADED 1
 
 Game::Game(void)
-	: Scriptable(ST_GLOBAL)
+	: Scriptable(ST_GLOBAL), simRNG(Determinism::IsEnabled() ? Determinism::GetSeed() : RNG::TimeSeed())
 {
 	if (Determinism::IsEnabled()) {
 		// number this game's objects from scratch, starting with the game itself
 		RestartGlobalIDs();
 		RenewGlobalID();
 	}
+	// a game being built (loaded or new) already rolls for its contents
+	RNG::SetSimulation(&simRNG);
 
 	SetScript(core->GlobalScript, 0);
 	weather = std::make_unique<Particles>(200);
@@ -130,6 +132,11 @@ Game::Game(void)
 
 Game::~Game(void)
 {
+	if (RNG::GetRegisteredSimulation() == &simRNG) {
+		// a discarded game (eg. a failed load) hands the RNG back to the running one
+		Game* current = core->GetGame();
+		RNG::SetSimulation(current && current != this ? &current->simRNG : nullptr);
+	}
 	for (auto map : Maps) {
 		delete map;
 	}

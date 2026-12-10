@@ -2265,6 +2265,13 @@ int Interface::PlayMovie(const ResRef& movieRef)
 	return 0;
 }
 
+void Interface::SetGame(std::unique_ptr<Game> newGame)
+{
+	game = std::move(newGame);
+	// the current game owns the simulation RNG
+	RNG::SetSimulation(game ? &game->GetSimRNG() : nullptr);
+}
+
 int Interface::Roll(int dice, int size, int add) const
 {
 	if (dice < 1) {
@@ -2623,7 +2630,7 @@ void Interface::LoadGame(Holder<SaveGame> sg, GAMVersion verOverride)
 	ambientManager->Reset();
 
 	// Let's assume that now is everything loaded OK and swap the objects
-	game = std::move(newGame);
+	SetGame(std::move(newGame));
 	worldmap = std::move(newWorldmap);
 
 	strings->OpenAux();

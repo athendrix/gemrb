@@ -1276,7 +1276,7 @@ void CharAnimations::GetAnimResRef(unsigned char stance,
 			if ((GetAnimationID() & 0xf200) == 0x0200) {
 				Cycle = (GetAnimationID() - 0x200) / 0x10;
 			} else if (GetAnimationID() == 0x0100) {
-				Cycle = RAND(0, 8);
+				Cycle = CosmeticRAND(0, 8);
 			} else {
 				Cycle = SixteenToFive[Orient];
 			}
@@ -1413,7 +1413,7 @@ void CharAnimations::AddPSTSuffix(ResRef& dest, unsigned char stance,
 {
 	const char* Prefix;
 	static const char prefixes[2][4] = { "sf2", "sf1" };
-	int flip = RandomFlip();
+	int flip = CosmeticRandomFlip();
 	if (stance == IE_ANI_RUN && !AvatarTable[AvatarsRowNum].RunScale) {
 		stance = IE_ANI_WALK;
 	}
@@ -1841,7 +1841,7 @@ void CharAnimations::AddVHRSuffix(ResRef& dest, unsigned char stance,
 			break;
 
 		case IE_ANI_HEAD_TURN:
-			if (RandomFlip()) {
+			if (CosmeticRandomFlip()) {
 				dest.Append("g12");
 				Cycle += 18;
 			} else {

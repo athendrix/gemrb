@@ -1203,7 +1203,7 @@ void AREImporter::GetAreaAnimation(DataStream* str, Map* map) const
 	str->ReadWord(startFrameRange);
 	str->Read(&anim.startchance, 1);
 	if (startFrameRange && bool(anim.flags & AreaAnimation::Flags::RandStart)) {
-		anim.frame = RAND<AreaAnimation::index_t>(0, startFrameRange - 1);
+		anim.frame = CosmeticRAND<AreaAnimation::index_t>(0, startFrameRange - 1);
 	}
 	anim.startFrameRange = 0; // this will never get resaved (iirc)
 	str->Read(&anim.skipcycle, 1); // how many cycles are skipped (100% skippage), "period" in bg2
