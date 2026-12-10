@@ -8,6 +8,7 @@
 
 #include "AnimationFactory.h"
 #include "Debug.h"
+#include "DetMath.h"
 #include "DisplayMessage.h"
 #include "Game.h"
 #include "GameData.h"
@@ -861,7 +862,7 @@ void Projectile::SetTarget(ieDword tar, bool fake)
 		const Point& B = target->Pos;
 		float_t angle = AngleFromPoints(B, A);
 		float_t adjustedRange = Feet2Pixels(Range, angle);
-		Point C(A.x + adjustedRange * std::cos(angle), A.y + adjustedRange * std::sin(angle));
+		Point C(A.x + adjustedRange * DetMath::Cos(static_cast<float>(angle)), A.y + adjustedRange * DetMath::Sin(static_cast<float>(angle)));
 		SetTarget(C);
 	} else {
 		//replan the path in case the target moved
@@ -1132,7 +1133,7 @@ bool Projectile::InCone(const Actor* actor, const ConeShape& cone) const
 	// but nothing checks the personal space of possible targets in the original either #384
 	if (yDiff) {
 		// ensure [0,360] range: transform [-180,180] from atan2, but also take orientation correction factor into account
-		deg = int(std::atan2(yDiff, xDiff) * 180 / M_PI);
+		deg = int(DetMath::Atan2(yDiff, xDiff) * 180 / M_PI);
 		deg = ((deg % 360) + 360 + cone.degOffset) % 360;
 	} else if (xDiff < 0) {
 		deg = 180;
@@ -1157,8 +1158,8 @@ void Projectile::SetupWall() const
 	float_t w = Extension->TriggerRadius / 2.0;
 	// the -1 factor compensates for the inverted y axis
 	float_t baseAngle = GetMathyOrientation(Orientation) * -22.5 * M_PI / 180.0;
-	float_t cosinus = std::cos(baseAngle);
-	float_t sinus = std::sin(baseAngle);
+	float_t cosinus = DetMath::Cos(static_cast<float>(baseAngle));
+	float_t sinus = DetMath::Sin(static_cast<float>(baseAngle));
 	constexpr float_t isoFactor = 0.75;
 	// empirical factor for better match between bam and aoe
 	float_t yCorrection = projectileName == "wofire" ? -20.0 * std::abs(cosinus) : 0;
@@ -1611,8 +1612,8 @@ void Projectile::SpawnChild(size_t idx, bool firstExplosion, const Point& offset
 	}
 	max = RAND(1, max ? max : 90) + add;
 	float_t degree = max * M_PI / 180;
-	newdest.x = (int) -(rad * std::sin(degree));
-	newdest.y = (int) (rad * std::cos(degree));
+	newdest.x = (int) -(rad * DetMath::Sin(static_cast<float>(degree)));
+	newdest.y = (int) (rad * DetMath::Cos(static_cast<float>(degree)));
 	newdest += Destination;
 
 	// these fields and flags are always inherited by all children
@@ -1888,6 +1889,7 @@ void Projectile::BendPosition(Point& pos) const
 		travelled = 1.0;
 	}
 
+	// presentation only (DrawingRegion, Draw), so libm is fine here
 	// input to sin(): 0 to pi gives us an arc
 	float_t arc_angle = travelled * M_PI;
 

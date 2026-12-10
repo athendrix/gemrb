@@ -5,6 +5,7 @@
 #include "Spellbook.h"
 
 #include "ActorMgr.h"
+#include "DetMath.h"
 #include "GameData.h"
 #include "Interface.h"
 #include "PluginMgr.h"
@@ -470,7 +471,7 @@ int Spellbook::LearnSpell(const Spell* spell, int memo, unsigned int clsmsk, uns
 		// just use clsmsk directly as a book type if we passed it on
 		// or if it has only one bit set by chance
 		if (CountBits(clsmsk) == 1) {
-			spl->Type = std::log2(clsmsk);
+			spl->Type = DetMath::FloorLog2(clsmsk);
 		} else {
 			spl->Type = gm->FindSpellType(spell->Name, spl->Level, clsmsk, kit);
 		}

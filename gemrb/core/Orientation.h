@@ -107,7 +107,16 @@ inline orient_t GetOrient(const Point& from, const Point& to)
 
 	// calculate which segment the angle falls into and which orientation that represents
 	constexpr float_t M_PI_8 = M_PI / 8;
-	float_t segment = std::fmod(angle + M_PI_8 / 2 + 2 * M_PI, 2.0F * M_PI);
+	// S4: what std::fmod(turned, 2pi) gave, without the library call: turned is in [0, 3 * 2pi)
+	// and both subtractions are exact (Sterbenz), as fmod is
+	constexpr double twoPi = 2.0F * M_PI;
+	double turned = angle + M_PI_8 / 2 + 2 * M_PI;
+	if (turned >= 2 * twoPi) {
+		turned -= 2 * twoPi;
+	} else if (turned >= twoPi) {
+		turned -= twoPi;
+	}
+	float_t segment = static_cast<float_t>(turned);
 	return PrevOrientation(E, int(segment / M_PI_8));
 }
 

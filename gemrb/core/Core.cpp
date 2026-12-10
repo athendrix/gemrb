@@ -11,6 +11,7 @@
 #include "globals.h"
 #include "ie_stats.h"
 
+#include "DetMath.h"
 #include "Interface.h"
 
 #include "Scriptable/Actor.h"
@@ -35,17 +36,15 @@ namespace GemRB {
 /** Calculates distance between 2 points */
 unsigned int Distance(const Point& p, const Scriptable* b)
 {
-	long x = p.x - b->Pos.x;
-	long y = p.y - b->Pos.y;
-	return (unsigned int) std::hypot(x, y);
+	// S4: exact integer root, equal to the truncated std::hypot it replaces
+	return DetMath::IDistance(p.x - b->Pos.x, p.y - b->Pos.y);
 }
 
 constexpr int DistanceFactor = 4; // ignore angle, go for the bigger size between [3, 4]
 unsigned int PersonalDistance(const Point& p, const Scriptable* b)
 {
-	long x = p.x - b->Pos.x;
-	long y = p.y - b->Pos.y;
-	auto ret = std::hypot(x, y);
+	// S4: the radii are whole numbers, so truncating hypot(x, y) - r equals floor(sqrt) - r
+	long ret = DetMath::IDistance(p.x - b->Pos.x, p.y - b->Pos.y);
 	if (b->Type == ST_ACTOR) {
 		ret -= static_cast<const Actor*>(b)->CircleSize2Radius() * DistanceFactor;
 	}
@@ -69,9 +68,7 @@ unsigned int SquaredPersonalDistance(const Point& p, const Scriptable* b)
 /** Calculates distance between 2 scriptables */
 unsigned int Distance(const Scriptable* a, const Scriptable* b)
 {
-	long x = a->Pos.x - b->Pos.x;
-	long y = a->Pos.y - b->Pos.y;
-	return (unsigned int) std::hypot(x, y);
+	return DetMath::IDistance(a->Pos.x - b->Pos.x, a->Pos.y - b->Pos.y);
 }
 
 /** Calculates distance squared between 2 scriptables */
@@ -83,9 +80,7 @@ unsigned int SquaredDistance(const Scriptable* a, const Scriptable* b)
 /** Calculates distance between 2 scriptables, including feet circle if applicable */
 unsigned int PersonalDistance(const Scriptable* a, const Scriptable* b)
 {
-	long x = a->Pos.x - b->Pos.x;
-	long y = a->Pos.y - b->Pos.y;
-	auto ret = std::hypot(x, y);
+	long ret = DetMath::IDistance(a->Pos.x - b->Pos.x, a->Pos.y - b->Pos.y);
 	if (a->Type == ST_ACTOR) {
 		ret -= static_cast<const Actor*>(a)->CircleSize2Radius() * DistanceFactor;
 	}
@@ -174,8 +169,12 @@ unsigned int PersonalLineDistance(const Point& v, const Point& w, const Scriptab
 // 16 16 16 16 15 15 15 14 14 14 13 13 13 12 12 12 12 12 12
 float_t Feet2Pixels(int feet, float_t angle)
 {
-	float_t sin2 = std::pow(std::sin(angle) / 12, 2);
-	float_t cos2 = std::pow(std::cos(angle) / 16, 2);
+	// S4: the same float steps as the former std::pow(std::sin(angle) / 12, 2) & co. (sinf, a
+	// float quotient, squared exactly in double, rounded to float), with deterministic sin/cos
+	const float_t sinq = DetMath::Sin(static_cast<float>(angle)) / 12;
+	const float_t cosq = DetMath::Cos(static_cast<float>(angle)) / 16;
+	const float_t sin2 = static_cast<float_t>(double(sinq) * double(sinq));
+	const float_t cos2 = static_cast<float_t>(double(cosq) * double(cosq));
 	float_t r = std::sqrt(1 / (cos2 + sin2));
 	return r * feet;
 }

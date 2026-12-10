@@ -20,6 +20,7 @@ FILE(GLOB gemrb_core_LIB_SRCS
 	CommandApply.cpp
 	Core.cpp
 	Debug.cpp
+	DetMath.cpp
 	Determinism.cpp
 	Dialog.cpp
 	DialogHandler.cpp
@@ -196,6 +197,14 @@ IF(USE_TRACY)
 ENDIF()
 
 target_compile_definitions(gemrb_core PRIVATE _USE_MATH_DEFINES)
+# S4 (fork/ARCHITECTURE.md): the simulation needs strict IEEE-754 arithmetic to give the same bits
+# on every platform: no fast-math, no FMA contraction (see CONFIGURE_COMPILER), here per target as
+# well so that flags added on the command line cannot take it away (target options come last)
+IF(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT VITA)
+	target_compile_options(gemrb_core PRIVATE -fno-fast-math -ffp-contract=off)
+ELSEIF(MSVC)
+	target_compile_options(gemrb_core PRIVATE /fp:precise)
+ENDIF()
 GENERATE_EXPORT_HEADER(gemrb_core BASE_NAME GEM EXPORT_FILE_NAME ../includes/gem-core-export.h CUSTOM_CONTENT_FROM_VARIABLE EXTENDED_EXPORTS)
 
 # make lintian happy
