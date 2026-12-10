@@ -1607,18 +1607,21 @@ int GameScript::InLine(Scriptable* Sender, const Trigger* parameters)
 		return 0;
 	}
 
-	float_t fdm1 = SquaredDistance(Sender, scr1);
-	float_t fdm2 = SquaredDistance(Sender, scr2);
-	float_t fd12 = SquaredDistance(scr1, scr2);
-	if (fdm1 > fdm2 || fd12 > fdm2) {
+	const int64_t dm1 = SquaredDistance(Sender, scr1);
+	const int64_t dm2 = SquaredDistance(Sender, scr2);
+	const int64_t d12 = SquaredDistance(scr1, scr2);
+	if (dm1 > dm2 || d12 > dm2) {
 		return 0;
 	}
 
-	float_t dm1 = std::sqrt(fdm1);
-	float_t dm2 = std::sqrt(fdm2);
-	float_t angle = std::acos((fdm2 + fdm1 - fd12) / (2 * dm1 * dm2));
-	if (angle * (180.0 / M_PI) < 30.0) return 1;
-	return 0;
+	// S4: the angle at Sender between scr1 and scr2 is below 30° when (law of cosines)
+	// cos = (dm1 + dm2 - d12) / (2 sqrt(dm1 dm2)) > cos 30° = sqrt(3) / 2, i.e. (no acos, all
+	// integers, exact) num > 0 and num² > 3 dm1 dm2. Coincident points never count (the acos
+	// of the old division by zero was NaN).
+	if (dm1 == 0) return 0;
+	const int64_t num = dm2 + dm1 - d12;
+	if (num <= 0) return 0;
+	return num * num > 3 * dm1 * dm2 ? 1 : 0;
 }
 
 // gemrb extension

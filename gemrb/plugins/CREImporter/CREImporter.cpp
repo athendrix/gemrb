@@ -7,6 +7,7 @@
 #include "ie_stats.h"
 #include "voodooconst.h"
 
+#include "DetMath.h"
 #include "EffectMgr.h"
 #include "GameData.h"
 #include "Interface.h"
@@ -177,7 +178,7 @@ ieWord CREImporter::FindSpellType(const ResRef& name, unsigned short& level, uns
 	// still needs to happen first or the laxer check below can misclassify
 	// first translate the actual kit to a column index to make them comparable
 	// luckily they are in order
-	int kit2 = static_cast<int>(std::log2(kit / 0x8000)); // 0x8000 is the first cleric kit
+	int kit2 = DetMath::FloorLog2(kit / 0x8000); // 0x8000 is the first cleric kit
 	if (IsDomain(name, level, kit2) >= 0) return IE_IWD2_SPELL_DOMAIN;
 
 	// try harder for the rest
@@ -272,7 +273,7 @@ static const ResRef& ResolveSpellIndex(int index, int level, ieIWD2SpellType typ
 		case IE_IWD2_SPELL_DOMAIN:
 			// translate the actual kit to a column index to make them comparable
 			// luckily they are in order
-			kit = static_cast<int>(std::log2(kit / 0x8000)); // 0x8000 is the first cleric kit
+			kit = kit > 0 ? DetMath::FloorLog2(kit / 0x8000) : -1; // 0x8000 is the first cleric kit
 			if (domList[index]) {
 				const ResRef& ret = domList[index]->FindSpell(level, kit);
 				if (!ret.IsEmpty()) {
@@ -288,7 +289,7 @@ static const ResRef& ResolveSpellIndex(int index, int level, ieIWD2SpellType typ
 				break;
 			}
 			// translate the actual kit to a column index to make them comparable
-			kit = static_cast<int>(std::log2(kit / 0x40)); // 0x40 is the first mage kit
+			kit = kit > 0 ? DetMath::FloorLog2(kit / 0x40) : -1; // 0x40 is the first mage kit
 			//if it is a specialist spell, return it now
 			if (magList[index]) {
 				const ResRef& ret = magList[index]->FindSpell(level, kit);

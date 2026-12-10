@@ -22,6 +22,7 @@
 
 #include "BucketPriorityQueue.h"
 #include "Debug.h"
+#include "DetMath.h"
 #include "Determinism.h"
 #include "GameData.h"
 #include "Interface.h"
@@ -623,8 +624,9 @@ void PathFinder::ScaleDeltas(float_t& dx, float_t& dy, const float_t factor)
 	//
 	// Normalizing in tile space makes the whole thing one scalar on both components, so
 	// the direction survives exactly, and the length is constant in tiles as intended.
-	const float_t lengthInTiles = std::hypotf(dx / static_cast<float_t>(SEARCHMAP_TILE_WIDTH),
-						  dy / static_cast<float_t>(SEARCHMAP_TILE_HEIGHT));
+	// S4: DetMath::Hypotf, not libm's hypotf, whose last bit differs between C runtimes
+	const float_t lengthInTiles = DetMath::Hypotf(dx / static_cast<float_t>(SEARCHMAP_TILE_WIDTH),
+						      dy / static_cast<float_t>(SEARCHMAP_TILE_HEIGHT));
 	const float_t q = (STEP_RADIUS / static_cast<float_t>(SEARCHMAP_TILE_WIDTH)) / lengthInTiles;
 
 	// never overshoot the target the step is aimed at

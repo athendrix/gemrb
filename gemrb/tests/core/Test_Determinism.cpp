@@ -456,6 +456,94 @@ TEST_F(DeterminismTest, CommandsChangeTheOutcome)
 	EXPECT_NE(original.back().hash, changed.back().hash);
 }
 
+// S4: golden hashes. The standard scenarios must end in exactly these states on every platform
+// and C/C++ runtime (Linux/glibc, Windows/MSVC or MinGW, wasm), compiler (GCC, Clang, MSVC) and
+// optimisation level; that is what lets a Linux and a Windows peer play in lockstep. A mismatch
+// on a new platform means arithmetic differs there (fast-math, FMA contraction, x87 precision, a
+// libm call left in simulation code, see core/DetMath.h) or something else non-deterministic
+// (iteration over pointers, uninitialised state). The checkpoints every 25 ticks are compared
+// too, so the first differing one brackets where the runs part; the sections of the final state
+// are printed on failure to say which part differs.
+//
+// Regenerating: when the simulation changes on purpose (rules, movement, the state hash's
+// coverage, the demo data, the harness), run this test, check that only the intended change
+// explains the difference, and paste the hashes it prints into the tables below (the failure
+// message lists them all). Never regenerate them to make a platform pass.
+TEST_F(DeterminismTest, GoldenHashes)
+{
+	const auto check = [](const char* name, const std::vector<DeterminismHarness::Checkpoint>& run, const std::vector<uint64_t>& golden) {
+		size_t first = 0;
+		while (first < run.size() && first < golden.size() && run[first].hash == golden[first]) {
+			++first;
+		}
+		if (first == run.size() && run.size() == golden.size()) return;
+
+		std::string actual;
+		for (const auto& cp : run) {
+			actual += fmt::format("\t\t0x{:016X}ULL, // tick {}\n", cp.hash, cp.tick);
+		}
+		std::string sections;
+		if (!run.empty()) {
+			for (const auto& section : run.back().sections) {
+				sections += fmt::format("\t{} 0x{:016X}\n", section.name, section.hash);
+			}
+		}
+		ADD_FAILURE() << name << ": first difference at checkpoint " << first << " of " << run.size()
+			      << " (expected " << golden.size() << "); actual hashes:\n"
+			      << actual << "final sections:\n"
+			      << sections;
+	};
+
+	const std::vector<uint64_t> partyGolden = {
+		0xAD28D6923CFF6429ULL, // tick 0
+		0xD81DF38DCF44BFE5ULL, // tick 25
+		0xB0B60BB0E85DCB84ULL, // tick 50
+		0x4D1EC2FE314341C0ULL, // tick 75
+		0x9BF5C67E8C8203B6ULL, // tick 100
+		0xA6A7CE56D4F67D63ULL, // tick 125
+		0x0E8DF1F2383976F7ULL, // tick 150
+		0xC4521FB07A35FA5EULL, // tick 175
+		0x3F2C97AC4D3AC8D9ULL, // tick 200
+		0x20CF179AA1CEC0B1ULL, // tick 225
+		0xF7A099597ABEE11FULL, // tick 250
+		0xA74E3D38EC3BE1F1ULL, // tick 275
+		0x3284F2F8536E9373ULL, // tick 300
+		0xACC35F13B2733C82ULL, // tick 325
+		0x03D93F8AF1889CA0ULL, // tick 350
+		0x07A8524CA0C4E649ULL, // tick 375
+		0x6F77546F6D925649ULL, // tick 400
+		0xD683C2C6656A5342ULL, // tick 425
+		0xD92D084EEBE731EBULL, // tick 450
+	};
+	check("party", DeterminismHarness::Run(PartyScenario()), partyGolden);
+
+	ieDword startHP = 0;
+	const std::vector<uint64_t> combatGolden = {
+		0x3FD35C8D96581E84ULL, // tick 0
+		0xDBEB04CAB6142698ULL, // tick 25
+		0xF12871325B51510EULL, // tick 50
+		0x023F84B37CB33C5AULL, // tick 75
+		0x1E6A8DC03F47478DULL, // tick 100
+		0x22B9C70C6427F472ULL, // tick 125
+		0x7417D723CBF6D4A3ULL, // tick 150
+		0x1BEF9477125D87F0ULL, // tick 175
+		0x20973CEDBC8E507DULL, // tick 200
+		0xB1D03A0C40C8E5DFULL, // tick 225
+		0xB27C31130C929339ULL, // tick 250
+		0x7BC15D9A4BBD6E9BULL, // tick 275
+		0x575DE43976378FFBULL, // tick 300
+		0xE4F581E9571AA73BULL, // tick 325
+		0x8C4DC3A8201FA813ULL, // tick 350
+		0xE94114094B13D70AULL, // tick 375
+		0xF41E1C9465BAC423ULL, // tick 400
+		0xC062912D52EFD488ULL, // tick 425
+		0x1A117E4853BBC1CAULL, // tick 450
+	};
+	check("combat", RunCombat(CombatScenario(), startHP), combatGolden);
+	// the rabbit died, so the run covered combat
+	EXPECT_GT(startHP, 0U);
+	EXPECT_LE(static_cast<int>(RabbitHP()), 0);
+}
 }
 
 #endif

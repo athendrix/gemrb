@@ -90,8 +90,14 @@ FUNCTION(CONFIGURE_COMPILER)
 		STRING(APPEND CMAKE_CXX_FLAGS " -pedantic")
 		# mark chars explicitly signed (ARM defaults to unsigned)
 		ADD_FLAG_IF_SUPPORTED(FLAG "-fsigned-char")
-		# Fast math helps us covering some things that need a little more rework soon
-		ADD_FLAG_IF_SUPPORTED(FLAG "-ffast-math")
+		# No -ffast-math: the simulation must give bit-identical results on every platform and C/C++
+		# runtime (fork/ARCHITECTURE.md, S4), which needs strict IEEE-754 arithmetic: fast-math
+		# reassociates, uses reciprocals, assumes no NaN/inf, flushes denormals to zero process-wide
+		# (crtfastmath.o) and allows FMA contraction. -ffp-contract=off stops a*b+c from becoming a
+		# fused multiply-add, which rounds once instead of twice and so differs between CPUs and
+		# compilers (GCC contracts by default when the target has FMA, Clang within statements).
+		# core/DetMath.h refuses to compile with fast-math.
+		ADD_FLAG_IF_SUPPORTED(FLAG "-ffp-contract" VALUE "off")
 		ADD_FLAG_IF_SUPPORTED(FLAG "-frounding-math")
 		ADD_FLAG_IF_SUPPORTED(FLAG "-fno-strict-aliasing")
 		ADD_FLAG_IF_SUPPORTED(FLAG "-fdiagnostics-all-candidates")
@@ -146,6 +152,9 @@ FUNCTION(CONFIGURE_COMPILER)
 	IF(CMAKE_CXX_COMPILER_ID MATCHES "MSVC")
 		# this subtly breaks things, HoW crashes on first area entry
 		#STRING(APPEND CMAKE_CXX_FLAGS " /fp:fast")
+		# never /fp:fast (see the -ffp-contract note above): /fp:precise, MSVC's default, spelled
+		# out; since VS 2022 it no longer contracts into FMA unless /fp:contract is given
+		ADD_COMPILE_OPTIONS(/fp:precise)
 		# manually enable some file-level parallelism + unicode for fmt
 		ADD_COMPILE_OPTIONS(/MP2 /utf-8)
 		# disable a bunch of warnings

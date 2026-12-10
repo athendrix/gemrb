@@ -7,6 +7,7 @@
 #include "ie_stats.h"
 
 #include "Actor.h"
+#include "DetMath.h"
 #include "Interface.h"
 #include "Map.h"
 #include "PathFinderScheduler.h"
@@ -212,7 +213,7 @@ static float TileDistanceToSegment(const Point& p, const Point& a, const Point& 
 	if (len2 > 0) {
 		t = Clamp<float>(((px - ax) * abx + (py - ay) * aby) / len2, 0, 1);
 	}
-	return hypotf(px - (ax + t * abx), py - (ay + t * aby));
+	return DetMath::Hypotf(px - (ax + t * abx), py - (ay + t * aby));
 }
 
 // Is cell clear of the bumper's way: its remaining path and its destination?
@@ -238,7 +239,7 @@ bool Movable::FindBumpSpot(const Movable& bumper, float_t dirX, float_t dirY, Na
 	constexpr float tileH = SEARCHMAP_TILE_HEIGHT;
 	float_t hx = dirX / tileW;
 	float_t hy = dirY / tileH;
-	const float_t hlen = std::hypotf(hx, hy);
+	const float_t hlen = DetMath::Hypotf(hx, hy);
 	if (hlen == 0) return false;
 	hx /= hlen;
 	hy /= hlen;
@@ -264,7 +265,7 @@ bool Movable::FindBumpSpot(const Movable& bumper, float_t dirX, float_t dirY, Na
 
 			const float_t ahead = sx * hx + sy * hy;
 			const float_t cellSide = hx * sy - hy * sx;
-			float_t score = std::hypotf(float_t(sx), float_t(sy)) + aheadPenalty * std::max<float_t>(ahead, 0);
+			float_t score = DetMath::Hypotf(float_t(sx), float_t(sy)) + aheadPenalty * std::max<float_t>(ahead, 0);
 			if (cellSide * mySide < 0) score += otherSidePenalty;
 			if (!found || score < bestScore) {
 				found = true;

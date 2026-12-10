@@ -5,12 +5,17 @@
 
 #include "Geometry.h"
 
+#include "DetMath.h"
+
 #include <cmath>
+#include <cstring>
 
 namespace GemRB {
 
 // Fast approximation of atan2(y, x)
 // with a maximum error of 0.1620 degrees
+// S4: only basic IEEE operations, so deterministic (given no FMA contraction, see DetMath.h);
+// orientations and the angles of range checks use it
 // rcor's rational approximation that can be arbitrarily
 // improved if we ever want greater precision
 static float pseudoAtan2(float y, float x)
@@ -20,8 +25,12 @@ static float pseudoAtan2(float y, float x)
 	if (x == 0 && y == 0) return -M_PI_2;
 
 	// Extract the sign bits
-	uint32_t xS = signMask & (uint32_t&) x;
-	uint32_t yS = signMask & (uint32_t&) y;
+	uint32_t xBits;
+	uint32_t yBits;
+	std::memcpy(&xBits, &x, sizeof(xBits));
+	std::memcpy(&yBits, &y, sizeof(yBits));
+	uint32_t xS = signMask & xBits;
+	uint32_t yS = signMask & yBits;
 
 	// Determine the quadrant offset
 	float q = float((~xS & yS) >> 29 | xS >> 30);
@@ -32,8 +41,12 @@ static float pseudoAtan2(float y, float x)
 	float atan1q = num / (x * x + bxy + num);
 
 	// Translate it to the proper quadrant
-	uint32_t uatan2q = (xS ^ yS) | (uint32_t&) atan1q;
-	return (q + (float&) uatan2q) * M_PI_2;
+	uint32_t atanBits;
+	std::memcpy(&atanBits, &atan1q, sizeof(atanBits));
+	uint32_t uatan2q = (xS ^ yS) | atanBits;
+	float atan2q;
+	std::memcpy(&atan2q, &uatan2q, sizeof(atan2q));
+	return (q + atan2q) * M_PI_2;
 }
 
 float_t AngleFromPoints(float_t y, float_t x)
@@ -49,7 +62,7 @@ float_t AngleFromPoints(const Point& p1, const Point& p2, bool exact)
 
 	float_t angle;
 	if (exact) {
-		angle = std::atan2(ydiff, xdiff);
+		angle = static_cast<float_t>(DetMath::Atan2(ydiff, xdiff));
 	} else {
 		angle = pseudoAtan2(ydiff, xdiff);
 	}
@@ -58,8 +71,11 @@ float_t AngleFromPoints(const Point& p1, const Point& p2, bool exact)
 
 Point RotatePoint(const Point& p, float_t angle)
 {
-	int newx = static_cast<int>(p.x * std::cos(angle) - p.y * std::sin(angle));
-	int newy = static_cast<int>(p.x * std::sin(angle) + p.y * std::cos(angle));
+	// deterministic, though only the GUI (formations) uses it today
+	const float_t cosA = DetMath::Cos(static_cast<float>(angle));
+	const float_t sinA = DetMath::Sin(static_cast<float>(angle));
+	int newx = static_cast<int>(p.x * cosA - p.y * sinA);
+	int newy = static_cast<int>(p.x * sinA + p.y * cosA);
 	return Point(newx, newy);
 }
 
