@@ -49,6 +49,7 @@
 #include "GUI/TextArea.h"
 #include "GUI/WindowManager.h"
 #include "GameScript/GameScript.h"
+#include "Net/NetPlay.h"
 #include "Scriptable/Container.h"
 #include "Streams/FileStream.h"
 #include "System/FileFilters.h"
@@ -680,6 +681,12 @@ Interface::Interface(CoreSettings&& cfg)
 	} else {
 		PathFinderScheduler::Start(config.PathfinderThreadsCount, config.PathfinderMainThreadMode);
 	}
+
+	std::string netError;
+	netPlay = NetPlay::FromConfig(config, netError);
+	if (!netError.empty()) {
+		Log(ERROR, "Net", "No multiplayer session: {}", netError);
+	}
 }
 
 void Interface::SetDeterministicMode(bool enabled, uint64_t seed)
@@ -695,6 +702,7 @@ void Interface::SetDeterministicMode(bool enabled, uint64_t seed)
 
 Interface::~Interface() noexcept
 {
+	netPlay.reset(); // says Bye
 	PathFinderScheduler::Stop();
 	WindowManager::CursorMouseUp = nullptr;
 	WindowManager::CursorMouseDown = nullptr;
@@ -1082,6 +1090,8 @@ void Interface::Main()
 			}
 			HandleGUIBehaviour(gamectrl);
 		}
+
+		if (netPlay) netPlay->Poll(game.get());
 
 		time = GetMilliseconds();
 
@@ -1935,9 +1945,11 @@ void Interface::GameLoop(void)
 		if (!game->selected.empty()) {
 			gc->ChangeMap(GetFirstSelectedPC(true), false);
 		}
-		//in multi player (if we ever get to it), only the server must call this
+		// in a lockstep session a tick runs once every peer's commands for it are here
+		if (netPlay && !netPlay->BeforeTick(game.get())) return;
 		// the game object will run the area scripts as well
 		game->SimulationTick();
+		if (netPlay) netPlay->AfterTick();
 	}
 }
 

@@ -54,6 +54,7 @@ struct Effect;
 class EffectQueue;
 class EffectDesc;
 class FogRenderer;
+class NetPlay;
 class Font;
 class GameControl;
 class Item;
@@ -305,6 +306,8 @@ private:
 	std::unique_ptr<Game> game;
 	std::unique_ptr<Calendar> calendar;
 	std::unique_ptr<WorldMapArray> worldmap;
+	// fork: the lockstep session, if NetHost / NetJoin is set (fork/NETPLAY.md)
+	std::unique_ptr<NetPlay> netPlay;
 	EnumBitset<GFFlags> GameFeatures;
 	ResRef MainCursorsImage;
 	ResRef TextCursorBam;

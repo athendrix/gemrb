@@ -123,6 +123,13 @@ struct CoreSettings {
 	bool DeterministicMode = false;
 	uint64_t DeterministicSeed = 0x47656D5242536D6DULL; // Determinism::DefaultSeed
 
+	// fork: lockstep multiplayer prototype (fork/NETPLAY.md); a session forces deterministic mode
+	int NetHost = 0; // host a session on this TCP port
+	std::string NetJoin; // join the session at host:port
+	int NetSeat = -1; // the seat a joiner asks for (-1: any)
+	int NetInputDelay = 4; // ticks
+	int NetHashEvery = 15; // ticks between state hash checks
+
 	variables_t vars;
 };
 

@@ -337,6 +337,12 @@ CoreSettings LoadFromDictionary(InterfaceConfig cfg)
 		cfg.Erase("DeterministicSeed");
 	}
 
+	CONFIG_INT("NetHost", config.NetHost);
+	CONFIG_STRING("NetJoin", config.NetJoin);
+	CONFIG_INT("NetSeat", config.NetSeat);
+	CONFIG_INT("NetInputDelay", config.NetInputDelay);
+	CONFIG_INT("NetHashEvery", config.NetHashEvery);
+
 	auto value = cfg.Get("ModPath", "");
 	if (value.length()) {
 		config.ModPath = Explode<std::string, std::string>(value, PathListSeparator);
@@ -401,6 +407,13 @@ CoreSettings LoadFromArgs(int argc, char* argv[])
 			settings.Set("FullScreen", "1");
 		} else if (stricmp(argv[i], "--color") == 0) {
 			if (i < argc - 1) settings.Set("LogColor", argv[++i]);
+		} else if (stricmp(argv[i], "--net-host") == 0) {
+			// lockstep multiplayer prototype, see fork/NETPLAY.md
+			if (i < argc - 1) settings.Set("NetHost", argv[++i]);
+		} else if (stricmp(argv[i], "--net-join") == 0) {
+			if (i < argc - 1) settings.Set("NetJoin", argv[++i]);
+		} else if (stricmp(argv[i], "--net-seat") == 0) {
+			if (i < argc - 1) settings.Set("NetSeat", argv[++i]);
 		} else {
 			// assume a path was passed, soft force configless startup
 			settings.Set("GamePath", argv[i]);

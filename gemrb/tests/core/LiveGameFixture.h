@@ -18,6 +18,9 @@
 #include <clocale>
 #include <gtest/gtest.h>
 #include <memory>
+#include <string>
+#include <utility>
+#include <vector>
 
 namespace GemRB {
 
@@ -35,9 +38,18 @@ public:
 
 	static void SetUpTestSuite()
 	{
+		StartEngine({});
+	}
+
+	/** Starts the engine on tester.cfg with some settings replaced (e.g. a CachePath of its own). */
+	static void StartEngine(const std::vector<std::pair<std::string, std::string>>& overrides)
+	{
 		setlocale(LC_ALL, "C.utf8");
-		const char* argv[] = { "tester", "-c", "../../tester.cfg" };
-		auto cfg = LoadFromArgs(3, const_cast<char**>(argv));
+		InterfaceConfig settings = LoadFromCFG("../../tester.cfg");
+		for (const auto& entry : overrides) {
+			settings.Set(entry.first, entry.second);
+		}
+		auto cfg = LoadFromDictionary(std::move(settings));
 		ToggleLogging(true);
 		SetMainLogLevel(ERROR);
 		Engine() = std::make_unique<Interface>(std::move(cfg));
