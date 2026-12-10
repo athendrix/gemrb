@@ -109,6 +109,9 @@ FILE(GLOB gemrb_core_LIB_SRCS
 	GUI/Window.cpp
 	GUI/WindowManager.cpp
 	GUI/WorldMapControl.cpp
+	Input/ControllerBindings.cpp
+	Input/PadNavigation.cpp
+	Input/SeatMap.cpp
 	RNG.cpp
 	Scriptable/Actor.cpp
 	Scriptable/CombatInfo.cpp
