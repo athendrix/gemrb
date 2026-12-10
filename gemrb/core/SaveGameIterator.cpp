@@ -14,6 +14,7 @@
 #include "Interface.h"
 #include "Map.h"
 #include "PluginMgr.h"
+#include "SimulationSave.h"
 #include "Sprite2D.h"
 #include "TableMgr.h"
 
@@ -418,6 +419,9 @@ static bool DoSaveGame(const path_t& Path, bool overrideRunning, Holder<Sprite2D
 	if (core->WriteGame(Path)) {
 		return false;
 	}
+
+	// the simulation state the GAM cannot hold; a save without it still loads (reseeded)
+	SimulationSave::Write(Path, *game);
 
 	PluginHolder<ImageWriter> im = MakePluginHolder<ImageWriter>(PLUGIN_IMAGE_WRITER_BMP);
 	if (!im) {

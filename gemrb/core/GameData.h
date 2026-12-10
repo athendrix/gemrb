@@ -182,6 +182,8 @@ public:
 	}
 
 	Store* GetStore(const ResRef& resRef);
+	/// The stores currently loaded (in no particular order), read-only, for the state hash.
+	std::vector<const Store*> GetLoadedStores() const;
 	/// Saves a store to the cache and frees it.
 	void SaveStore(Store* store);
 	/// Saves all stores in the cache

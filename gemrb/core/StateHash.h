@@ -49,27 +49,55 @@ struct StateHashSection {
 /**
  * Hashes the simulation state of game (fork/ARCHITECTURE.md, stage S1).
  *
- * Covered, in this order:
- * - game: GameTime, Ticks, the simulation RNG state, party gold, reputation, combat counter,
- *   formation, current area name, the party (scripting names in party order), the game's own
- *   scriptable state (see below), global variables and kaputz variables (sorted by name);
- * - every loaded map, in load order: its name, scriptable state, area variables (sorted by
- *   name), doors (name, flags, open state, trap state), containers (name, flags, trap state,
- *   inventory), and every actor in the map's own actor order.
- * - every actor: global ID, scripting name, area, position, destination, orientation, stance,
- *   all 256 base and modified stats, the effect queue in order (rules-relevant fields of every
- *   effect), the inventory (per slot: item, charges, flags, expiry; equipped slot and header),
- *   plus the scriptable state.
- * - scriptable state: Ticks, AdjustedTicks, ScriptTicks, IdleTicks, wait counter, internal
- *   flags, current action (id, parameters, action state), action queue length and ids, the
- *   remaining walk path (current step and node count) and local variables.
+ * The hash is built from named parts; every part is hashed on its own and its value fed to its
+ * parent, so a divergence can be traced to a part. Covered, in this order:
+ * - game/core: GameTime, RealTime, party gold, reputation, combat counter, state-override and
+ *   banter-block flags and timers, formation, current area name, the party (scripting names in
+ *   party order);
+ * - game/rng: the simulation RNG state;
+ * - game/vars: global variables, then kaputz variables (each sorted by name);
+ * - game/runtime: the game's own scriptable runtime (see below);
+ * - game/journal: the journal entries in order (text, time, chapter, section, group);
+ * - game/worldmap: for every world map its area entries (name and status: visible, reachable,
+ *   visited, ...) and link count; read from the Interface (core), not the Game;
+ * - game/stores: every store in memory, sorted by name: markups, flags, rooms, the stock
+ *   (item, amount in stock, infinite supply, charges, flags) and purchased categories. Stores
+ *   are written to the cache and dropped from memory on every save (and when the next game
+ *   loads), and the cached copies are not hashed;
+ * - every loaded map, in load order, "map NAME" with the parts
+ *   - core: name, area flags; doors (name, flags, open state, trap state, key), containers
+ *     (name, flags, trap state, inventory), info points: trigger regions, traps and travel
+ *     regions (name, type, flags, trap state, destination, entrance);
+ *   - vars: area variables (sorted by name);
+ *   - runtime: the scriptable runtime of the map and of its doors, containers and info points;
+ *   - fog: the explored bitmap (fog of war);
+ *   - projectiles: projectiles in flight, in the map's order: name, type, caster and target
+ *     global IDs, position and destination (no timing internals, see stage S2);
+ *   - then every actor in the map's own actor order ("map NAME/actor I SCRIPTNAME"), with the
+ *     parts core (scripting name, area, position, orientation, party flag, dialog, all 256
+ *     base and modified stats, the effect queue in order with every rules-relevant effect
+ *     field, the inventory per slot plus equipped slot and header), spellbook (per book type
+ *     and page: slot counts with and without bonus, known spells, memorised spells with
+ *     their depletion flags), pcstats (PCStatsStruct: kills, favourites, quick spells,
+ *     weapons, items and slots, iwd2 settings, interactions, happiness; not the portrait
+ *     state icons or the sound set), vars (local variables) and runtime (destination,
+ *     stance, movement state, walk path progress, the pre-rolled saving throws and the
+ *     scriptable runtime).
+ * - scriptable runtime, the state no IE save format stores: global ID, Ticks, AdjustedTicks,
+ *   ScriptTicks, IdleTicks, aura cooldown, trigger countdown, unselectable timer, wait
+ *   counter, internal flags, current action (id, parameters, state, target, ticks,
+ *   interruptibility), action queue length and ids, spell being cast, script timers (ID and
+ *   expiry, in ID order), pending triggers (in order) and the stored object references
+ *   (LastAttacker, LastTarget & co., as global IDs).
  *
- * Not covered yet: spellbooks, PC stats (PCStatsStruct), journal, worldmap, store contents,
- * projectiles and area effects in flight, script timers and trigger lists, the stored-object
- * references (LastAttacker & co.), fog of war, spawn points, map notes, ground piles' visual
- * state, the pathfinder caches and anything in presentation (animations, sounds, GUI).
+ * Not covered yet: global NPCs outside the loaded maps, spawn points, map notes, area
+ * effects (VEF/VVC cells), the visible (not explored) fog bitmap, which is recomputed from
+ * the actors, GlobalTimer (fades, shakes and the viewport, which S2 moves), the planar and
+ * saved party locations, the Game's familiar and bestiary records, the pathfinder caches and
+ * anything in presentation (animations, sounds, GUI).
  *
- * If sections is given, it receives one hash per game, map and actor part, in hashing order.
+ * If sections is given, it receives every part's name and hash, children before their parent,
+ * in hashing order.
  */
 GEM_EXPORT uint64_t ComputeStateHash(const Game& game, std::vector<StateHashSection>* sections = nullptr);
 

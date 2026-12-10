@@ -64,6 +64,7 @@ FILE(GLOB gemrb_core_LIB_SRCS
 	SaveGameIterator.cpp
 	ScriptEngine.cpp
 	ScriptedAnimation.cpp
+	SimulationSave.cpp
 	SoundMgr.cpp
 	Spell.cpp
 	Spellbook.cpp

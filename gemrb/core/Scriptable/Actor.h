@@ -476,6 +476,8 @@ public:
 
 	Inventory inventory;
 	Spellbook spellbook;
+	/** the pre-rolled saving throws, read-only, for the state hash */
+	const SaveInfo& GetLastSave() const { return lastSave; }
 	//savefile version (creatures embedded in area)
 	CREVersion creVersion = CREVersion::GemRB;
 	//in game or area actor header

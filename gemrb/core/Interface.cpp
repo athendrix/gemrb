@@ -35,6 +35,7 @@
 #include "SaveGameIterator.h"
 #include "SaveGameMgr.h"
 #include "ScriptedAnimation.h"
+#include "SimulationSave.h"
 #include "SymbolMgr.h"
 #include "TileMap.h"
 #include "WorldMapMgr.h"
@@ -891,6 +892,8 @@ void Interface::HandleFlags() noexcept
 			if (actor) {
 				gc->ChangeMap(actor, true);
 			}
+			// building the area's actors drew from the simulation RNG again (deterministic mode)
+			SimulationSave::Commit(*game);
 			gc->SetScalePercent(GetGame()->zoomLevel);
 
 			Window* gamewin = winmgr->GetGameWindow();
@@ -2605,6 +2608,8 @@ void Interface::LoadGame(Holder<SaveGame> sg, GAMVersion verOverride)
 
 	newGame = gamMgr->LoadGame(std::make_unique<Game>(), verOverride);
 	if (!newGame) goto cleanup;
+	// the simulation state the GAM cannot hold (deterministic mode only)
+	SimulationSave::Apply(sg ? sg->GetPath() : path_t(), *newGame);
 	UpdateActorConfig(); // so things that require Game can properly rerun
 
 	// Load WMP (WorldMap) file

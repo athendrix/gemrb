@@ -1,0 +1,547 @@
+// SPDX-FileCopyrightText: 2026 Contributors to the GemRB project <https://gemrb.org>
+//
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+// Saving and loading in deterministic mode (fork/ARCHITECTURE.md, stage S1), and the coverage of
+// the state hash: every hashed part must notice a change to the state it covers.
+
+// FIXME: remove once fixed, this is excluding non-linux build bots (as the other live tests)
+#if defined(USE_OPENGL_BACKEND) || (!defined(__APPLE__) && !defined(WIN32))
+
+	#include "DeterminismHarness.h"
+
+	#include "../../core/Determinism.h"
+	#include "../../core/FogRenderer.h"
+	#include "../../core/Interface.h"
+	#include "../../core/PluginMgr.h"
+	#include "../../core/Projectile.h"
+	#include "../../core/SaveGame.h"
+	#include "../../core/SaveGameIterator.h"
+	#include "../../core/SimulationSave.h"
+	#include "../../core/Spellbook.h"
+	#include "../../core/Store.h"
+	#include "../../core/StoreMgr.h"
+	#include "../../core/Streams/FileStream.h"
+	#include "../../core/TileMap.h"
+	#include "../../core/Scriptable/InfoPoint.h"
+	#include "../../core/System/VFS.h"
+
+	#include <gtest/gtest.h>
+	#include <iostream>
+	#include <map>
+	#include <set>
+	#include <string>
+	#include <unistd.h>
+	#include <vector>
+
+namespace GemRB {
+
+using SectionMap = std::map<std::string, uint64_t>;
+
+static SectionMap Sections(const Game& game)
+{
+	std::vector<StateHashSection> list;
+	ComputeStateHash(game, &list);
+	SectionMap sections;
+	for (const auto& section : list) {
+		sections[section.name] = section.hash;
+	}
+	return sections;
+}
+
+/** The names of the sections that differ between a and b (or exist in only one of them). */
+static std::set<std::string> Differences(const SectionMap& a, const SectionMap& b)
+{
+	std::set<std::string> diff;
+	for (const auto& entry : a) {
+		auto it = b.find(entry.first);
+		if (it == b.end() || it->second != entry.second) diff.insert(entry.first);
+	}
+	for (const auto& entry : b) {
+		if (!a.count(entry.first)) diff.insert(entry.first);
+	}
+	return diff;
+}
+
+static std::string Join(const std::set<std::string>& names)
+{
+	std::string joined;
+	for (const auto& name : names) {
+		joined += "\n  " + name;
+	}
+	return joined.empty() ? " (none)" : joined;
+}
+
+static bool EndsWithPart(const std::string& name, const std::string& part)
+{
+	const std::string suffix = "/" + part;
+	return name.size() >= suffix.size() && name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0;
+}
+
+class SimulationSaveTest : public LiveGameTest {
+public:
+	static void SetUpTestSuite()
+	{
+		LiveGameTest::SetUpTestSuite();
+		core->SetDeterministicMode(true, Determinism::DefaultSeed);
+	}
+
+	static void TearDownTestSuite()
+	{
+		core->SetDeterministicMode(false, Determinism::DefaultSeed);
+		LiveGameTest::TearDownTestSuite();
+	}
+
+	static std::vector<DeterminismHarness::Command> Commands()
+	{
+		// the determinism test's party scenario
+		return {
+			{ 5, 0, "MoveToPoint([1200.950])" },
+			{ 10, 1, "MoveToPoint([700.800])" },
+			{ 90, 0, "MoveToPoint([900.760])" },
+			{ 150, 1, "RandomWalk()" },
+			{ 200, 0, "Attack(\"rabbit1\")" },
+			{ 320, 1, "MoveToPoint([400.900])" },
+			{ 330, 0, "MoveToPoint([1300.1000])" },
+		};
+	}
+
+	/** Runs ticks from+1 .. to, applying the commands stamped with those ticks. */
+	static void RunTicks(Game* game, unsigned int from, unsigned int to)
+	{
+		for (unsigned int tick = from + 1; tick <= to; ++tick) {
+			for (const auto& cmd : Commands()) {
+				if (cmd.tick != tick) continue;
+				Actor* pc = game->GetPC(cmd.pc, false);
+				ASSERT_NE(pc, nullptr);
+				pc->CommandActor(GenerateAction(cmd.action));
+			}
+			DeterminismHarness::Tick(game);
+		}
+	}
+
+	/** The parts of QF_ENTERGAME the tests need, for a game just loaded by Interface::LoadGame(). */
+	static Game* EnterLoadedGame()
+	{
+		Game* game = core->GetGame();
+		if (!game) return nullptr;
+		game->ConsolidateParty();
+		const Actor* protagonist = game->GetPC(0, false);
+		Map* area = protagonist ? game->GetMap(protagonist->AreaName, true) : nullptr;
+		if (!area) return nullptr;
+		// Map::InitActors() skips this with UseAsLibrary, see DeterminismHarness::LoadDemoGame()
+		for (int i = 0; i < area->GetActorCount(true); ++i) {
+			area->AddActor(area->GetActor(i, true), true);
+		}
+		// as Interface::HandleFlags() does after entering a game
+		SimulationSave::Commit(*game);
+		return game;
+	}
+
+	/** A fresh, empty save root for this process. */
+	static path_t SaveRoot()
+	{
+		path_t root = PathJoin(path_t(testing::TempDir()), fmt::format("gemrb-simsave-{}", getpid()));
+		DelTree(root, false);
+		EXPECT_TRUE(MakeDirectories(root));
+		return root;
+	}
+
+	/** Saves the current game into a new slot under root, returns the slot's folder. */
+	static path_t Save(const path_t& root)
+	{
+		core->config.SavePath = root;
+		const auto& sgi = core->GetSaveGameIterator();
+		EXPECT_EQ(sgi->CreateSaveGame(Holder<SaveGame>(), StringView("simtest"), nullptr, true), GEM_OK);
+
+		path_t saveDir = PathJoin(root, "save");
+		DirectoryIterator dir(saveDir);
+		dir.SetFlags(DirectoryIterator::Directories);
+		if (!dir) return path_t();
+		do {
+			const path_t name = dir.GetName();
+			if (name.find("simtest") != path_t::npos) return PathJoin(saveDir, name);
+		} while (++dir);
+		return path_t();
+	}
+
+	static Holder<SaveGame> SaveAt(const path_t& folder)
+	{
+		return std::make_shared<SaveGame>(folder, "simtest", core->GameNameResRef, "simtest", 0, 0);
+	}
+};
+
+// Interface::LoadGame() needs a world map, and the fixture only loads the GAM: load the default
+// game once the regular way, which also loads the world map. Later games keep it.
+static void EnsureWorldMap()
+{
+	if (core->GetWorldMapArray()) return;
+	core->LoadGame(nullptr, GAMVersion::GemRB);
+	ASSERT_NE(core->GetWorldMapArray(), nullptr);
+}
+
+TEST_F(SimulationSaveTest, SidecarRoundTripsAndFallsBack)
+{
+	EnsureWorldMap();
+	Game* game = DeterminismHarness::LoadDemoGame();
+	ASSERT_NE(game, nullptr);
+	RunTicks(game, 0, 40);
+	const RNG::State state = game->GetSimRNG().GetState();
+	const ieDword gameTime = game->GameTime;
+
+	const path_t root = SaveRoot();
+	const path_t folder = Save(root);
+	ASSERT_FALSE(folder.empty());
+	ASSERT_TRUE(FileExists(PathJoin(folder, SimulationSave::FileName)));
+
+	// a matching game gets everything back
+	game->GetSimRNG().Seed(1);
+	game->GameTime = gameTime - gameTime % core->Time.defaultTicksPerSec; // as the GAM rounds it
+	EXPECT_EQ(SimulationSave::Apply(folder, *game), SimulationSave::LoadResult::Applied);
+	EXPECT_EQ(game->GetSimRNG().GetState(), state);
+	EXPECT_EQ(game->GameTime, gameTime);
+
+	// a sidecar from another point of the game is ignored
+	game->GameTime = gameTime + 10 * core->Time.defaultTicksPerSec;
+	game->GetSimRNG().Seed(1);
+	const RNG::State reseeded = game->GetSimRNG().GetState();
+	EXPECT_EQ(SimulationSave::Apply(folder, *game), SimulationSave::LoadResult::Stale);
+	EXPECT_EQ(game->GetSimRNG().GetState(), reseeded);
+
+	// outside deterministic mode nothing is applied
+	core->SetDeterministicMode(false, Determinism::DefaultSeed);
+	game->GameTime = gameTime;
+	EXPECT_EQ(SimulationSave::Apply(folder, *game), SimulationSave::LoadResult::Disabled);
+	core->SetDeterministicMode(true, Determinism::DefaultSeed);
+	EXPECT_EQ(game->GetSimRNG().GetState(), reseeded);
+
+	// an old save without the sidecar still loads, freshly seeded: the RNG then only depends
+	// on the save (creating the party's actors draws from it), not on the game it was made in
+	ASSERT_TRUE(UnlinkFile(PathJoin(folder, SimulationSave::FileName)));
+	EXPECT_EQ(SimulationSave::Apply(folder, *game), SimulationSave::LoadResult::Missing);
+	core->LoadGame(SaveAt(folder), GAMVersion::GemRB);
+	Game* loaded = EnterLoadedGame();
+	ASSERT_NE(loaded, nullptr);
+	const RNG::State fallback = loaded->GetSimRNG().GetState();
+	EXPECT_NE(fallback, state);
+	EXPECT_EQ(loaded->GameTime, gameTime - gameTime % core->Time.defaultTicksPerSec);
+	core->LoadGame(SaveAt(folder), GAMVersion::GemRB);
+	loaded = EnterLoadedGame();
+	ASSERT_NE(loaded, nullptr);
+	EXPECT_EQ(loaded->GetSimRNG().GetState(), fallback);
+
+	// garbage is ignored too
+	FileStream junk;
+	ASSERT_TRUE(junk.Create(PathJoin(folder, SimulationSave::FileName)));
+	junk.Write("GSIM", 4);
+	junk.Close();
+	EXPECT_EQ(SimulationSave::Apply(folder, *loaded), SimulationSave::LoadResult::Invalid);
+
+	DelTree(root, false);
+	RemoveDirectory(root);
+}
+
+// Runs the scenario to tick N, saves, and continues to N + M; loads the save and runs the same
+// commands from N to N + M; compares both, and a run that never saved.
+TEST_F(SimulationSaveTest, SaveLoadAndContinue)
+{
+	constexpr unsigned int N = 180;
+	constexpr unsigned int M = 270;
+	EnsureWorldMap();
+
+	// the reference run, which never saves
+	Game* game = DeterminismHarness::LoadDemoGame();
+	ASSERT_NE(game, nullptr);
+	RunTicks(game, 0, N);
+	const SectionMap refAtN = Sections(*game);
+	RunTicks(game, N, N + M);
+	const SectionMap refEnd = Sections(*game);
+
+	// the original run: the same, with a save at N
+	game = DeterminismHarness::LoadDemoGame();
+	ASSERT_NE(game, nullptr);
+	RunTicks(game, 0, N);
+	const path_t root = SaveRoot();
+	const path_t folder = Save(root);
+	ASSERT_FALSE(folder.empty());
+	const SectionMap savedAtN = Sections(*game);
+	const RNG::State rngAtN = game->GetSimRNG().GetState();
+	RunTicks(game, N, N + M);
+	const SectionMap savedEnd = Sections(*game);
+
+	// saving changes nothing in the simulation (stores in memory would be flushed to the
+	// cache, but the demo has none)
+	EXPECT_TRUE(Differences(refAtN, savedAtN).empty()) << "saving changed:" << Join(Differences(refAtN, savedAtN));
+	EXPECT_TRUE(Differences(refEnd, savedEnd).empty()) << "saving changed the continuation:" << Join(Differences(refEnd, savedEnd));
+
+	// the loaded run
+	core->LoadGame(SaveAt(folder), GAMVersion::GemRB);
+	game = EnterLoadedGame();
+	ASSERT_NE(game, nullptr);
+	EXPECT_EQ(game->GetSimRNG().GetState(), rngAtN);
+	const SectionMap loadedAtN = Sections(*game);
+
+	// What the IE formats keep comes back exactly: game/core (with the sidecar's exact game
+	// time), game/rng (sidecar), game/vars, game/journal, game/worldmap, game/stores, and per
+	// map core, vars, fog and projectiles, every actor's spellbook and vars, and the core and
+	// pcstats of the actors that are not in the party. What differs right after loading:
+	// - every runtime part: no format stores action queues and current actions, wait
+	//   counters, per-object Ticks (script staggering), trigger countdowns, internal flags,
+	//   stances, destinations or the pre-rolled saving throws (Actor::lastSave, rerolled
+	//   when the actor is recreated); pending triggers are not saved either, and loading
+	//   raises new ones;
+	// - party members' core: the fist slot is not saved, so its equipped state comes back
+	//   reset (equipped slot and the item's equipped flag);
+	// - party members' pcstats: the GAM keeps only four of the eight quick weapon slots.
+	const auto diffAtN = Differences(savedAtN, loadedAtN);
+	std::set<std::string> expectedAtN { "game", "game/runtime" };
+	for (const auto& section : savedAtN) {
+		const std::string& name = section.first;
+		const bool isMap = name.compare(0, 4, "map ") == 0 && name.find('/') == std::string::npos;
+		if (isMap) {
+			expectedAtN.insert(name);
+			expectedAtN.insert(name + "/runtime");
+			continue;
+		}
+		const auto actorPos = name.find("/actor ");
+		if (actorPos == std::string::npos) continue;
+		const auto partPos = name.rfind('/');
+		if (partPos <= actorPos) {
+			expectedAtN.insert(name); // the actor's aggregate
+			continue;
+		}
+		const std::string part = name.substr(partPos + 1);
+		const bool partyMember = name.find("PROTAGON") != std::string::npos;
+		if (part == "runtime" || (partyMember && (part == "core" || part == "pcstats"))) {
+			expectedAtN.insert(name);
+		}
+	}
+	EXPECT_EQ(diffAtN, expectedAtN) << "differing right after loading:" << Join(diffAtN) << "\nexpected:" << Join(expectedAtN);
+
+	// Continuing with the same commands diverges, because of the runtime state above: the
+	// loaded actors have stopped (their walks and actions are gone), scripts run on other
+	// ticks (Ticks restarted at 0), so the RNG is drawn in another order and globals are set
+	// at other times. Only the parts these 270 ticks never touch stay equal.
+	RunTicks(game, N, N + M);
+	const SectionMap loadedEnd = Sections(*game);
+	const auto diffEnd = Differences(savedEnd, loadedEnd);
+	std::cout << "[ SimSave ] sections differing after " << M << " more ticks:" << Join(diffEnd) << "\n";
+	for (const auto& name : { "game/core", "game/journal", "game/worldmap", "game/stores" }) {
+		EXPECT_EQ(savedEnd.at(name), loadedEnd.at(name)) << name;
+	}
+	for (const auto& section : savedEnd) {
+		const std::string& name = section.first;
+		if (name.find("/actor ") != std::string::npos) continue;
+		if (EndsWithPart(name, "core") || EndsWithPart(name, "vars") || EndsWithPart(name, "projectiles")) {
+			if (name.compare(0, 4, "map ") != 0) continue;
+			EXPECT_EQ(section.second, loadedEnd.at(name)) << name;
+		}
+	}
+
+	DelTree(root, false);
+	RemoveDirectory(root);
+}
+
+class StateHashCoverageTest : public SimulationSaveTest {
+protected:
+	void SetUp() override
+	{
+		game = DeterminismHarness::LoadDemoGame();
+		ASSERT_NE(game, nullptr);
+		pc = game->GetPC(0, false);
+		ASSERT_NE(pc, nullptr);
+		map = pc->GetCurrentArea();
+		ASSERT_NE(map, nullptr);
+		before = Sections(*game);
+	}
+
+	/** Asserts that exactly the given sections (plus the aggregates above them) changed. */
+	::testing::AssertionResult OnlyChanged(const std::set<std::string>& expected)
+	{
+		const auto diff = Differences(before, Sections(*game));
+		before = Sections(*game);
+		for (const auto& name : expected) {
+			if (!diff.count(name)) return ::testing::AssertionFailure() << name << " did not change; changed:" << Join(diff);
+		}
+		for (const auto& name : diff) {
+			if (expected.count(name)) continue;
+			bool aggregate = false;
+			for (const auto& part : expected) {
+				// "game" for "game/journal", "map X/actor 0 Y" for ".../spellbook", "map X" ...
+				if (part.compare(0, name.size(), name) == 0) aggregate = true;
+			}
+			if (!aggregate) return ::testing::AssertionFailure() << name << " changed as well";
+		}
+		return ::testing::AssertionSuccess();
+	}
+
+	std::string ActorSection(const Actor* actor, const std::string& part) const
+	{
+		const auto& sname = map->GetScriptName();
+		const std::string mapName = "map " + std::string(sname.c_str(), sname.length());
+		for (int i = 0; i < map->GetActorCount(true); ++i) {
+			if (map->GetActor(i, true) != actor) continue;
+			const auto& name = actor->GetScriptName();
+			return mapName + "/actor " + std::to_string(i) + " " + std::string(name.c_str(), name.length()) + "/" + part;
+		}
+		return std::string();
+	}
+
+	std::string MapSection(const std::string& part) const
+	{
+		const auto& sname = map->GetScriptName();
+		return "map " + std::string(sname.c_str(), sname.length()) + "/" + part;
+	}
+
+	Game* game = nullptr;
+	Actor* pc = nullptr;
+	Map* map = nullptr;
+	SectionMap before;
+};
+
+TEST_F(StateHashCoverageTest, Spellbook)
+{
+	Spellbook& book = pc->spellbook;
+	book.SetMemorizableSpellsCount(2, IE_SPELL_TYPE_WIZARD, 0, false);
+	EXPECT_TRUE(OnlyChanged({ ActorSection(pc, "spellbook") }));
+
+	auto known = std::make_shared<CREKnownSpell>();
+	known->SpellResRef = "spwi112";
+	known->Level = 0;
+	known->Type = IE_SPELL_TYPE_WIZARD;
+	ASSERT_TRUE(book.MemorizeSpell(known, true));
+	EXPECT_TRUE(OnlyChanged({ ActorSection(pc, "spellbook") }));
+
+	// deplete the memorised spell
+	CREMemorizedSpell* memorised = book.GetMemorizedSpell(IE_SPELL_TYPE_WIZARD, 0, 0);
+	ASSERT_NE(memorised, nullptr);
+	memorised->Flags = 0;
+	EXPECT_TRUE(OnlyChanged({ ActorSection(pc, "spellbook") }));
+
+	// and swap it for another spell
+	memorised->SpellResRef = "spwi113";
+	EXPECT_TRUE(OnlyChanged({ ActorSection(pc, "spellbook") }));
+}
+
+TEST_F(StateHashCoverageTest, PCStats)
+{
+	ASSERT_TRUE(pc->PCStats);
+	pc->PCStats->NotifyKill(100, ieStrRef(42));
+	EXPECT_TRUE(OnlyChanged({ ActorSection(pc, "pcstats") }));
+	pc->PCStats->QuickSpells[0] = "spwi112";
+	EXPECT_TRUE(OnlyChanged({ ActorSection(pc, "pcstats") }));
+}
+
+TEST_F(StateHashCoverageTest, Journal)
+{
+	auto entry = std::make_unique<GAMJournalEntry>();
+	entry->Text = ieStrRef(1234);
+	entry->GameTime = 1;
+	entry->Chapter = 1;
+	entry->unknown09 = 0;
+	entry->Section = 0;
+	entry->Group = 0;
+	game->AddJournalEntry(std::move(entry));
+	EXPECT_TRUE(OnlyChanged({ "game/journal" }));
+
+	game->GetJournalEntry(game->GetJournalCount() - 1)->Section = 1; // done quests and so on
+	EXPECT_TRUE(OnlyChanged({ "game/journal" }));
+}
+
+TEST_F(StateHashCoverageTest, WorldMap)
+{
+	EnsureWorldMap();
+	game = DeterminismHarness::LoadDemoGame();
+	ASSERT_NE(game, nullptr);
+	pc = game->GetPC(0, false);
+	map = pc->GetCurrentArea();
+	before = Sections(*game);
+
+	const WorldMapArray* maps = core->GetWorldMapArray();
+	ASSERT_NE(maps, nullptr);
+	WorldMap* worldmap = maps->GetWorldMap(0);
+	ASSERT_GT(worldmap->GetEntryCount(), 0);
+	WMPAreaEntry* entry = worldmap->GetEntry(0);
+	entry->SetAreaStatus(WMP_ENTRY_VISITED, BitOp::XOR);
+	EXPECT_TRUE(OnlyChanged({ "game/worldmap" }));
+}
+
+TEST_F(StateHashCoverageTest, Store)
+{
+	// the demo has no store: write one into the cache, where the engine looks for saved stores
+	auto store = std::make_unique<Store>();
+	store->version = STOVersion::V1_0;
+	store->Name = "simstore";
+	std::fill(std::begin(store->unknown), std::end(store->unknown), 0);
+	std::fill(std::begin(store->unknown2), std::end(store->unknown2), 0);
+	std::fill(std::begin(store->unknown3), std::end(store->unknown3), 0);
+	auto* item = new STOItem();
+	item->ItemResRef = "ruby";
+	item->AmountInStock = 5;
+	std::fill(std::begin(item->unknown2), std::end(item->unknown2), 0);
+	store->items.push_back(item);
+	{
+		auto stoMgr = MakePluginHolder<StoreMgr>(IE_STO_CLASS_ID);
+		ASSERT_NE(stoMgr, nullptr);
+		FileStream str;
+		ASSERT_TRUE(str.Create(store->Name.c_str(), IE_STO_CLASS_ID));
+		ASSERT_TRUE(stoMgr->PutStore(&str, store.get()));
+	}
+
+	Store* loaded = gamedata->GetStore(ResRef("simstore"));
+	ASSERT_NE(loaded, nullptr);
+	ASSERT_EQ(loaded->items.size(), 1u);
+	EXPECT_TRUE(OnlyChanged({ "game/stores" }));
+
+	loaded->items[0]->AmountInStock = 4; // somebody bought a ruby
+	EXPECT_TRUE(OnlyChanged({ "game/stores" }));
+
+	gamedata->SaveAllStores(); // back to the cache: out of memory, out of the hash
+	EXPECT_TRUE(OnlyChanged({ "game/stores" }));
+}
+
+TEST_F(StateHashCoverageTest, ScriptTimersTriggersAndObjectReferences)
+{
+	pc->StartTimer(7, 30);
+	EXPECT_TRUE(OnlyChanged({ ActorSection(pc, "runtime") }));
+
+	pc->objects.LastAttacker = game->GetPC(1, false)->GetGlobalID();
+	EXPECT_TRUE(OnlyChanged({ ActorSection(pc, "runtime") }));
+
+	pc->AddTrigger(TriggerEntry(trigger_attackedby, pc->objects.LastAttacker));
+	EXPECT_TRUE(OnlyChanged({ ActorSection(pc, "runtime") }));
+
+	game->StartTimer(3, 10);
+	EXPECT_TRUE(OnlyChanged({ "game/runtime" }));
+
+	map->StartTimer(3, 10);
+	EXPECT_TRUE(OnlyChanged({ MapSection("runtime") }));
+}
+
+TEST_F(StateHashCoverageTest, FogOfWar)
+{
+	map->FillExplored(false);
+	before = Sections(*game);
+	ASSERT_TRUE(map->ExploreTile(FogPoint(2, 3), true));
+	EXPECT_TRUE(OnlyChanged({ MapSection("fog") }));
+	map->FillExplored(true);
+	EXPECT_TRUE(OnlyChanged({ MapSection("fog") }));
+}
+
+TEST_F(StateHashCoverageTest, TrapsAndInfoPoints)
+{
+	TileMap* tiles = map->GetTileMap();
+	ASSERT_NE(tiles, nullptr);
+	if (tiles->GetInfoPointCount() == 0) GTEST_SKIP() << "the demo area has no info points";
+	InfoPoint* ip = tiles->GetInfoPoint(size_t(0));
+	ip->Trapped = !ip->Trapped;
+	EXPECT_TRUE(OnlyChanged({ MapSection("core") }));
+	ip->Flags ^= TRAP_DEACTIVATED;
+	EXPECT_TRUE(OnlyChanged({ MapSection("core") }));
+	ip->AddTrigger(TriggerEntry(trigger_entered, pc->GetGlobalID()));
+	EXPECT_TRUE(OnlyChanged({ MapSection("runtime") }));
+}
+
+}
+
+#endif
