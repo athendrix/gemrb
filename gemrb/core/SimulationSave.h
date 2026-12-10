@@ -45,6 +45,12 @@ class Game;
  *         damage, 3 sneak attack, 4 crit-hit shake, 5 gore, 6 weather)
  *   CLKS  per actor of every loaded area: count, then global ID, scripting name (32-bit
  *         length and bytes) and stance clock (Movable::GetStanceTicks())
+ *   SCRP  the scripting clocks of the game and of every loaded area with its doors,
+ *         containers, info points and actors: count, then per object global ID, scripting
+ *         name, Ticks, AdjustedTicks, ScriptTicks, IdleTicks, wait counter (8 bytes) and the
+ *         script timers (count, then ID and expiry); restored on Commit() by global ID where
+ *         the name matches. Action queues, current actions, pending triggers and stances
+ *         are not kept, so a loaded game still continues differently after a few ticks.
  *
  * Not kept: visual effects (no IE format stores them; effect-owned overlays are recreated by
  * their effects with fresh timing) and projectiles in flight (not saved at all), so neither
@@ -91,8 +97,8 @@ namespace SimulationSave {
 	/**
 	 * Called once the loaded game has been entered (its area loaded): restores the saved RNG
 	 * state again, dropping the draws made while recreating the area, restores the actors'
-	 * saved clocks (by global ID, where the scripting name still matches) and applies the
-	 * saved rule options to the rules' caches. Does nothing unless
+	 * saved stance and scripting clocks (by global ID, where the scripting name still
+	 * matches) and applies the saved rule options to the rules' caches. Does nothing unless
 	 * Apply() succeeded for this very game; returns whether it restored anything.
 	 */
 	GEM_EXPORT bool Commit(Game& game);

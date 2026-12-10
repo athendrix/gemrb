@@ -10,9 +10,13 @@
 #include "Interface.h"
 #include "Map.h"
 #include "RNG.h"
+#include "TileMap.h"
 
 #include "Logging/Logging.h"
 #include "Scriptable/Actor.h"
+#include "Scriptable/Container.h"
+#include "Scriptable/Door.h"
+#include "Scriptable/InfoPoint.h"
 #include "Streams/FileStream.h"
 
 #include <algorithm>
@@ -72,12 +76,24 @@ namespace SimulationSave {
 			ieDword stanceTicks = 0;
 		};
 
+		// the scripting clocks of a scriptable: when its scripts run and what they wait for
+		struct ScriptClock {
+			std::string name;
+			ieDword ticks = 0;
+			ieDword adjustedTicks = 0;
+			ieDword scriptTicks = 0;
+			ieDword idleTicks = 0;
+			uint64_t wait = 0;
+			std::map<ieDword, ieDword> timers;
+		};
+
 		// the RNG state Apply() restored, waiting for Commit()
 		struct Pending {
 			const Game* game = nullptr;
 			RNG::State state {};
 			bool hasOptions = false;
 			std::map<ieDword, ActorClock> actorClocks; // by global ID
+			std::map<ieDword, ScriptClock> scriptClocks; // by global ID
 		};
 		Pending pending;
 
@@ -261,6 +277,84 @@ namespace SimulationSave {
 			w.EndChunk(chunk);
 		}
 
+		// the game, then every loaded area with its doors, containers, info points and actors
+		template<typename F>
+		void ForEachScriptable(const Game& game, F&& visit)
+		{
+			visit(const_cast<Game&>(game));
+			for (size_t i = 0; i < game.GetLoadedMapCount(); ++i) {
+				Map* map = game.GetMap(unsigned(i));
+				visit(*map);
+				const TileMap* tiles = map->GetTileMap();
+				if (tiles) {
+					for (size_t d = 0; d < tiles->GetDoorCount(); ++d) {
+						visit(*tiles->GetDoor(d));
+					}
+					for (size_t c = 0; c < tiles->GetContainerCount(); ++c) {
+						visit(*tiles->GetContainer(c));
+					}
+					for (size_t p = 0; p < tiles->GetInfoPointCount(); ++p) {
+						visit(*tiles->GetInfoPoint(p));
+					}
+				}
+				for (Actor* actor : map->GetAllActors()) {
+					visit(*actor);
+				}
+			}
+		}
+
+		void WriteScriptClocks(Writer& w, const Game& game)
+		{
+			const size_t chunk = w.BeginChunk("SCRP");
+			uint32_t count = 0;
+			ForEachScriptable(game, [&count](const Scriptable&) { ++count; });
+			w.U32(count);
+			ForEachScriptable(game, [&w](const Scriptable& scr) {
+				w.U32(scr.GetGlobalID());
+				const auto& name = scr.GetScriptName();
+				w.Name(name.c_str(), name.length());
+				w.U32(scr.Ticks);
+				w.U32(scr.AdjustedTicks);
+				w.U32(scr.ScriptTicks);
+				w.U32(scr.IdleTicks);
+				w.U64(scr.GetWait());
+				const auto& timers = scr.GetScriptTimers();
+				w.U32(uint32_t(timers.size()));
+				for (const auto& timer : timers) {
+					w.U32(timer.first);
+					w.U32(timer.second);
+				}
+			});
+			w.EndChunk(chunk);
+		}
+
+		void ReadScriptClocks(Reader& r, std::map<ieDword, ScriptClock>& clocks)
+		{
+			const uint32_t count = r.U32();
+			for (uint32_t i = 0; i < count && !r.Failed(); ++i) {
+				const ieDword id = r.U32();
+				ScriptClock clock;
+				clock.name = r.Name();
+				clock.ticks = r.U32();
+				clock.adjustedTicks = r.U32();
+				clock.scriptTicks = r.U32();
+				clock.idleTicks = r.U32();
+				clock.wait = r.U64();
+				const uint32_t timers = r.U32();
+				for (uint32_t t = 0; t < timers && !r.Failed(); ++t) {
+					const ieDword timerID = r.U32();
+					clock.timers[timerID] = r.U32();
+				}
+				if (!r.Failed()) clocks[id] = std::move(clock);
+			}
+		}
+
+		bool SameName(const Scriptable& scr, const std::string& name)
+		{
+			const auto& own = scr.GetScriptName();
+			return name == std::string(own.c_str(), own.length());
+		}
+
 		void ReadActorClocks(Reader& r, std::map<ieDword, ActorClock>& clocks)
 		{
 			const uint32_t count = r.U32();
@@ -294,6 +388,7 @@ namespace SimulationSave {
 		WriteGameState(w, game);
 		WriteRuleOptions(w, game.ruleOptions);
 		WriteActorClocks(w, game);
+		WriteScriptClocks(w, game);
 
 		FileStream str;
 		const path_t path = PathJoin(folder, FileName);
@@ -385,6 +480,8 @@ namespace SimulationSave {
 					pending.hasOptions = ReadRuleOptions(r2, game.ruleOptions);
 				} else if (std::memcmp(tag, "CLKS", 4) == 0) {
 					ReadActorClocks(r2, pending.actorClocks);
+				} else if (std::memcmp(tag, "SCRP", 4) == 0) {
+					ReadScriptClocks(r2, pending.scriptClocks);
 				}
 				chunks.Skip(chunkSize);
 			}
@@ -411,6 +508,19 @@ namespace SimulationSave {
 			const auto& name = actor.GetScriptName();
 			if (it->second.name != std::string(name.c_str(), name.length())) return;
 			actor.SetStanceTicks(it->second.stanceTicks);
+		});
+		// and every object's scripting clocks: when its scripts run (Ticks against the global
+		// ID staggers them), waits and script timers
+		ForEachScriptable(game, [](Scriptable& scr) {
+			const auto it = pending.scriptClocks.find(scr.GetGlobalID());
+			if (it == pending.scriptClocks.end() || !SameName(scr, it->second.name)) return;
+			const ScriptClock& clock = it->second;
+			scr.Ticks = clock.ticks;
+			scr.AdjustedTicks = clock.adjustedTicks;
+			scr.ScriptTicks = clock.scriptTicks;
+			scr.IdleTicks = clock.idleTicks;
+			scr.SetWait(clock.wait);
+			scr.SetScriptTimers(clock.timers);
 		});
 		pending = Pending();
 		return true;

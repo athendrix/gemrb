@@ -372,7 +372,13 @@ TEST_F(SimulationSaveTest, SaveLoadAndContinue)
 	ASSERT_FALSE(folder.empty());
 	const SectionMap savedAtN = Sections(*game);
 	const RNG::State rngAtN = game->GetSimRNG().GetState();
-	RunTicks(game, N, N + M);
+	// the RNG and the globals after every tick, to see how long the loaded run follows
+	std::vector<std::pair<uint64_t, uint64_t>> savedTicks;
+	for (unsigned int tick = N; tick < N + M; ++tick) {
+		RunTicks(game, tick, tick + 1);
+		const SectionMap sections = Sections(*game);
+		savedTicks.emplace_back(sections.at("game/rng"), sections.at("game/vars"));
+	}
 	const SectionMap savedEnd = Sections(*game);
 
 	// saving changes nothing in the simulation (stores in memory would be flushed to the
@@ -424,11 +430,24 @@ TEST_F(SimulationSaveTest, SaveLoadAndContinue)
 	}
 	EXPECT_EQ(diffAtN, expectedAtN) << "differing right after loading:" << Join(diffAtN) << "\nexpected:" << Join(expectedAtN);
 
-	// Continuing with the same commands diverges, because of the runtime state above: the
-	// loaded actors have stopped (their walks and actions are gone), scripts run on other
-	// ticks (Ticks restarted at 0), so the RNG is drawn in another order and globals are set
-	// at other times. Only the parts these 270 ticks never touch stay equal.
-	RunTicks(game, N, N + M);
+	// Continuing with the same commands diverges, because of the runtime state no format
+	// keeps: the loaded actors have stopped (their walks and actions are gone), so the RNG is
+	// drawn in another order and globals are set at other times. The sidecar's script clocks
+	// (Ticks, waits, script timers, by global ID) keep the scripts on their ticks, so the RNG
+	// and the globals follow the saved run for a while (without them they diverge on the
+	// first tick). Only the parts these 270 ticks never touch stay equal to the end.
+	unsigned int rngFollows = 0;
+	unsigned int varsFollow = 0;
+	for (unsigned int tick = N; tick < N + M; ++tick) {
+		RunTicks(game, tick, tick + 1);
+		const SectionMap sections = Sections(*game);
+		const auto& saved = savedTicks[tick - N];
+		if (rngFollows == tick - N && sections.at("game/rng") == saved.first) ++rngFollows;
+		if (varsFollow == tick - N && sections.at("game/vars") == saved.second) ++varsFollow;
+	}
+	std::cout << "[ SimSave ] after loading, the RNG follows the saved run for " << rngFollows << " ticks, the globals for " << varsFollow << "\n";
+	EXPECT_GT(rngFollows, 1u);
+	EXPECT_GT(varsFollow, 1u);
 	const SectionMap loadedEnd = Sections(*game);
 	const auto diffEnd = Differences(savedEnd, loadedEnd);
 	std::cout << "[ SimSave ] sections differing after " << M << " more ticks:" << Join(diffEnd) << "\n";
