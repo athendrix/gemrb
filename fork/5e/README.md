@@ -1,0 +1,164 @@
+# Optional D&D 5e rules
+
+This fork can play by some D&D 5e rules natively, for the BG5e mod (`baldurs-gate-5e`, see its
+`docs/rules-spec.md`). **Everything is opt-in and enabled by game data.** Without the tables
+below, GemRB plays every game exactly as before.
+
+The engine reads the tables once, when a game is created or loaded, and keeps them with the game
+(`Game::rules5e`, `core/Rules5e.h`). All peers of a game therefore play by the same rules. The GUI
+scripts read the same tables through `GUIScripts/Rules5e.py`.
+
+Sample tables are in [`override/`](override). The mod installs them into the game's `override`
+folder (with WeiDU `COPY`), like any other table.
+
+## Tables
+
+### `5erules.2da`: the switches
+
+One row per switch, one `VALUE` column. A missing table or row means off (`0`, or `-1` for the
+spell states). Unknown rows are logged and ignored.
+
+| Row | Value | Effect | Where |
+|---|---|---|---|
+| `SAVES` | 0/1 | 5e saving throws (below). | engine |
+| `CON_BONUS_LEVEL` | level, 0 = off | The constitution hit point bonus applies through this level. It replaces the `CONBONLVL` column of `classes.2da` (9 or 10 in BG2) for every class. `20` gives the 5e rule. | engine |
+| `NO_SPECIALIST_SLOT` | 0/1 | Specialist wizards get no extra spell slot per spell level, at character creation or level up. Sorcerer kits (Dragon Disciple) keep theirs, since `MXSPLDD` offsets it. | GUI |
+| `NO_OPPOSITION` | 0/1 | Specialist wizards can learn spells of their opposition schools. Their own school no longer gets +15% (and others −15%) on the learn roll. | GUI + engine |
+| `CLASS_BOOKTYPES` | 0/1 | The `BOOKTYPE` column of `5eclass.2da` replaces the one of `clskills.2da`: any class can cast spontaneously. | engine + GUI |
+| `PREPARED_PRIESTS` | 0/1 | Spontaneous priest books (`BOOKTYPE` 3) choose their spells at level up (and at character creation) instead of knowing the whole priest list. The number to choose comes from the class's `KNOWN` table. | GUI |
+| `SPONTANEOUS_SCROLLS` | 0/1 | Spontaneous arcane casters (any class with a `MAGESPELL` table) can learn spells from scrolls, as 5e wizards copy spells into their book. The scroll's spell becomes a known spell they can cast. | GUI |
+| `ADV_ATTACK` | spell state | The actor's attack rolls have advantage. | engine |
+| `DISADV_ATTACK` | spell state | The actor's attack rolls have disadvantage. | engine |
+| `ADV_AGAINST` | spell state | Attack rolls against the actor have advantage (for example a restrained target). | engine |
+| `DISADV_AGAINST` | spell state | Attack rolls against the actor have disadvantage (for example a dodging target). | engine |
+| `ADV_SAVE` | spell state | The actor's saving throws have advantage. Needs `SAVES`. | engine |
+| `DISADV_SAVE` | spell state | The actor's saving throws have disadvantage. Needs `SAVES`. | engine |
+
+Spell states are `SPLSTATE.IDS` values (the mod appends its own states and writes the numbers
+into this table at install time). They are set with opcode 328 (Set spell state), so any spell,
+item or script can grant them. Advantage and disadvantage cancel each other, however many
+sources there are, as in 5e.
+
+### `5eclass.2da`: class data
+
+Rows are class names from `CLASS.IDS` (`MAGE`, `FIGHTER_MAGE`, ...), or class numbers. The
+default value (second line) must be `*`. Multiclasses need their own rows, and the save
+proficiencies use the first class (the mod's `ClassFeatures.SaveProficiencies` already lists
+them).
+
+| Column | Values | Used for |
+|---|---|---|
+| `BOOKTYPE` | `*`, or as in `clskills.2da`: 1 memorize, 2 spontaneous arcane, 3 spontaneous priest | With `CLASS_BOOKTYPES`. A class has one spontaneous book: for Cleric/Mage, only one of the two can be spontaneous. |
+| `CASTING` | `STR`, `DEX`, `CON`, `INT`, `WIS`, `CHA` or `*` | The spellcasting ability of the class: the spell save DC of its casters. |
+| `SAVES` | Comma separated engine save types: `SPELL`, `BREATH`, `DEATH`, `WANDS`, `POLY` | The class's proficient saves. |
+| `KNOWN` | a 2DA name or `*` | The spells to choose when levelling up (rows: class level, columns: spell level, values: total spells of that level). Used for spontaneous casters at level up, and for prepared priests. `*` keeps the engine's tables (`SPLSRCKN` for sorcerers, `SPLWIZKN`, `SPLBRDKN`, the slot table for priests). |
+
+### `5esavedc.2da`: DCs without a caster
+
+Rows `0`–`9` (spell level), column `DC`. The save DC of effects whose caster has no `CASTING`
+ability: traps, items, monsters, scripts. The default (without the table) is the sample:
+12 13 14 15 16 17 18 18 19 19, the DC of a typical 5e caster of the level that casts that spell
+(8 + proficiency + 4 or 5).
+
+### Known spells tables
+
+`spl5eclr.2da` (Cleric, Druid: 7 priest levels), `spl5ewiz.2da` (Wizard, Bard: 9 levels),
+`spl5epal.2da` (Paladin, Ranger: half casters) give the 2024 prepared-spell counts, spread over
+the spell levels like the 5e slot table. The totals never go down from one level to the next
+(the level-up window can only add spells). Swapping a known spell at level up is not supported
+yet.
+
+## The rules
+
+### Saving throws (`SAVES`)
+
+`Actor::GetSavingThrow` (`core/Scriptable/Actor.cpp`) succeeds when
+
+    d20 + ability modifier + proficiency (if proficient) + effect bonuses >= DC
+
+- **Abilities**: Spell → WIS, Breath → DEX, Death → CON, Polymorph → STR, Wands → the better of
+  INT and CHA (rules-spec §4). Modifier = ⌊(score − 10) / 2⌋.
+- **Proficiency**: if the target's class row in `5eclass.2da` lists the save; +2 at levels 1–4,
+  then +1 every 4 levels to +6 at 17 (the highest class level of a multiclass).
+- **DC**: 8 + the caster's proficiency + the caster's `CASTING` modifier, when the caster is an
+  actor with a `CASTING` ability; else `5esavedc.2da` by the effect's spell level.
+- **Effect bonuses stay additive**: the effect's own save bonus or penalty (the SPL/ITM field),
+  school bonuses and penalties (specialists, opcodes 219/325/346), luck, and any change effects
+  make to the save stats (Cloak of Protection lowers a 2e save by 1, which becomes +1 here).
+- The save tables (`SAVEWAR`, ... and `SAVEBONUS` of `clskills.2da`) are no longer used, nor the
+  racial save tables that feed them.
+- **Natural 20 and 1**: no automatic success or failure, as for 5e saves (2014 and 2024).
+- The dice are rolled from the simulation RNG once per tick (`Actor::RollSaves`), so all effects
+  of one spell share one roll, as before. With save advantage states configured, a second die is
+  rolled alongside.
+- Combat feedback shows `Save Vs. Spell: 17 (d20 9) vs. DC 15`.
+- IWD2 (3rd edition rules) ignores the switch.
+
+### Advantage (`ADV_*`, `DISADV_*`)
+
+Attack rolls (`Actor::PerformAttack`) roll the d20 twice and keep the higher (advantage) or the
+lower (disadvantage); saves use the second die rolled with the first. Both draw from the
+simulation RNG only, so deterministic games stay deterministic. Without these rows no extra
+die is drawn and the random sequence is unchanged.
+
+### Hit points (`CON_BONUS_LEVEL`)
+
+`Actor::RefreshHP` adds the CON bonus for every level up to the cap. With `CON_BONUS_LEVEL 20`
+the mod doesn't need to override GemRB's own `classes.2da` (an override would have to copy all
+of its columns, and would break when GemRB adds one). Without the switch, an override of
+`classes.2da` (from `gemrb/unhardcoded/bg2ee/classes.2da`) with `CONBONLVL` 20 on every row
+does the same.
+
+### Spontaneous casting (`CLASS_BOOKTYPES`, `PREPARED_PRIESTS`, `SPONTANEOUS_SCROLLS`)
+
+- The engine marks the book of a class with `BOOKTYPE` 2 or 3 as sorcerer-style
+  (`Actor::ChangeSorcererType`): every known spell can be cast from the slots of its level.
+- At level up, a spontaneous arcane caster chooses new spells (the window opened only for
+  sorcerers before; now for any class with a spontaneous book and a `MAGESPELL` table), counted
+  by its `KNOWN` table.
+- With `PREPARED_PRIESTS`, a spontaneous priest chooses from the priest spells of its class and
+  alignment in the same window, at level up and at character creation (bg2 `CharGen6.py`),
+  instead of learning the whole list. Dual-class reactivation no longer re-learns the list.
+- With `SPONTANEOUS_SCROLLS`, arcane spontaneous casters can read scrolls. The usual checks stay
+  (spell known, intelligence on harder difficulties, the INT limit of spells per level).
+
+### Specialist wizards (`NO_SPECIALIST_SLOT`, `NO_OPPOSITION`)
+
+The bonus slot is a GUI rule (`LevelUp.py`, `Spellbook.SetupSpellLevels`), so the switch drops
+it there. Opposition schools are the specialist kit bits in the spells' exclusion flags; with
+`NO_OPPOSITION` the spell lists ignore them. The kit usability bits on scrolls (ITM) are separate
+data: the mod clears them (as it does now). The specialist +2/−2 save modifiers vs their school
+are unchanged.
+
+## What the mod should do on GemRB
+
+Ship:
+
+- `5erules.2da`, `5eclass.2da`, `5esavedc.2da` and the known spells tables (samples here), with
+  the mod's spell state numbers filled in for the `ADV_*` rows.
+
+Skip or change on this engine (detect GemRB with `GAME_IS ~...~` / `ENGINE_IS`, or a component
+of its own):
+
+- **Component 10's save refresh spell**: native saves already add the ability modifiers and
+  proficiency. The refresh spell's bonuses lower the save stats, which the native rule counts as
+  effect bonuses: they would be counted twice. Don't install the refresh spell or its
+  `baldur.bcs` block.
+- **Spell save penalties for the DC approximation** (rules-spec 4.2–4.3, `DC − B`): the engine
+  computes the caster's DC; keep only penalties that mean something in 5e.
+- **The flat `SAVE*` tables and `SAVECNDH`/`SAVECNG`**: harmless but unused. Racial save
+  advantage (Dwarf vs poison, Gnome vs magic) needs effects with `ADV_SAVE`, which applies to all
+  saves; per-save advantage isn't possible yet.
+- **The specialist −1 slot spell (opcode 42)** of component 10: with `NO_SPECIALIST_SLOT` it would
+  remove a real slot. Clearing the forbidden-school bits is unneeded with `NO_OPPOSITION`.
+- **`classes.2da` override**: unneeded with `CON_BONUS_LEVEL`.
+- **Advantage stand-ins** (+4/−4 to-hit, rules-spec 2.9): replace with spell states.
+
+## Not done yet
+
+- Swapping a known spell at level up; Cleric/Mage multiclasses with two spontaneous books.
+- Dual-classing into a prepared priest (`DualClass.py`) still learns the whole level-1 list.
+- Per-save-type advantage, and advantage on ability checks.
+- 5e monster save proficiencies (creatures without a class row get none).
+- The priest choice reuses the level-up mage spell window (`GUIREC` window 8); its title still
+  says mage spells. Checked for syntax and logic only, not in a running BG2.

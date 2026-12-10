@@ -15,6 +15,8 @@
 	#include "../../core/Game.h"
 	#include "../../core/Rules5e.h"
 	#include "../../core/Scriptable/Actor.h"
+	#include "../../core/System/VFS.h"
+	#include "../../includes/SClassID.h"
 	#include "../../includes/ie_stats.h"
 
 	#include <gtest/gtest.h>
@@ -300,6 +302,61 @@ TEST_F(Rules5eTest, AttackAdvantageFromBothSides)
 	EXPECT_EQ(rules.AttackAdvantage(*caster, target), 1);
 	target->SetSpellState(disadvantageState); // eg. a dodging target
 	EXPECT_EQ(rules.AttackAdvantage(*caster, target), 0);
+}
+// the sample tables of fork/5e/override, with a bg2 CLASS.IDS
+class Rules5eSampleTablesTest : public LiveGameTest {
+public:
+	static void SetUpTestSuite()
+	{
+		LiveGameTest::SetUpTestSuite();
+		path_t ids = "rules5e-classids";
+		if (!DirExists(ids) && !MakeDirectory(ids)) return;
+		FILE* file = fopen(PathJoin(ids, "class.ids").c_str(), "w");
+		if (!file) return;
+		fputs("IDS V1.0\n1 MAGE\n2 FIGHTER\n3 CLERIC\n4 THIEF\n5 BARD\n6 PALADIN\n7 FIGHTER_MAGE\n8 FIGHTER_CLERIC\n"
+		      "9 FIGHTER_THIEF\n10 FIGHTER_MAGE_THIEF\n11 DRUID\n12 RANGER\n13 MAGE_THIEF\n14 CLERIC_MAGE\n15 CLERIC_THIEF\n"
+		      "16 FIGHTER_DRUID\n17 FIGHTER_MAGE_CLERIC\n18 CLERIC_RANGER\n19 SORCERER\n20 MONK\n21 SHAMAN\n",
+		      file);
+		fclose(file);
+		gamedata->AddSource(ids, "5e test class.ids", PLUGIN_RESOURCE_DIRECTORY);
+		gamedata->AddSource(PathJoin(core->config.GemRBPath, "..", "fork", "5e", "override"), "5e samples", PLUGIN_RESOURCE_DIRECTORY);
+	}
+};
+
+TEST_F(Rules5eSampleTablesTest, SamplesParse)
+{
+	const FifthEditionRules rules = FifthEditionRules::Load();
+	EXPECT_TRUE(rules.saves);
+	EXPECT_EQ(rules.conBonusMaxLevel, 20);
+	EXPECT_TRUE(rules.noSpecialistSlot);
+	EXPECT_TRUE(rules.noOppositionSchools);
+	EXPECT_TRUE(rules.classBookTypes);
+	EXPECT_TRUE(rules.preparedPriests);
+	EXPECT_TRUE(rules.spontaneousScrolls);
+	EXPECT_FALSE(rules.HasSaveAdvantageStates()) << "the mod fills in its spell states";
+	EXPECT_EQ(rules.advantageAttackState, -1);
+	EXPECT_EQ(rules.fallbackSaveDC[3], 15);
+	EXPECT_EQ(rules.fallbackSaveDC[9], 19);
+
+	ASSERT_EQ(rules.classes.size(), 21u);
+	// the spontaneous casters
+	EXPECT_EQ(rules.BookType(1, 1), 2); // mage
+	EXPECT_EQ(rules.BookType(3, 1), 3); // cleric
+	EXPECT_EQ(rules.BookType(5, 1), 2); // bard
+	EXPECT_EQ(rules.BookType(6, 1), 3); // paladin
+	EXPECT_EQ(rules.BookType(11, 1), 3); // druid
+	EXPECT_EQ(rules.BookType(12, 1), 3); // ranger
+	EXPECT_EQ(rules.BookType(2, 0), 0); // fighter: no book
+	EXPECT_EQ(rules.BookType(14, 1), 1); // cleric/mage: keeps clskills.2da
+	// casting abilities and save proficiencies (ClassFeatures.SaveProficiencies)
+	EXPECT_EQ(rules.GetClass(1)->castingStat, ieDword(IE_INT));
+	EXPECT_EQ(rules.GetClass(3)->castingStat, ieDword(IE_WIS));
+	EXPECT_EQ(rules.GetClass(19)->castingStat, ieDword(IE_CHR));
+	EXPECT_EQ(rules.GetClass(2)->castingStat, 0u);
+	EXPECT_EQ(rules.GetClass(1)->saveProficiencies, 8u | 1u); // wands, spell
+	EXPECT_EQ(rules.GetClass(2)->saveProficiencies, 16u | 4u); // poly, death
+	EXPECT_EQ(rules.GetClass(12)->saveProficiencies, 16u | 2u); // poly, breath
+	EXPECT_EQ(rules.GetClass(19)->saveProficiencies, 4u | 8u); // death, wands
 }
 }
 

@@ -1,0 +1,24 @@
+2DA V1.0
+*
+                     BOOKTYPE  CASTING  SAVES         KNOWN
+MAGE                 2         INT      WANDS,SPELL   SPL5EWIZ
+FIGHTER              *         *        POLY,DEATH    *
+CLERIC               3         WIS      SPELL,WANDS   SPL5ECLR
+THIEF                *         *        BREATH,WANDS  *
+BARD                 2         CHA      BREATH,WANDS  SPL5EWIZ
+PALADIN              3         CHA      SPELL,WANDS   SPL5EPAL
+FIGHTER_MAGE         2         INT      POLY,DEATH    SPL5EWIZ
+FIGHTER_CLERIC       3         WIS      POLY,DEATH    SPL5ECLR
+FIGHTER_THIEF        *         *        POLY,DEATH    *
+FIGHTER_MAGE_THIEF   2         INT      POLY,DEATH    SPL5EWIZ
+DRUID                3         WIS      WANDS,SPELL   SPL5ECLR
+RANGER               3         WIS      POLY,BREATH   SPL5EPAL
+MAGE_THIEF           2         INT      WANDS,SPELL   SPL5EWIZ
+CLERIC_MAGE          *         WIS      SPELL,WANDS   *
+CLERIC_THIEF         3         WIS      SPELL,WANDS   SPL5ECLR
+FIGHTER_DRUID        3         WIS      POLY,DEATH    SPL5ECLR
+FIGHTER_MAGE_CLERIC  *         INT      POLY,DEATH    *
+CLERIC_RANGER        3         WIS      SPELL,WANDS   SPL5ECLR
+SORCERER             *         CHA      DEATH,WANDS   *
+MONK                 *         WIS      POLY,BREATH   *
+SHAMAN               *         WIS      WANDS,SPELL   *
