@@ -16,7 +16,8 @@ static const char* const buttonNames[PadButtonCount] = {
 
 static const char* const actionNames[static_cast<size_t>(PadAction::count)] = {
 	"none", "click", "click_add", "cancel", "escape", "pause", "party_next", "party_prev", "select_all",
-	"center_camera", "nav_up", "nav_down", "nav_left", "nav_right", "highlight", "modifier", "text_input", "keymap"
+	"center_camera", "nav_up", "nav_down", "nav_left", "nav_right", "highlight", "modifier", "text_input", "keymap",
+	"radial_menu"
 };
 
 static std::string Lowered(std::string s)
@@ -98,7 +99,7 @@ ControllerBindings ControllerBindings::Defaults()
 	// keep in sync with unhardcoded/shared/ctlbind.2da and fork/CONTROLLER.md
 	b.SetFromRow("a", "click", "click_add");
 	b.SetFromRow("b", "cancel", "escape");
-	b.SetFromRow("x", "keymap:Cast_Spell", "keymap:Use_Item");
+	b.SetFromRow("x", "radial_menu", "keymap:Cast_Spell");
 	b.SetFromRow("y", "keymap:Inventory", "keymap:Character_Record");
 	b.SetFromRow("back", "keymap:Map", "keymap:Journal");
 	b.SetFromRow("guide", "text_input", "*");

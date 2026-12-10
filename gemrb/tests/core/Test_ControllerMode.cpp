@@ -256,6 +256,90 @@ TEST_F(ControllerModeTest, StickMovesTheCursor)
 	EXPECT_EQ(pads->CursorPosition(0), Point(10, 20));
 }
 
+
+TEST_F(ControllerModeTest, RadialMenuTakesOverThePad)
+{
+	std::vector<std::pair<RadialEvent, int>> calls;
+	ControllerMode* mode = pads.get();
+	// stands in for RadialMenu.py: opens a ring of 4 wedges, closes on Close
+	pads->SetRadialHandler([&calls, mode](RadialEvent ev, int arg) {
+		calls.emplace_back(ev, arg);
+		if (ev == RadialEvent::Open) mode->SetRadialWedges(4);
+		if (ev == RadialEvent::Close) mode->SetRadialWedges(0);
+	});
+	pads->SetCursorPosition(0, Point(200, 200));
+
+	pads->ButtonEvent(3, PadButton::X, true);
+	ASSERT_EQ(calls.size(), 1u);
+	EXPECT_EQ(calls[0].first, RadialEvent::Open);
+	ASSERT_TRUE(pads->RadialOpen());
+
+	// the right stick picks a wedge instead of moving the camera, the left one no longer moves the cursor
+	pads->Update(1000, Size(640, 480));
+	pads->AxisMotion(3, PadAxis::RightX, 32767);
+	pads->AxisMotion(3, PadAxis::LeftY, 20000);
+	pads->Update(1050, Size(640, 480));
+	ASSERT_EQ(calls.size(), 2u);
+	EXPECT_EQ(calls[1], std::make_pair(RadialEvent::Highlight, 1)) << "right is wedge 1 of 4";
+	EXPECT_EQ(pads->CursorPosition(0), Point(200, 200));
+	EXPECT_TRUE(events.empty()) << "no pointer motion or clicks while the menu is open";
+
+	// face buttons, bumpers and D-pad steer the menu and produce no clicks
+	pads->AxisMotion(3, PadAxis::RightX, 0);
+	pads->AxisMotion(3, PadAxis::LeftY, 0);
+	Press(PadButton::DPadRight);
+	EXPECT_EQ(calls.back(), std::make_pair(RadialEvent::Highlight, 2));
+	Press(PadButton::DPadUp);
+	EXPECT_EQ(calls.back(), std::make_pair(RadialEvent::Highlight, 1));
+	Press(PadButton::RightShoulder);
+	EXPECT_EQ(calls.back(), std::make_pair(RadialEvent::Page, 1));
+	Press(PadButton::LeftShoulder);
+	EXPECT_EQ(calls.back(), std::make_pair(RadialEvent::Page, -1));
+	Press(PadButton::A);
+	EXPECT_EQ(calls.back().first, RadialEvent::Activate);
+	Press(PadButton::B);
+	EXPECT_EQ(calls.back().first, RadialEvent::Back);
+	EXPECT_TRUE(events.empty());
+
+	// releasing the menu button hands over the highlighted wedge
+	pads->ButtonEvent(3, PadButton::X, false);
+	EXPECT_EQ(calls.back(), std::make_pair(RadialEvent::Release, 1));
+	ASSERT_TRUE(pads->RadialOpen()) << "the script decides whether a release closes the menu";
+
+	// pressing the menu button again closes it; its release does nothing more
+	size_t before = calls.size();
+	Press(PadButton::X);
+	ASSERT_EQ(calls.size(), before + 1);
+	EXPECT_EQ(calls.back().first, RadialEvent::Close);
+	EXPECT_FALSE(pads->RadialOpen());
+
+	// back to normal: A clicks again
+	Press(PadButton::A);
+	ASSERT_EQ(events.size(), 2u);
+	EXPECT_EQ(events[0].type, Event::MouseDown);
+}
+
+TEST_F(ControllerModeTest, RadialMenuReleasesButtonsHeldBeforeOpening)
+{
+	pads->SetRadialHandler([this](RadialEvent ev, int) {
+		if (ev == RadialEvent::Open) pads->SetRadialWedges(4);
+	});
+	pads->ButtonEvent(3, PadButton::A, true); // e.g. dragging a selection rectangle
+	Press(PadButton::X);
+	ASSERT_TRUE(pads->RadialOpen());
+	pads->ButtonEvent(3, PadButton::A, false);
+	ASSERT_EQ(events.size(), 2u);
+	EXPECT_EQ(events[1].type, Event::MouseUp) << "the click is not left stuck";
+
+	// a script that fails to open leaves the pad alone
+	pads->SetRadialWedges(0);
+	pads->SetRadialHandler([](RadialEvent, int) {});
+	Press(PadButton::X);
+	EXPECT_FALSE(pads->RadialOpen());
+	events.clear();
+	Press(PadButton::A);
+	EXPECT_EQ(events.size(), 2u);
+}
 }
 
 #endif

@@ -6,11 +6,12 @@
 # ACTION: what the button does; MODIFIED: what it does while a "modifier" button is held (* = same as ACTION).
 # Actions: click click_add cancel escape pause party_next party_prev select_all center_camera
 #          nav_up nav_down nav_left nav_right highlight modifier text_input none
+#          radial_menu (hold: radial quick menu, GUIScripts/RadialMenu.py)
 #          keymap:<row of keymap.2da>, e.g. keymap:Inventory, keymap:Cast_Spell, keymap:Quick_Save
                 ACTION              MODIFIED
 a               click               click_add
 b               cancel              escape
-x               keymap:Cast_Spell   keymap:Use_Item
+x               radial_menu         keymap:Cast_Spell
 y               keymap:Inventory    keymap:Character_Record
 back            keymap:Map          keymap:Journal
 guide           text_input          *

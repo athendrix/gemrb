@@ -16,6 +16,7 @@
 
 #include "Input/ControllerBindings.h"
 #include "Input/PadNavigation.h"
+#include "Input/RadialMenu.h"
 #include "Input/SeatMap.h"
 
 #include <array>
@@ -41,9 +42,25 @@ enum class PadAxis : uint8_t {
 	count
 };
 
+/** What the pad asks of the radial quick menu (GUIScripts/RadialMenu.py), see ControllerMode::RadialHandler. */
+enum class RadialEvent : uint8_t {
+	Open, // the menu button went down while the menu was closed
+	Release, // the menu button that opened the menu was released (arg: highlighted wedge or -1)
+	Highlight, // the stick or D-pad highlighted a wedge (arg: wedge)
+	Activate, // confirm the highlighted wedge (A)
+	Back, // previous ring, or close at the top (B)
+	Page, // turn the page of a long ring (arg: -1 / +1; LB / RB)
+	Close // close without picking (menu button pressed again, Escape)
+};
+
 class GEM_EXPORT ControllerMode {
 public:
 	using Dispatcher = std::function<void(Event&&)>;
+	/**
+	 * Receives the radial menu requests. The default runs the RadialMenu.py functions; the script answers
+	 * through SetRadialWedges() / SetRadialSelection() (GemRB.SetRadialMenu*). Tests replace it.
+	 */
+	using RadialHandler = std::function<void(RadialEvent, int arg)>;
 
 	struct Settings {
 		float deadZoneL = 0.15f; // fractions of full deflection
@@ -88,6 +105,17 @@ public:
 	void SetCursorPosition(SeatId, const Point&);
 	bool ModifierHeld(SeatId) const;
 
+	// radial quick menu
+	void SetRadialHandler(RadialHandler h) { radialHandler = std::move(h); }
+	/** The script opened a ring with `count` wedges (0 = the menu is closed). While open the pad drives the menu. */
+	void SetRadialWedges(int count);
+	/** The script highlighted a wedge itself (pointer hover), so D-pad steps continue from there. */
+	void SetRadialSelection(int index);
+	const RadialSelector& Radial() const { return radial; }
+	bool RadialOpen() const { return radial.IsOpen(); }
+	/** Where to centre the menu: the first selected party member on screen, else the middle of the game view. */
+	static Point RadialAnchor();
+
 	/** Interactive objects of the current area that are on screen, in screen coordinates (actors, doors, containers, regions). */
 	static std::vector<SnapTarget> CollectWorldTargets(const GameControl&);
 	/** Party slots (0-based) that LB/RB may select: alive members in the current area. */
@@ -110,6 +138,9 @@ private:
 	};
 
 	void RunAction(SeatId seat, const PadBinding&, bool down);
+	/** A button pressed while the menu is open: steers the menu by its base-layer binding (A, B, LB/RB, D-pad). */
+	void RadialButton(const PadBinding& base, const PadBinding& pressed);
+	void NotifyRadial(RadialEvent, int arg = 0);
 	void Dispatch(Event&& e) const;
 	void DispatchClick(SeatId seat, unsigned char mouseButton, bool down, int mod) const;
 	void DispatchKey(unsigned short key, bool down) const;
@@ -128,6 +159,9 @@ private:
 	std::map<InputDeviceId, DeviceState> devices;
 	std::vector<SeatState> seats;
 	tick_t lastUpdate = 0;
+	RadialSelector radial;
+	RadialHandler radialHandler;
+	bool radialPressOpened = false; // the menu button currently held opened the menu (its release picks)
 };
 
 }

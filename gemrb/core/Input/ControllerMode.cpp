@@ -67,8 +67,28 @@ void ControllerMode::Destroy()
 	instance.reset();
 }
 
+static void RunRadialScript(RadialEvent event, int arg)
+{
+	if (!core) return;
+	auto script = core->GetGUIScriptEngine();
+	if (!script) return;
+	static const char* const functions[] = { "OpenRadialMenu", "RadialButtonReleased", "RadialHighlight", "RadialActivate",
+						 "RadialBack", "RadialPage", "CloseRadialMenu" };
+	const char* fn = functions[static_cast<size_t>(event)];
+	switch (event) {
+		case RadialEvent::Release:
+		case RadialEvent::Highlight:
+		case RadialEvent::Page:
+			script->RunFunction("RadialMenu", fn, static_cast<long>(arg));
+			break;
+		default:
+			script->RunFunction("RadialMenu", fn);
+			break;
+	}
+}
+
 ControllerMode::ControllerMode(const Settings& s, Dispatcher d)
-	: settings(s), dispatcher(std::move(d)), seatMap(s.seats)
+	: settings(s), dispatcher(std::move(d)), seatMap(s.seats), radialHandler(RunRadialScript)
 {
 	seats.resize(static_cast<size_t>(seatMap.SeatCount()));
 	for (auto& seat : seats) {
@@ -192,6 +212,12 @@ void ControllerMode::ButtonEvent(InputDeviceId id, PadButton btn, bool down)
 	PadBinding binding;
 	if (down) {
 		binding = bindings.Lookup(btn, ModifierHeld(dev.seat));
+		if (dev.seat == 0 && radial.IsOpen() && binding.action != PadAction::RadialMenu && binding.action != PadAction::Modifier) {
+			// the open menu takes the face buttons, bumpers and D-pad; their release then does nothing
+			dev.pressedWith[idx] = PadBinding();
+			RadialButton(bindings.Lookup(btn, false), binding);
+			return;
+		}
 		dev.pressedWith[idx] = binding;
 	} else {
 		binding = std::move(dev.pressedWith[idx]);
@@ -247,6 +273,22 @@ void ControllerMode::RunAction(SeatId seat, const PadBinding& binding, bool down
 		case PadAction::Highlight:
 			EventMgr::SetModState(GEM_MOD_ALT, down);
 			return;
+		case PadAction::RadialMenu:
+			if (down) {
+				if (radial.IsOpen()) {
+					radialPressOpened = false;
+					NotifyRadial(RadialEvent::Close);
+				} else {
+					radialPressOpened = true;
+					NotifyRadial(RadialEvent::Open);
+					// the script answers with SetRadialWedges(); if it could not open, there is nothing to release
+					radialPressOpened = radial.IsOpen();
+				}
+			} else if (radialPressOpened) {
+				radialPressOpened = false;
+				if (radial.IsOpen()) NotifyRadial(RadialEvent::Release, radial.Selected());
+			}
+			return;
 		default:
 			break;
 	}
@@ -295,6 +337,61 @@ void ControllerMode::RunAction(SeatId seat, const PadBinding& binding, bool down
 			break;
 		default:
 			break;
+	}
+}
+
+void ControllerMode::NotifyRadial(RadialEvent event, int arg)
+{
+	if (radialHandler) radialHandler(event, arg);
+}
+
+void ControllerMode::SetRadialWedges(int count)
+{
+	radial.SetCount(count);
+	if (!radial.IsOpen()) radialPressOpened = false;
+}
+
+void ControllerMode::SetRadialSelection(int index)
+{
+	radial.SetSelected(index);
+}
+
+void ControllerMode::RadialButton(const PadBinding& base, const PadBinding& pressed)
+{
+	if (pressed.action == PadAction::Escape) {
+		NotifyRadial(RadialEvent::Close);
+		return;
+	}
+
+	int step = 0;
+	switch (base.action) {
+		case PadAction::Click:
+		case PadAction::ClickAdd:
+			NotifyRadial(RadialEvent::Activate);
+			break;
+		case PadAction::Cancel:
+		case PadAction::Escape:
+			NotifyRadial(RadialEvent::Back);
+			break;
+		case PadAction::PartyPrev:
+			NotifyRadial(RadialEvent::Page, -1);
+			break;
+		case PadAction::PartyNext:
+			NotifyRadial(RadialEvent::Page, 1);
+			break;
+		case PadAction::NavUp:
+		case PadAction::NavLeft:
+			step = -1; // counter-clockwise
+			break;
+		case PadAction::NavDown:
+		case PadAction::NavRight:
+			step = 1;
+			break;
+		default:
+			break; // everything else is ignored while the menu is open
+	}
+	if (step && radial.Step(step)) {
+		NotifyRadial(RadialEvent::Highlight, radial.Selected());
 	}
 }
 
@@ -439,6 +536,23 @@ std::vector<SnapTarget> ControllerMode::CollectWorldTargets(const GameControl& g
 	return targets;
 }
 
+Point ControllerMode::RadialAnchor()
+{
+	const GameControl* gc = core ? core->GetGameControl() : nullptr;
+	if (!gc) {
+		return core ? Point(core->config.Width / 2, core->config.Height / 2) : Point();
+	}
+	Region view = gc->ConvertRegionToScreen(Region(Point(), gc->Frame().size));
+	const Actor* pc = core->GetFirstSelectedPC(false);
+	const Game* game = core->GetGame();
+	if (pc && game && pc->GetCurrentArea() == game->GetCurrentArea()) {
+		Vec2f s = WorldToScreen(*gc, pc->Pos);
+		Point p(static_cast<int>(s.x), static_cast<int>(s.y));
+		if (view.PointInside(p)) return p;
+	}
+	return view.Center();
+}
+
 static void CollectControls(const View& view, std::vector<const Control*>& out)
 {
 	for (const View* sub : view.Subviews()) {
@@ -522,11 +636,23 @@ void ControllerMode::Update(tick_t now, const Size& screen)
 	}
 	float dt = lastUpdate ? static_cast<float>(now - lastUpdate) / 1000.0f : 0.0f;
 	lastUpdate = now;
-	if (dt <= 0 || seats.empty()) return;
+	if (seats.empty()) return;
 
 	// only seat 0 has a cursor and camera on screen for now
 	const SeatId seat = 0;
 	SeatState& state = SeatAt(seat);
+
+	if (radial.IsOpen()) {
+		// both sticks pick a wedge (the more deflected one wins); no cursor or camera meanwhile
+		state.cameraRemainder = Vec2f();
+		Vec2f left = SeatStick(seat, PadAxis::LeftX, PadAxis::LeftY, settings.deadZoneL);
+		Vec2f right = SeatStick(seat, PadAxis::RightX, PadAxis::RightY, settings.deadZoneR);
+		if (radial.Update(right.Length() >= left.Length() ? right : left)) {
+			NotifyRadial(RadialEvent::Highlight, radial.Selected());
+		}
+		return;
+	}
+	if (dt <= 0) return;
 
 	GameControl* gc = nullptr;
 	bool world = IsWorldFocused(gc);

@@ -61,6 +61,7 @@ enum class PadAction : uint8_t {
 	Modifier, // held: use the modifier layer of the bindings
 	TextInput, // open the soft keyboard
 	KeyMap, // run a keymap.2da function by name, given as the argument (e.g. "Inventory")
+	RadialMenu, // hold: open the radial quick menu (GUIScripts/RadialMenu.py); release picks the highlighted wedge
 	count
 };
 
