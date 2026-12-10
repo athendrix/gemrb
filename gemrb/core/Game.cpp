@@ -1727,6 +1727,11 @@ void Game::UpdateScripts()
 
 bool Game::SimulationTick()
 {
+	// everything that changes the game happens in here (S3): open the write window
+	SimulationWriteGuard::Scope window;
+	// player commands first, also while paused (they can unpause)
+	commands.ApplyDue(*this, RealTime);
+
 	GlobalTimer& timer = core->timer;
 	// fades and shakes advance also while paused, as they did with the wall clock
 	timer.SimTick();

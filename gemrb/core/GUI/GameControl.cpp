@@ -9,6 +9,7 @@
 #include "ie_stats.h"
 
 #include "CharAnimations.h"
+#include "Command.h"
 #include "DialogHandler.h"
 #include "DisplayMessage.h"
 #include "GUIScriptInterface.h"
@@ -254,34 +255,52 @@ void GameControl::ClearMouseState()
 	SetCursor(nullptr);
 }
 
+// player input reaches the game only as commands, applied at the next tick (fork/ARCHITECTURE.md, S3)
+static void SubmitCommand(Command cmd)
+{
+	Game* game = core->GetGame();
+	if (game) game->SubmitCommand(std::move(cmd));
+}
+
+// what a click that ends up doing nothing still did: stop the actor
+static void SubmitStop(const Actor* actor)
+{
+	Command cmd(CommandVerb::Stop);
+	cmd.actors.push_back(actor->GetGlobalID());
+	SubmitCommand(std::move(cmd));
+}
+
+// a script action for actor, aimed at target if given
+static Command ActionCommand(const Actor* actor, std::string action, uint32_t flags = 0, const Scriptable* target = nullptr)
+{
+	return Command::Action(actor->GetGlobalID(), std::move(action), flags, target ? target->GetGlobalID() : 0);
+}
+
 // generate an action to do the actual movement
 // only PST supports RunToPoint
-void GameControl::CreateMovement(Actor* actor, const Point& p, bool append, bool tryToRun) const
+void GameControl::CreateMovement(Actor* actor, const Point& p, bool append, bool tryToRun, uint32_t extraFlags) const
 {
-	Holder<Action> action;
 	tryToRun = tryToRun || AlwaysRun;
 
+	// SetDestination: just to force target reticle drawing if paused
+	Command cmd = ActionCommand(actor, {}, CommandFlag::SetDestination | extraFlags);
+	cmd.point = p;
 	if (append) {
-		action = GenerateAction(fmt::format("AddWayPoint([{}.{}])", p.x, p.y));
-		assert(action);
-	} else {
+		// replaces the actions, but keeps the path the waypoint is added to
+		cmd.text = fmt::format("AddWayPoint([{}.{}])", p.x, p.y);
+		cmd.flags |= CommandFlag::ClearPathKeep;
+	} else if (tryToRun && CanRun(actor)) {
 		//try running (in PST) only if not encumbered
-		if (tryToRun && CanRun(actor)) {
-			action = GenerateAction(fmt::format("RunToPoint([{}.{}])", p.x, p.y));
-		}
-
-		// check again because GenerateAction can fail (non PST)
-		if (!action) {
-			action = GenerateAction(fmt::format("MoveToPoint([{}.{}])", p.x, p.y));
-			if (overMe && overMe->Type == ST_TRAVEL) {
-				// gemrb extension to make travel through nearly blocked regions less painful
-				action->int0Parameter = MAX_TRAVELING_DISTANCE / 10; // empirical
-			}
+		cmd.text = fmt::format("RunToPoint([{}.{}])", p.x, p.y);
+	} else {
+		cmd.text = fmt::format("MoveToPoint([{}.{}])", p.x, p.y);
+		if (overMe && overMe->Type == ST_TRAVEL) {
+			// gemrb extension to make travel through nearly blocked regions less painful
+			cmd.flags |= CommandFlag::Int0;
+			cmd.ints[0] = MAX_TRAVELING_DISTANCE / 10; // empirical
 		}
 	}
-
-	actor->CommandActor(std::move(action), !append);
-	actor->Destination = p; // just to force target reticle drawing if paused
+	SubmitCommand(std::move(cmd));
 }
 
 // can we handle it (no movement impairments)?
@@ -1803,14 +1822,13 @@ Region GameControl::Viewport() const
 void GameControl::TryToAttack(Actor* source, const Actor* tgt) const
 {
 	if (source->GetStat(IE_SEX) == SEX_ILLUSION) return;
-	source->CommandActor(GenerateActionDirect("NIDSpecial3()", tgt));
+	SubmitCommand(ActionCommand(source, "NIDSpecial3()", 0, tgt));
 }
 
 //generate action code for source actor to try to defend a target
 void GameControl::TryToDefend(Actor* source, const Actor* tgt) const
 {
-	source->SetModal(Modal::None);
-	source->CommandActor(GenerateActionDirect("NIDSpecial4()", tgt));
+	SubmitCommand(ActionCommand(source, "NIDSpecial4()", CommandFlag::ClearModal, tgt));
 }
 
 // generate action code for source actor to try to pick pockets of a target (if an actor)
@@ -1818,7 +1836,6 @@ void GameControl::TryToDefend(Actor* source, const Actor* tgt) const
 // The -1 flag is a placeholder for dynamic target IDs
 void GameControl::TryToPick(Actor* source, const Scriptable* tgt) const
 {
-	source->SetModal(Modal::None);
 	std::string cmdString;
 	cmdString.reserve(20);
 	switch (tgt->Type) {
@@ -1837,7 +1854,7 @@ void GameControl::TryToPick(Actor* source, const Scriptable* tgt) const
 			Log(ERROR, "GameControl", "Invalid pick target of type {}", tgt->Type);
 			return;
 	}
-	source->CommandActor(GenerateActionDirect(std::move(cmdString), tgt));
+	SubmitCommand(ActionCommand(source, std::move(cmdString), CommandFlag::ClearModal, tgt));
 }
 
 //generate action code for source actor to try to disable trap (only trap type active regions)
@@ -1845,8 +1862,38 @@ void GameControl::TryToDisarm(Actor* source, const InfoPoint* tgt) const
 {
 	if (tgt->Type != ST_PROXIMITY) return;
 
-	source->SetModal(Modal::None);
-	source->CommandActor(GenerateActionDirect("RemoveTraps([-1])", tgt));
+	SubmitCommand(ActionCommand(source, "RemoveTraps([-1])", CommandFlag::ClearModal, tgt));
+}
+
+// the spell or item of the pending cast as action parameter overrides; false if the memorised
+// spell is gone
+bool GameControl::SetCastParameters(Command& cmd, const Actor* source, bool moreShots, bool aural) const
+{
+	if (spellOrItem >= 0) {
+		cmd.flags |= CommandFlag::ResRef;
+		if (spellIndex < 0) {
+			cmd.resref = spellName;
+		} else {
+			//spell casting at target
+			const CREMemorizedSpell* si = source->spellbook.GetMemorizedSpell(spellOrItem, spellSlot, spellIndex);
+			if (!si) return false;
+			cmd.resref = si->SpellResRef;
+		}
+		return true;
+	}
+
+	cmd.flags |= CommandFlag::Int0 | CommandFlag::Int1 | CommandFlag::Int2;
+	cmd.ints[0] = int32_t(spellSlot);
+	cmd.ints[1] = spellIndex;
+	cmd.ints[2] = UI_SILENT;
+	if (!aural) {
+		cmd.ints[2] |= UI_NOAURA;
+	}
+	//for multi-shot items like BG wand of lightning
+	if (moreShots) {
+		cmd.ints[2] |= UI_NOAURA | UI_NOCHARGE;
+	}
+	return true;
 }
 
 //generate action code for source actor to use item/cast spell on a point
@@ -1860,46 +1907,27 @@ void GameControl::TryToCast(Actor* source, const Point& tgt)
 		ResetTargetMode();
 		return; // not casting or using an own item
 	}
-	source->Stop();
 
 	spellCount--;
-	std::string tmp;
-	tmp.reserve(30);
+	// stop, then queue the cast
+	Command cmd = ActionCommand(source, {}, CommandFlag::StopFirst | CommandFlag::Append | CommandFlag::Point);
+	cmd.point = tgt;
 	if (spellOrItem >= 0) {
 		if (spellIndex < 0) {
-			tmp = "SpellPointNoDec(\"\",[0.0])";
+			cmd.text = "SpellPointNoDec(\"\",[0.0])";
 		} else {
-			tmp = "SpellPoint(\"\",[0.0])";
+			cmd.text = "SpellPoint(\"\",[0.0])";
 		}
 	} else {
 		//using item on target
-		tmp = "UseItemPoint(\"\",[0,0],0)";
+		cmd.text = "UseItemPoint(\"\",[0,0],0)";
 	}
-	Holder<Action> action = GenerateAction(std::move(tmp));
-	action->pointParameter = tgt;
-	if (spellOrItem >= 0) {
-		if (spellIndex < 0) {
-			action->resref0Parameter = spellName;
-		} else {
-			const CREMemorizedSpell* si;
-			//spell casting at target
-			si = source->spellbook.GetMemorizedSpell(spellOrItem, spellSlot, spellIndex);
-			if (!si) {
-				ResetTargetMode();
-				return;
-			}
-			action->resref0Parameter = si->SpellResRef;
-		}
-	} else {
-		action->int0Parameter = spellSlot;
-		action->int1Parameter = spellIndex;
-		action->int2Parameter = UI_SILENT;
-		//for multi-shot items like BG wand of lightning
-		if (spellCount) {
-			action->int2Parameter |= UI_NOAURA | UI_NOCHARGE;
-		}
+	if (!SetCastParameters(cmd, source, spellCount != 0, true)) {
+		SubmitStop(source);
+		ResetTargetMode();
+		return;
 	}
-	source->AddAction(std::move(action));
+	SubmitCommand(std::move(cmd));
 	if (!spellCount) {
 		ResetTargetMode();
 	}
@@ -1919,56 +1947,34 @@ void GameControl::TryToCast(Actor* source, const Actor* tgt)
 		ResetTargetMode();
 		return; //not casting or using an own item
 	}
-	source->Stop();
-
 	// cannot target spells on invisible or sanctuaried creatures
 	// invisible actors are invisible, so this is usually impossible by itself, but improved invisibility changes that
 	if (source != tgt && tgt->Untargetable(spellName, source)) {
+		SubmitStop(source);
 		displaymsg->DisplayConstantStringName(HCStrings::NoSeeNoCast, GUIColors::RED, source);
 		ResetTargetMode();
 		return;
 	}
 
 	spellCount--;
-	std::string tmp;
-	tmp.reserve(20);
+	// stop, then queue the cast
+	Command cmd = ActionCommand(source, {}, CommandFlag::StopFirst | CommandFlag::Append, tgt);
 	if (spellOrItem >= 0) {
 		if (spellIndex < 0) {
-			tmp = "NIDSpecial7()";
+			cmd.text = "NIDSpecial7()";
 		} else {
-			tmp = "NIDSpecial6()";
+			cmd.text = "NIDSpecial6()";
 		}
 	} else {
 		//using item on target
-		tmp = "NIDSpecial5()";
+		cmd.text = "NIDSpecial5()";
 	}
-	Holder<Action> action = GenerateActionDirect(std::move(tmp), tgt);
-	if (spellOrItem >= 0) {
-		if (spellIndex < 0) {
-			action->resref0Parameter = spellName;
-		} else {
-			const CREMemorizedSpell* si;
-			//spell casting at target
-			si = source->spellbook.GetMemorizedSpell(spellOrItem, spellSlot, spellIndex);
-			if (!si) {
-				ResetTargetMode();
-				return;
-			}
-			action->resref0Parameter = si->SpellResRef;
-		}
-	} else {
-		action->int0Parameter = spellSlot;
-		action->int1Parameter = spellIndex;
-		action->int2Parameter = UI_SILENT;
-		if (!aural) {
-			action->int2Parameter |= UI_NOAURA;
-		}
-		//for multi-shot items like BG wand of lightning
-		if (spellCount) {
-			action->int2Parameter |= UI_NOAURA | UI_NOCHARGE;
-		}
+	if (!SetCastParameters(cmd, source, spellCount != 0, aural)) {
+		SubmitStop(source);
+		ResetTargetMode();
+		return;
 	}
-	source->AddAction(std::move(action));
+	SubmitCommand(std::move(cmd));
 	if (!spellCount) {
 		ResetTargetMode();
 	}
@@ -1984,9 +1990,8 @@ void GameControl::TryToTalk(Actor* source, const Actor* tgt) const
 	//(non interactive demo)
 	//i found no fitting action which would emulate this kind of
 	// dialog initiation
-	source->SetModal(Modal::None);
-	dialoghandler->SetTarget(tgt); //this is a hack, but not so deadly
-	source->CommandActor(GenerateActionDirect("NIDSpecial1()", tgt));
+	// the dialogue target is set when the command applies (this is a hack, but not so deadly)
+	SubmitCommand(ActionCommand(source, "NIDSpecial1()", CommandFlag::ClearModal | CommandFlag::DialogTarget, tgt));
 }
 
 //generate action code for actor appropriate for the target mode when the target is a container
@@ -2011,8 +2016,7 @@ void GameControl::HandleContainer(Container* container, Actor* actor)
 	core->SetEventFlag(EF_RESETTARGET);
 
 	if (targetMode == TargetMode::Attack) {
-		std::string Tmp = fmt::format("BashDoor(\"{}\")", container->GetScriptName());
-		actor->CommandActor(GenerateAction(std::move(Tmp)));
+		SubmitCommand(ActionCommand(actor, fmt::format("BashDoor(\"{}\")", container->GetScriptName())));
 		return;
 	}
 
@@ -2027,9 +2031,10 @@ void GameControl::HandleContainer(Container* container, Actor* actor)
 		return;
 	}
 
-	container->AddTrigger(TriggerEntry(trigger_clicked, actor->GetGlobalID()));
-	core->SetCurrentContainer(actor, container);
-	actor->CommandActor(GenerateAction("UseContainer()"));
+	// the container gets clicked and opened when the command applies
+	Command cmd = ActionCommand(actor, "UseContainer()", CommandFlag::ClickTrigger | CommandFlag::OpenContainer);
+	cmd.target = container->GetGlobalID();
+	SubmitCommand(std::move(cmd));
 }
 
 //generate action code for actor appropriate for the target mode when the target is a door
@@ -2047,8 +2052,7 @@ void GameControl::HandleDoor(Door* door, Actor* actor)
 	core->SetEventFlag(EF_RESETTARGET);
 
 	if (targetMode == TargetMode::Attack) {
-		std::string Tmp = fmt::format("BashDoor(\"{}\")", door->GetScriptName());
-		actor->CommandActor(GenerateAction(std::move(Tmp)));
+		SubmitCommand(ActionCommand(actor, fmt::format("BashDoor(\"{}\")", door->GetScriptName())));
 		return;
 	}
 
@@ -2057,11 +2061,11 @@ void GameControl::HandleDoor(Door* door, Actor* actor)
 		return;
 	}
 
-	door->AddTrigger(TriggerEntry(trigger_clicked, actor->GetGlobalID()));
 	// internal gemrb toggle door action hack - should we use UseDoor instead?
-	auto toggle = GenerateAction("NIDSpecial9()");
-	toggle->int0Parameter = door->GetGlobalID();
-	actor->CommandActor(std::move(toggle));
+	Command toggle = ActionCommand(actor, "NIDSpecial9()", CommandFlag::ClickTrigger | CommandFlag::Int0);
+	toggle.target = door->GetGlobalID();
+	toggle.ints[0] = int32_t(door->GetGlobalID());
+	SubmitCommand(std::move(toggle));
 }
 
 //generate action code for actor appropriate for the target mode when the target is an active region (infopoint, trap or travel)
@@ -2082,53 +2086,38 @@ bool GameControl::HandleActiveRegion(InfoPoint* trap, Actor* actor, const Point&
 
 	switch (trap->Type) {
 		case ST_TRAVEL:
-			trap->AddTrigger(TriggerEntry(trigger_clicked, actor->GetGlobalID()));
-			actor->objects.LastMarked = trap->GetGlobalID();
-			//clear the go closer flag
-			trap->GetCurrentArea()->LastGoCloser = 0;
-			return false;
+			{
+				Command cmd(CommandVerb::ClickTravel);
+				cmd.actors.push_back(actor->GetGlobalID());
+				cmd.target = trap->GetGlobalID();
+				SubmitCommand(std::move(cmd));
+				return false;
+			}
 		case ST_TRIGGER:
-			// pst, eg. ar1500
-			if (!trap->GetDialog().IsEmpty()) {
-				trap->AddAction("Dialogue([PC])");
-				return true;
-			}
+			{
+				// its dialogue or script runs when the command applies (CommandApply.cpp)
+				Command cmd(CommandVerb::ClickTrigger);
+				cmd.actors.push_back(actor->GetGlobalID());
+				cmd.target = trap->GetGlobalID();
+				SubmitCommand(std::move(cmd));
 
-			// always display overhead text; totsc's ar0511 library relies on it
-			DisplayString(trap);
-
-			//the importer shouldn't load the script
-			//if it is unallowed anyway (though
-			//deactivated scripts could be reactivated)
-			//only the 'trapped' flag should be honoured
-			//there. Here we have to check on the
-			//reset trap and deactivated flags
-			if (trap->Scripts[0]) {
-				if (!(trap->Flags & TRAP_DEACTIVATED) && !(GetDialogueFlags() & DF_FREEZE_SCRIPTS)) {
-					trap->AddTrigger(TriggerEntry(trigger_clicked, actor->GetGlobalID()));
-					actor->objects.LastMarked = trap->GetGlobalID();
-					//directly feeding the event, even if there are actions in the queue
-					//trap->Scripts[0]->Update();
-					// FIXME
-					trap->ExecuteScript(1);
-					trap->ProcessActions();
+				// pst, eg. ar1500
+				if (!trap->GetDialog().IsEmpty()) {
+					return true;
 				}
-			}
 
-			// bleh, pst has this infopoint that needs to trigger, but covers two others that also do
-			if (trap->Flags & TRAP_SILENT) {
-				// recheck if there are other infopoints at this position
-				const Map* map = trap->GetCurrentArea();
-				InfoPoint* ip2 = map->TMap->GetInfoPoint(p, true);
-				DisplayString(ip2);
-			}
+				// always display overhead text; totsc's ar0511 library relies on it
+				DisplayString(trap);
 
-			if (trap->GetUsePoint()) {
-				std::string Tmp = fmt::format("TriggerWalkTo(\"{}\")", trap->GetScriptName());
-				actor->CommandActor(GenerateAction(std::move(Tmp)));
+				// bleh, pst has this infopoint that needs to trigger, but covers two others that also do
+				if (trap->Flags & TRAP_SILENT) {
+					// recheck if there are other infopoints at this position
+					const Map* map = trap->GetCurrentArea();
+					InfoPoint* ip2 = map->TMap->GetInfoPoint(p, true);
+					DisplayString(ip2);
+				}
 				return true;
 			}
-			return true;
 		default:;
 	}
 	return false;
@@ -2376,19 +2365,21 @@ void GameControl::PerformSelectedAction(const Point& p)
 	} else if (overMe->Type == ST_CONTAINER) {
 		HandleContainer(Scriptable::As<Container>(overMe), selectedActor);
 	} else if (overMe->Type == ST_TRAVEL && targetMode == TargetMode::None) {
-		ieDword exitID = overMe->GetGlobalID();
+		Command useExit(CommandVerb::UseExit);
+		useExit.target = overMe->GetGlobalID();
 		if (core->HasFeature(GFFlags::TEAM_MOVEMENT)) {
 			// pst forces everyone to travel (eg. ar0201 outside_portal)
 			int i = game->GetPartySize(false);
 			while (i--) {
-				game->GetPC(i, false)->UseExit(exitID);
+				useExit.actors.push_back(game->GetPC(i, false)->GetGlobalID());
 			}
 		} else {
 			size_t i = game->selected.size();
 			while (i--) {
-				game->selected[i]->UseExit(exitID);
+				useExit.actors.push_back(game->selected[i]->GetGlobalID());
 			}
 		}
+		if (!useExit.actors.empty()) SubmitCommand(std::move(useExit));
 		if (HandleActiveRegion(Scriptable::As<InfoPoint>(overMe), selectedActor, p)) {
 			core->SetEventFlag(EF_RESETTARGET);
 		}
@@ -2431,23 +2422,20 @@ void GameControl::CommandSelectedMovement(const Point& p, bool formation, bool a
 	for (size_t i = 0; i < party.size(); i++) {
 		Actor* actor = party[i];
 		// don't stop the party if we're just trying to add a waypoint
-		if (!append) {
-			actor->Stop();
-		}
+		uint32_t flags = append ? 0u : uint32_t(CommandFlag::StopFirst);
+		// don't trigger the travel region, so everyone can bunch up there and NIDSpecial2 can take over
+		if (doWorldMap) flags |= CommandFlag::PSTWorldMapping;
 
 		if (formation && party.size() > 1) {
-			CreateMovement(actor, formationPoints[i], append, tryToRun);
+			CreateMovement(actor, formationPoints[i], append, tryToRun, flags);
 		} else {
-			CreateMovement(actor, p, append, tryToRun);
+			CreateMovement(actor, p, append, tryToRun, flags);
 		}
-
-		// don't trigger the travel region, so everyone can bunch up there and NIDSpecial2 can take over
-		if (doWorldMap) actor->SetInternalFlag(IF_PST_WMAPPING, BitOp::OR);
 	}
 
 	// p is a searchmap travel region or a plain travel region in pst (matching several other criteria)
 	if (party[0]->GetCurrentArea()->GetCursor(p) == IE_CURSOR_TRAVEL || doWorldMap) {
-		party[0]->AddAction("NIDSpecial2()");
+		SubmitCommand(ActionCommand(party[0], "NIDSpecial2()", CommandFlag::Append));
 	}
 }
 

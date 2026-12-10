@@ -11,6 +11,7 @@
 
 #include "LiveGameFixture.h"
 
+#include "../../core/Command.h"
 #include "../../core/Game.h"
 #include "../../core/GameData.h"
 #include "../../core/GameScript/GameScript.h"
@@ -32,9 +33,11 @@ namespace GemRB {
 namespace DeterminismHarness {
 
 	/**
-	 * A command: at the start of tick `tick`, party member `pc` (party order) is given `action`.
-	 * With a target (a scripting name in the party member's area), the action is aimed at that
-	 * actor directly, as the GUI does for clicks (e.g. "NIDSpecial3()" is the attack click).
+	 * A scripted command: at the start of tick `tick` (counted from the run's start), party
+	 * member `pc` (party order) is given `action`. With a target (a scripting name in the party
+	 * member's area), the action is aimed at that actor directly, as the GUI does for clicks
+	 * (e.g. "NIDSpecial3()" is the attack click). The harness turns it into a GemRB::Command
+	 * (an Action verb) queued for that tick: the game applies it like player input.
 	 */
 	struct Command {
 		unsigned int tick;
@@ -58,6 +61,16 @@ namespace DeterminismHarness {
 		unsigned int msPerFrame = 0;
 		// runs on the freshly loaded game, before the first tick
 		std::function<void(Game*)> setup;
+		// player input between two ticks (after the frames of the previous one): submits
+		// commands like the GUI does; tick is the one that just ran (0 before the first)
+		std::function<void(Game*, unsigned int tick)> input;
+		// already stamped commands inserted after loading (a replay of a recorded run)
+		std::vector<GemRB::Command> replay;
+		// receives every command as the game applies it (record)
+		std::vector<GemRB::Command>* record = nullptr;
+		// S3: the state must not change between ticks (frames and input only submit commands):
+		// the hash after a tick must equal the hash right before the next one
+		bool verifyBetweenTicks = false;
 	};
 
 	struct Checkpoint {
@@ -114,18 +127,32 @@ namespace DeterminismHarness {
 		}
 	}
 
+	/** Queues cmd for the coming tick, as stamped elsewhere (a scripted or replayed command). */
+	inline void InsertNow(Game* game, GemRB::Command cmd)
+	{
+		cmd.tick = game->RealTime;
+		cmd.sequence = uint32_t(game->GetCommandQueue().Pending());
+		game->GetCommandQueue().Insert(std::move(cmd));
+	}
+
 	/**
 	 * One simulation tick. The harness plays a player who never pauses and at once dismisses
-	 * whatever pauses the game for the GUI (script pauses for text screens and the like).
+	 * whatever pauses the game for the GUI (script pauses for text screens and the like): an
+	 * unpause command for this tick.
 	 */
 	inline void Tick(Game* game)
 	{
-		game->SetPaused(false);
+		if (game->IsPaused()) {
+			GemRB::Command unpause(CommandVerb::Pause);
+			unpause.ints[1] = PF_QUIET | PF_FORCED;
+			unpause.seat = 255; // the harness' own seat: after the players' commands
+			InsertNow(game, std::move(unpause));
+		}
 		game->SimulationTick();
 	}
 
 	/** Runs scenario on a fresh demo game; afterTick, if given, sees every tick's end. */
-	inline std::vector<Checkpoint> Run(const Scenario& scenario, const std::function<void(unsigned int)>& afterTick = nullptr)
+	inline std::vector<Checkpoint> Run(const Scenario& scenario, const std::function<void(unsigned int)>& afterTickFn = nullptr)
 	{
 		std::vector<Checkpoint> checkpoints;
 		Game* game = LoadDemoGame();
@@ -144,8 +171,30 @@ namespace DeterminismHarness {
 			checkpoints.push_back(std::move(cp));
 		};
 
+		CommandQueue& queue = game->GetCommandQueue();
+		for (const GemRB::Command& cmd : scenario.replay) {
+			queue.Insert(cmd);
+		}
+		if (scenario.record) {
+			queue.recorder = [&scenario](const GemRB::Command& cmd) {
+				scenario.record->push_back(cmd);
+			};
+		}
+
 		record(0);
+		uint64_t afterTick = 0;
+		auto verify = [&](unsigned int tick) {
+			if (!scenario.verifyBetweenTicks || tick == 1) return;
+			uint64_t before = ComputeStateHash(*game);
+			if (before != afterTick) {
+				ADD_FAILURE() << "the state changed between ticks " << tick - 1 << " and " << tick;
+			}
+		};
+		if (scenario.input) {
+			scenario.input(game, 0);
+		}
 		for (unsigned int tick = 1; tick <= scenario.ticks; ++tick) {
+			verify(tick);
 			for (const Command& cmd : scenario.commands) {
 				if (cmd.tick != tick) continue;
 				Actor* pc = game->GetPC(cmd.pc, false);
@@ -153,19 +202,21 @@ namespace DeterminismHarness {
 					ADD_FAILURE() << "no party member " << cmd.pc << " for " << cmd.action;
 					continue;
 				}
-				if (cmd.target.empty()) {
-					pc->CommandActor(GenerateAction(cmd.action));
-					continue;
+				const Actor* target = nullptr;
+				if (!cmd.target.empty()) {
+					target = pc->GetCurrentArea()->GetActor(ieVariable(cmd.target), 0);
+					if (!target) {
+						ADD_FAILURE() << "no target " << cmd.target << " for " << cmd.action;
+						continue;
+					}
 				}
-				Actor* target = pc->GetCurrentArea()->GetActor(ieVariable(cmd.target), 0);
-				if (!target) {
-					ADD_FAILURE() << "no target " << cmd.target << " for " << cmd.action;
-					continue;
-				}
-				pc->CommandActor(GenerateActionDirect(cmd.action, target));
+				InsertNow(game, GemRB::Command::Action(pc->GetGlobalID(), cmd.action, 0, target ? target->GetGlobalID() : 0));
 			}
 
 			Tick(game);
+			if (scenario.verifyBetweenTicks) {
+				afterTick = ComputeStateHash(*game);
+			}
 
 			for (unsigned int frame = 0; frame < scenario.framesPerTick; ++frame) {
 				if (scenario.msPerFrame) {
@@ -174,8 +225,11 @@ namespace DeterminismHarness {
 				PresentFrame(game);
 			}
 
-			if (afterTick) {
-				afterTick(tick);
+			if (afterTickFn) {
+				afterTickFn(tick);
+			}
+			if (scenario.input) {
+				scenario.input(game, tick);
 			}
 			if (scenario.hashEveryTick) {
 				ComputeStateHash(*game);

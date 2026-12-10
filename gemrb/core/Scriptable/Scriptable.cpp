@@ -226,30 +226,35 @@ void Scriptable::TickScripting()
 		needsUpdate = true;
 		InternalFlags &= ~IF_FORCEUPDATE;
 	}
-	// also force it for on-screen actors
-	// but only if the place was already explored, so scrolling over the black void does not activate
-	Region vp = core->GetGameControl()->Viewport();
-	bool explored = [&actor](const Map* map, const Point& pos) {
+	// also force it for actors the party sees (the original: on-screen actors), but only if
+	// the place was already explored. Party sight, not the local viewport, so every peer of a
+	// replicated game agrees (fork/ARCHITECTURE.md, S3); the visible fog is recomputed from the
+	// party every tick (Map::UpdateFog()).
+	// fogTest checks all four corners, since actors can be bigger than a fog cell
+	// SimRegion(): DrawingRegion() changes only when drawn (fork/ARCHITECTURE.md, S2)
+	auto fogTest = [&actor, this](bool (Map::*uncovered)(const Point&) const) {
+		const Map* map = area;
 		if (!map) return true;
-		if (!actor) return map->IsExplored(pos); // limit also by circle size?
-		// check all four corners, since actors can be bigger than a fog cell
-		// SimRegion(): DrawingRegion() changes only when drawn (fork/ARCHITECTURE.md, S2)
+		if (!actor) return (map->*uncovered)(Pos); // limit also by circle size?
 		Region rgn = actor->SimRegion();
 		Point vert = rgn.Maximum();
-		if (map->IsExplored(vert)) return true;
+		if ((map->*uncovered)(vert)) return true;
 		vert.y = rgn.y;
-		if (map->IsExplored(vert)) return true;
+		if ((map->*uncovered)(vert)) return true;
 		vert.x = rgn.x;
-		if (map->IsExplored(vert)) return true;
+		if ((map->*uncovered)(vert)) return true;
 		vert.y = rgn.y + rgn.h;
-		if (map->IsExplored(vert)) return true;
+		if ((map->*uncovered)(vert)) return true;
 		return false;
-	}(area, Pos);
-	if (!needsUpdate && vp.PointInside(Pos) && explored) {
+	};
+	bool explored = fogTest(&Map::IsExplored);
+	bool seen = fogTest(&Map::IsVisible);
+	if (!needsUpdate && seen && explored) {
 		needsUpdate = true;
 	}
 
-	// a ~neutral actor that is hidden or scrolled off-screen skips full AI this tick
+	// a ~neutral actor that is hidden or out of the party's sight (the original: scrolled
+	// off-screen) skips full AI this tick
 	// this was lifted from iwd2 for bg1 (Drizzt and gnolls in ar4200 should remain calm until encountered)
 	// bg2 on the other hand doesn't seem to use this (RE + ar0602 lesser flesh golems should activate on alarm even if unexplored)
 	if (actor && !core->HasFeature(GFFlags::START_ACTIVE)) {
@@ -257,7 +262,7 @@ void Scriptable::TickScripting()
 		bool forced = actor->GetSafeStat(IE_MC_FLAGS) & MC_IGNORE_INHIBIT_AI || actor->GetSafeStat(IE_ENABLEOFFSCREENAI);
 		if (!forced) {
 			Actor::stat_t ea = actor->GetSafeStat(IE_EA);
-			if (ea > EA_CONTROLLABLE && ea < EA_EVILCUTOFF && (!explored || !actor->SimRegion().IntersectsRegion(vp))) {
+			if (ea > EA_CONTROLLABLE && ea < EA_EVILCUTOFF && (!explored || !seen)) {
 				return;
 			}
 		}
@@ -389,6 +394,7 @@ void Scriptable::AddAction(std::string actStr)
 
 void Scriptable::AddAction(Holder<Action> aC)
 {
+	SimulationWriteGuard::Note("Scriptable::AddAction");
 	if (!aC) {
 		Log(WARNING, "Scriptable", "AA: NULL action encountered for {}!", scriptName);
 		return;
@@ -425,6 +431,7 @@ void Scriptable::AddAction(Holder<Action> aC)
 
 void Scriptable::AddActionInFront(Holder<Action> aC)
 {
+	SimulationWriteGuard::Note("Scriptable::AddActionInFront");
 	if (!aC) {
 		Log(WARNING, "Scriptable", "AAIF: null action encountered for {}!", scriptName);
 		return;
@@ -451,6 +458,7 @@ Holder<Action> Scriptable::PopNextAction()
 // clear all actions, unless some are marked to be preserved
 void Scriptable::ClearActions(int skipFlags)
 {
+	SimulationWriteGuard::Note("Scriptable::ClearActions");
 	// clear dialog target if it was us that wanted to talk
 	// this is here just to clear the target reticle back to a circle
 	if (CurrentAction && CurrentAction->actionID == 70) { // NIDSpecial1

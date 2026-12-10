@@ -14,6 +14,7 @@
 #include "ActorMgr.h"
 #include "ArchiveImporter.h"
 #include "Calendar.h"
+#include "Command.h"
 #include "DataFileMgr.h"
 #include "Debug.h"
 #include "Determinism.h"
@@ -743,6 +744,11 @@ void Interface::HandleEvents()
 	if (EventFlag & EF_SELECTION) {
 		EventFlag &= ~EF_SELECTION;
 		guiscript->RunFunction("GUICommonWindows", "SelectionChanged", false);
+	}
+
+	if (EventFlag & EF_COMMANDS) {
+		EventFlag &= ~EF_COMMANDS;
+		guiscript->RunFunction("GUICommonWindows", "CommandsApplied", false);
 	}
 
 	if (EventFlag & EF_UPDATEANIM) {
@@ -1955,19 +1961,10 @@ void Interface::HandleGUIBehaviour(GameControl* gc)
 			// TODO: this seems to never be called? (EndDialog is called from elsewhere instead)
 			gc->dialoghandler->EndDialog();
 		} else if ((int) var != -3) {
-			if ((int) var == -1) {
-				guiscript->RunFunction("GUIWORLD", "DialogStarted");
-			}
-			gc->dialoghandler->DialogChoose(var);
-			if (!(gc->GetDialogueFlags() & (DF_OPENCONTINUEWINDOW | DF_OPENENDWINDOW)))
-				guiscript->RunFunction("GUIWORLD", "NextDialogState");
-
-			// the last node of a dialog can have a new-dialog action! don't interfere in that case
-			ieDword newvar = vars.Get("DialogChoose", 0);
-
-			if (var == (ieDword) -1 || newvar != (ieDword) -1) {
-				vars.Set("DialogChoose", -3);
-			}
+			// the choice is a command applied at the next tick (ApplyDialogChoice()); taken
+			// now, so it is submitted once
+			vars.Set("DialogChoose", -3);
+			SubmitDialogChoice(int(var));
 		}
 		if (flg & DF_OPENCONTINUEWINDOW) {
 			guiscript->RunFunction("GUIWORLD", "OpenContinueMessageWindow");
@@ -2019,7 +2016,7 @@ void Interface::AskAndExit()
 	}
 
 	if (game && !askExit) {
-		SetPause(PauseState::On);
+		RequestPause(PauseState::On);
 		vars.Set("AskAndExit", 1);
 
 		guiscript->RunFunction("GUIOPT", "OpenQuitMsgWindow");
@@ -4060,10 +4057,71 @@ int Interface::GetWisdomBonus(int column, int value) const
 PauseState Interface::TogglePause() const
 {
 	const GameControl* gc = GetGameControl();
-	if (!gc) return PauseState::Off;
-	PauseState pause = (PauseState) ((gc->GetDialogueFlags() & DF_FREEZE_SCRIPTS) == 0);
-	if (SetPause(pause)) return pause;
-	return (PauseState) ((gc->GetDialogueFlags() & DF_FREEZE_SCRIPTS) > 0);
+	if (!gc || !game) return PauseState::Off;
+	bool paused = IsPauseRequested();
+	// no soft pause in cutscenes and dialog (SetPause() would refuse it)
+	if (InCutSceneMode()) return PauseState(paused);
+	PauseState pause = PauseState(!paused);
+	RequestPause(pause);
+	return pause;
+}
+
+bool Interface::IsPauseRequested() const
+{
+	if (!game) return false;
+	// the state after the pause commands still waiting for their tick
+	bool paused = game->IsPaused();
+	for (const Command& cmd : game->GetCommandQueue().PendingCommands()) {
+		if (cmd.verb == CommandVerb::Pause) paused = cmd.ints[0] != 0;
+	}
+	return paused;
+}
+
+bool Interface::RequestPause(PauseState pause, int flags) const
+{
+	if (!game) return false;
+	Command cmd(CommandVerb::Pause);
+	cmd.ints[0] = pause == PauseState::On;
+	cmd.ints[1] = flags;
+	game->SubmitCommand(std::move(cmd));
+	return true;
+}
+
+void Interface::SubmitDialogChoice(int choice, bool guiFollowUp) const
+{
+	const GameControl* gc = GetGameControl();
+	if (!game || !gc || !gc->dialoghandler) return;
+	Command cmd(CommandVerb::DialogChoose);
+	cmd.ints[0] = choice;
+	cmd.ints[1] = int(gc->dialoghandler->GetChoiceSerial());
+	cmd.ints[2] = guiFollowUp;
+	game->SubmitCommand(std::move(cmd));
+}
+
+bool Interface::ApplyDialogChoice(int choice, unsigned int serial, bool guiFollowUp)
+{
+	GameControl* gc = GetGameControl();
+	if (!gc || !gc->dialoghandler || !(gc->GetDialogueFlags() & DF_IN_DIALOG)) return false;
+	// made for a dialogue state that is no longer shown (a double click, a peer's late choice)
+	if (serial != gc->dialoghandler->GetChoiceSerial()) return false;
+
+	if (!guiFollowUp) {
+		gc->dialoghandler->DialogChoose(ieDword(choice));
+		return true;
+	}
+	if (choice == -1 && guiscript) {
+		guiscript->RunFunction("GUIWORLD", "DialogStarted");
+	}
+	gc->dialoghandler->DialogChoose(ieDword(choice));
+	if (guiscript && !(gc->GetDialogueFlags() & (DF_OPENCONTINUEWINDOW | DF_OPENENDWINDOW))) {
+		guiscript->RunFunction("GUIWORLD", "NextDialogState");
+	}
+	// the last node of a dialog can have a new-dialog action (it sets -1 again)! don't
+	// interfere in that case; opening resets it, as the choice was taken at submission
+	if (choice == -1) {
+		vars.Set("DialogChoose", -3);
+	}
+	return true;
 }
 
 bool Interface::SetPause(PauseState pause, int flags) const

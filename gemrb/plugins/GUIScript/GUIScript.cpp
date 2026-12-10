@@ -7,6 +7,7 @@
 #include "ie_stats.h"
 
 #include "CharAnimations.h"
+#include "Command.h"
 #include "DataFileMgr.h"
 #include "DisplayMessage.h"
 #include "EffectQueue.h"
@@ -256,6 +257,29 @@ static int SetCreatureStat(Actor* actor, unsigned int StatID, stat_t StatValue, 
 	}
 	actor->CreateDerivedStats();
 	return 1;
+}
+
+// Player changes of the game are commands, applied at the start of the next simulation tick
+// (fork/ARCHITECTURE.md, S3); the GUI refreshes when they have applied (EF_COMMANDS). Without
+// a running game (character generation before the game starts) no tick would apply them, so
+// they apply at once.
+static void SubmitPlayerCommand(Command cmd)
+{
+	Game* game = core->GetGame();
+	if (!game) return;
+	if (!core->GetGameControl()) {
+		ApplyCommand(*game, cmd);
+		return;
+	}
+	game->SubmitCommand(std::move(cmd));
+}
+
+static Command ActorCommand(CommandVerb verb, const Actor* actor, int32_t i0 = 0, int32_t i1 = 0, int32_t i2 = 0, int32_t i3 = 0)
+{
+	Command cmd(verb);
+	cmd.actors.push_back(actor->GetGlobalID());
+	cmd.ints = { i0, i1, i2, i3 };
+	return cmd;
 }
 
 PyDoc_STRVAR(GemRB_GetGameString__doc,
@@ -4986,14 +5010,14 @@ static PyObject* GemRB_GameSetFormation(PyObject* /*self*/, PyObject* args)
 	PARSE_ARGS(args, "H|i", &Formation, &Which);
 	GET_GAME();
 
-	if (Which < 0) {
-		game->WhichFormation = Formation; // an index, not actual formation
-	} else {
-		if (Which > 4) {
-			return nullptr;
-		}
-		game->Formations[Which] = Formation;
+	if (Which > 4) {
+		return nullptr;
 	}
+	// Which < 0: Formation is an index, not an actual formation
+	Command cmd(CommandVerb::SetFormation);
+	cmd.ints[0] = Which < 0 ? -1 : Which;
+	cmd.ints[1] = Formation;
+	SubmitPlayerCommand(std::move(cmd));
 
 	Py_RETURN_NONE;
 }
@@ -6007,7 +6031,10 @@ static PyObject* GemRB_GameSwapPCs(PyObject* /*self*/, PyObject* args)
 	PARSE_ARGS(args, "II", &PC1, &PC2);
 	GET_GAME();
 
-	game->SwapPCs(PC1, PC2);
+	Command cmd(CommandVerb::SwapPCs);
+	cmd.ints[0] = int32_t(PC1);
+	cmd.ints[1] = int32_t(PC2);
+	SubmitPlayerCommand(std::move(cmd));
 
 	Py_RETURN_NONE;
 }
@@ -10316,10 +10343,16 @@ static PyObject* GemRB_GamePause(PyObject* /*self*/, PyObject* args)
 			break;
 		case PauseState::Off:
 		case PauseState::On:
-			core->SetPause(pause, quiet);
-			// fall through
+			// a command: the pause changes at the next tick (no soft pause in cutscenes)
+			if (!(quiet & PF_FORCED) && core->InCutSceneMode()) {
+				ret = gc->GetDialogueFlags() & DF_FREEZE_SCRIPTS;
+			} else {
+				core->RequestPause(pause, quiet);
+				ret = pause == PauseState::On;
+			}
+			break;
 		default:
-			ret = gc->GetDialogueFlags() & DF_FREEZE_SCRIPTS;
+			ret = core->IsPauseRequested();
 	}
 	RETURN_BOOL(ret);
 }
@@ -10909,18 +10942,8 @@ static PyObject* GemRB_ClearActions(PyObject* /*self*/, PyObject* args)
 	GET_GAME();
 	GET_ACTOR_GLOBAL();
 
-	if (actor->GetInternalFlag() & IF_NOINT) {
-		Log(MESSAGE, "GuiScript", "Cannot break action!");
-		Py_RETURN_NONE;
-	}
-	// The movement state, not path emptiness: an actor awaiting a path holds none yet and would
-	// otherwise look idle here. See Scriptable::InMove.
-	if (!actor->HasMovementInProgress() && !actor->Modal.State && !actor->objects.LastTarget && actor->objects.LastTargetPos.IsInvalid() && !actor->objects.LastSpellTarget) {
-		Log(MESSAGE, "GuiScript", "No breakable action!");
-		Py_RETURN_NONE;
-	}
-	actor->Stop(); //stop pending action involved walking
-	actor->SetModal(Modal::None); // stop modal actions
+	// stop a breakable action and modal actions (checked when it applies)
+	SubmitPlayerCommand(ActorCommand(CommandVerb::Stop, actor, 1, 1));
 	Py_RETURN_NONE;
 }
 
@@ -10986,9 +11009,10 @@ static PyObject* GemRB_SetupQuickSpell(PyObject* /*self*/, PyObject* args)
 		return RuntimeError("Invalid parameter! Spell not found!\n");
 	}
 
-	assert(slot >= 0);
-	actor->PCStats->QuickSpells[slot] = spelldata.spellName;
-	actor->PCStats->QuickSpellBookType[slot] = static_cast<ieByte>(type);
+	if (slot < 0 || size_t(slot) >= actor->PCStats->QuickSpells.size()) {
+		return RuntimeError("Invalid quick spell slot!");
+	}
+	SubmitPlayerCommand(ActorCommand(CommandVerb::SetupQuickSpell, actor, slot, which, type));
 
 	return PyLong_FromLong(spelldata.Target);
 }
@@ -11024,12 +11048,10 @@ static PyObject* GemRB_SetupQuickSlot(PyObject* /*self*/, PyObject* args)
 
 	if (!actor->PCStats) {
 		RuntimeError(fmt::format("{} is not a creature with a custom action bar!", fmt::WideToChar { actor->GetName() }));
-	} else if (qslotID == -1) {
-		actor->InitButtons(actor->GetActiveClass(), true);
-	} else if (qslotID < 0 || qslotID > 11) {
+	} else if (qslotID != -1 && (qslotID < 0 || qslotID > 11)) {
 		RuntimeError("Quick slot ID should be between 0-11!");
 	} else {
-		actor->PCStats->QSlots[qslotID] = actor->Gemrb2IWD2Qslot(actionIdx, qslotID);
+		SubmitPlayerCommand(ActorCommand(CommandVerb::SetupQuickSlot, actor, qslotID, actionIdx));
 	}
 	Py_RETURN_NONE;
 }
@@ -11076,10 +11098,7 @@ static PyObject* GemRB_SetupQuickItemSlot(PyObject* /*self*/, PyObject* args)
 	if (translation) {
 		slot = static_cast<ieWord>(core->QuerySlot(slot));
 	}
-	// recache info for potentially changed ammo or weapon ability
-	actor->inventory.SetEquipped(static_cast<ieWordSigned>(actor->inventory.GetEquipped()), headerIndex); // reset EquippedHeader
-	actor->SetupQuickSlot(qslotID, slot, headerIndex);
-	actor->inventory.CacheAllWeaponInfo(); // needs to happen after SetupQuickSlot, so QuickWeaponHeaders is updated already
+	SubmitPlayerCommand(ActorCommand(CommandVerb::SetupQuickItemSlot, actor, qslotID, slot, headerIndex));
 	Py_RETURN_NONE;
 }
 
@@ -11104,7 +11123,6 @@ Optionally sets the used ability.\n\
 static PyObject* GemRB_SetEquippedQuickSlot(PyObject* /*self*/, PyObject* args)
 {
 	int slot;
-	int dummy;
 	int globalID;
 	int ability = -1;
 	PARSE_ARGS(args, "ii|i", &globalID, &slot, &ability);
@@ -11112,38 +11130,7 @@ static PyObject* GemRB_SetEquippedQuickSlot(PyObject* /*self*/, PyObject* args)
 	GET_GAME();
 	GET_ACTOR_GLOBAL();
 
-	const CREItem* item = actor->inventory.GetUsedWeapon(false, dummy);
-	if (item && (item->Flags & IE_INV_ITEM_CURSED)) {
-		displaymsg->DisplayConstantString(HCStrings::Cursed, GUIColors::WHITE);
-		Py_RETURN_NONE;
-	}
-
-	// for iwd2 we also need to take care of the paired slot
-	// otherwise we'll happily draw a bow and a shield in the same hand
-	bool reequip = false;
-	if (core->HasFeature(GFFlags::HAS_WEAPON_SETS) && actor->PCStats) {
-		// unequip the old one, reequip the new one, if any
-		reequip = true;
-		int shieldSlot = actor->inventory.GetShieldSlot();
-
-		if (!actor->inventory.IsSlotEmpty(shieldSlot)) {
-			if (actor->inventory.UnEquipItem(shieldSlot, false)) {
-				actor->SetUsedShield({}, IE_ANI_WEAPON_INVALID);
-			}
-		}
-	}
-
-	HCStrings ret = actor->SetEquippedQuickSlot(slot, ability);
-	if (ret == HCStrings::count) {
-		// set up the (new) offhand slot again
-		if (reequip) {
-			int shieldSlot = actor->inventory.GetShieldSlot();
-			if (shieldSlot != -1) actor->inventory.EquipItem(shieldSlot);
-		}
-	} else {
-		// error occurred
-		displaymsg->DisplayConstantString(ret, GUIColors::WHITE);
-	}
+	SubmitPlayerCommand(ActorCommand(CommandVerb::SetEquippedQuickSlot, actor, slot, ability));
 
 	Py_RETURN_NONE;
 }
@@ -11284,11 +11271,12 @@ static PyObject* GemRB_SetModalState(PyObject* /*self*/, PyObject* args)
 	GET_GAME();
 	GET_ACTOR_GLOBAL();
 
-	actor->SetModal((Modal) state, false);
-	actor->SetModalSpell((Modal) state, ResRefFromPy(spell));
-	if (actor->ModalSpellSkillCheck()) {
-		actor->ApplyModal(actor->Modal.Spell); // force immediate effect
+	if (state < 0 || state >= int(Modal::count)) {
+		return RuntimeError("Invalid modal state!");
 	}
+	Command cmd = ActorCommand(CommandVerb::SetModal, actor, state, 0);
+	cmd.resref = ResRefFromPy(spell);
+	SubmitPlayerCommand(std::move(cmd));
 
 	Py_RETURN_NONE;
 }
@@ -11423,7 +11411,11 @@ static PyObject* GemRB_SpellCast(PyObject* /*self*/, PyObject* args)
 			//reset the cursor
 			gc->ResetTargetMode();
 			//this is always instant casting without spending the spell
-			core->ApplySpell(spelldata.spellName, actor, actor, 0);
+			{
+				Command cmd = ActorCommand(CommandVerb::ApplySpell, actor);
+				cmd.resref = spelldata.spellName;
+				SubmitPlayerCommand(std::move(cmd));
+			}
 			break;
 		case TARGET_AREA:
 			gc->SetupCasting(spelldata.spellName, spelldata.type, spelldata.level, spelldata.slot, GA_POINT | GA_NO_DEAD, spelldata.TargetNumber);
@@ -11572,7 +11564,7 @@ static PyObject* GemRB_UseItem(PyObject* /*self*/, PyObject* args)
 			break;
 		case TARGET_NONE:
 			gc->ResetTargetMode();
-			actor->UseItem(itemdata.slot, static_cast<int>(itemdata.headerindex), nullptr, flags);
+			SubmitPlayerCommand(ActorCommand(CommandVerb::UseItem, actor, int32_t(itemdata.slot), int32_t(itemdata.headerindex), flags));
 			break;
 		case TARGET_AREA:
 			gc->SetupItemUse(itemdata.slot, itemdata.headerindex, GA_POINT | GA_NO_DEAD, itemdata.TargetNumber);

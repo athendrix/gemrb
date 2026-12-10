@@ -362,6 +362,18 @@ def SelectionChanged ():
 	MenuWindow.UpdateMenuWindowControls ()
 	return
 
+def CommandsApplied ():
+	"""Ran after player commands changed the game (they apply at the next tick, not at once)."""
+	from PortraitWindow import UpdatePortraitWindow
+	import ActionsWindow
+
+	UpdatePortraitWindow ()
+	if SelectionChangeHandler:
+		SelectionChangeHandler ()
+	else:
+		ActionsWindow.UpdateActionsWindow ()
+	return
+
 def OpenWaitForDiscWindow (disc_num):
 	global DiscWindow
 

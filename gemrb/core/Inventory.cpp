@@ -527,6 +527,7 @@ unsigned int Inventory::DestroyItem(const ResRef& resref, ieDword flags, ieDword
 
 CREItem* Inventory::RemoveItem(unsigned int slot, unsigned int count)
 {
+	SimulationWriteGuard::Note("Inventory::RemoveItem");
 	CREItem* item;
 
 	if (slot >= Slots.size()) {
@@ -583,6 +584,7 @@ int Inventory::RemoveItem(const ResRef& resref, unsigned int flags, CREItem** re
 
 void Inventory::SetSlotItem(CREItem* item, unsigned int slot)
 {
+	SimulationWriteGuard::Note("Inventory::SetSlotItem");
 	if (slot >= Slots.size()) {
 		InvalidSlot(slot);
 	}

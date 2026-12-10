@@ -35,6 +35,8 @@ public:
 	bool InitDialog(Scriptable* speaker, Scriptable* target, const ResRef& dlgref, ieDword si = -1);
 	void EndDialog(bool try_to_break = false);
 	bool DialogChoose(unsigned int choose);
+	/** Changes whenever the dialogue shows another state: a choice command names the serial it was made at. */
+	unsigned int GetChoiceSerial() const noexcept { return choiceSerial; }
 
 private:
 	/** this function safely retrieves an Actor by ID */
@@ -51,6 +53,7 @@ private:
 	ScriptID originalTargetID = 0;
 
 	int initialState = -1;
+	unsigned int choiceSerial = 0;
 	Point prevViewPortLoc;
 
 	std::array<JournalSection, 4> sectionMap {};
