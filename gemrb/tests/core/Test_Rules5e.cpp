@@ -186,6 +186,121 @@ TEST_F(Rules5eTest, ClassBookTypes)
 	EXPECT_EQ(rules.BookType(1, 1), 1) << "classes without a row keep clskills.2da";
 }
 
+TEST_F(Rules5eTest, SaveAbilities)
+{
+	SetUpDuel();
+	EXPECT_EQ(FifthEditionRules::SaveAbility(0, *target), ieDword(IE_WIS));
+	EXPECT_EQ(FifthEditionRules::SaveAbility(1, *target), ieDword(IE_DEX));
+	EXPECT_EQ(FifthEditionRules::SaveAbility(2, *target), ieDword(IE_CON));
+	EXPECT_EQ(FifthEditionRules::SaveAbility(4, *target), ieDword(IE_STR));
+	EXPECT_EQ(FifthEditionRules::SaveAbility(3, *target), ieDword(IE_INT));
+	target->SetBase(IE_CHR, 14);
+	EXPECT_EQ(FifthEditionRules::SaveAbility(3, *target), ieDword(IE_CHR)) << "wands use the better of INT and CHA";
+}
+
+TEST_F(Rules5eTest, SaveModifierAndDC)
+{
+	SwitchOn();
+	SetUpDuel();
+	const FifthEditionRules& rules = game->rules5e;
+
+	// WIS 16 (+3) and proficiency at level 5 (+3)
+	EXPECT_EQ(rules.SaveModifier(*target, 0), 6 + EffectSaveBonus(IE_SAVEVSSPELL));
+	// not proficient in breath saves: just the DEX modifier
+	int dexMod = FifthEditionRules::AbilityModifier(int(target->GetStat(IE_DEX)));
+	EXPECT_EQ(rules.SaveModifier(*target, 1), dexMod + EffectSaveBonus(IE_SAVEVSBREATH));
+
+	// 8 + proficiency at level 9 (+4) + INT 18 (+4)
+	Effect fx = SpellFrom(caster, 3);
+	EXPECT_EQ(rules.SaveDC(caster, &fx), 16);
+	// casters without a casting class (traps, items) use the spell level table
+	EXPECT_EQ(rules.SaveDC(nullptr, &fx), 15);
+	EXPECT_EQ(rules.SaveDC(nullptr, nullptr), 12);
+}
+
+TEST_F(Rules5eTest, SavingThrowAgainstTheCastersDC)
+{
+	SwitchOn();
+	SetUpDuel();
+	Effect fx = SpellFrom(caster, 3);
+	const int dc = 16;
+	const int modifier = 6 + EffectSaveBonus(IE_SAVEVSSPELL);
+
+	const int roll = FreshSpellSave();
+	ASSERT_GE(roll, 1);
+	ASSERT_LE(roll, 20);
+	// the effect's save bonus stays additive: just enough, then one short
+	const int bonus = dc - (roll + modifier);
+	EXPECT_TRUE(target->GetSavingThrow(0, bonus, &fx)) << "roll " << roll;
+	EXPECT_FALSE(target->GetSavingThrow(0, bonus - 1, &fx)) << "roll " << roll;
+
+	// a natural 20 does not save by itself
+	const int nat20Bonus = dc - (20 + modifier) - 1;
+	int rolls = 0;
+	while (FreshSpellSave() != 20 && rolls++ < 1000) {}
+	ASSERT_EQ(target->GetLastSave().savingThrow[0], 20);
+	EXPECT_FALSE(target->GetSavingThrow(0, nat20Bonus, &fx));
+}
+
+TEST_F(Rules5eTest, SavingThrowWithTheSwitchOffIsUnchanged)
+{
+	SetUpDuel();
+	Effect fx = SpellFrom(caster, 3);
+	const int roll = FreshSpellSave();
+	// 2e: d20 + bonuses against the save stat
+	const int needed = int(target->GetStat(IE_SAVEVSSPELL)) - roll - int(target->GetStat(IE_LUCK));
+	EXPECT_TRUE(target->GetSavingThrow(0, needed, &fx));
+	EXPECT_FALSE(target->GetSavingThrow(0, needed - 1, &fx));
+}
+
+TEST_F(Rules5eTest, SaveAdvantageKeepsTheBetterDie)
+{
+	SwitchOn();
+	SetUpDuel();
+	FifthEditionRules& rules = game->rules5e;
+	rules.advantageSaveState = int(advantageState);
+	rules.disadvantageSaveState = int(disadvantageState);
+	Effect fx = SpellFrom(caster, 3);
+	const int dc = 16;
+	const int modifier = 6 + EffectSaveBonus(IE_SAVEVSSPELL);
+
+	// both dice come from the simulation RNG; find a pair where the second die is higher
+	int rolls = 0;
+	while (FreshSpellSave() >= target->GetLastSave().secondThrow[0] && rolls++ < 1000) {}
+	const int low = target->GetLastSave().savingThrow[0];
+	const int high = target->GetLastSave().secondThrow[0];
+	ASSERT_LT(low, high);
+
+	// just enough with the higher die
+	const int bonus = dc - (high + modifier);
+	EXPECT_FALSE(target->GetSavingThrow(0, bonus, &fx)) << "no advantage: the first die only";
+
+	target->SetSpellState(disadvantageState);
+	EXPECT_EQ(rules.SaveAdvantage(*target), -1);
+	target->RefreshEffects();
+
+	target->SetSpellState(advantageState);
+	EXPECT_EQ(rules.SaveAdvantage(*target), 1);
+	EXPECT_TRUE(target->GetSavingThrow(0, bonus, &fx)) << "advantage keeps " << high << " over " << low;
+
+	target->SetSpellState(disadvantageState);
+	EXPECT_EQ(rules.SaveAdvantage(*target), 0) << "advantage and disadvantage cancel";
+}
+
+TEST_F(Rules5eTest, AttackAdvantageFromBothSides)
+{
+	FifthEditionRules& rules = game->rules5e;
+	EXPECT_EQ(rules.AttackAdvantage(*caster, target), 0);
+
+	rules.advantageAttackState = int(advantageState);
+	rules.disadvantageAgainstState = int(disadvantageState);
+	EXPECT_EQ(rules.AttackAdvantage(*caster, target), 0);
+
+	caster->SetSpellState(advantageState);
+	EXPECT_EQ(rules.AttackAdvantage(*caster, target), 1);
+	target->SetSpellState(disadvantageState); // eg. a dodging target
+	EXPECT_EQ(rules.AttackAdvantage(*caster, target), 0);
+}
 }
 
 #endif
