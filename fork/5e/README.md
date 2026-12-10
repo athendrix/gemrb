@@ -27,6 +27,9 @@ spell states). Unknown rows are logged and ignored.
 | `CLASS_BOOKTYPES` | 0/1 | The `BOOKTYPE` column of `5eclass.2da` replaces the one of `clskills.2da`: any class can cast spontaneously. | engine + GUI |
 | `PREPARED_PRIESTS` | 0/1 | Spontaneous priest books (`BOOKTYPE` 3) choose their spells at level up (and at character creation) instead of knowing the whole priest list. The number to choose comes from the class's `KNOWN` table. | GUI |
 | `SPONTANEOUS_SCROLLS` | 0/1 | Spontaneous arcane casters (any class with a `MAGESPELL` table) can learn spells from scrolls, as 5e wizards copy spells into their book. The scroll's spell becomes a known spell they can cast. | GUI |
+| `MULTICLASS_TOGETHER` | 0/1 | Engine multiclasses level all their classes together, from the total XP (below). | GUI + engine |
+| `MULTICLASS_XP_PERCENT` | percent, default 75 | The share of a character level's XP that a `MULTICLASS_TOGETHER` level-up costs. A missing row or a value ≤ 0 means 75. | GUI |
+| `DUALCLASS_5E` | 0/1 | Dual-classing takes levels in a new class: thresholds of the total level, no lockout of the old class (below). | GUI + engine |
 | `ADV_ATTACK` | spell state | The actor's attack rolls have advantage. | engine |
 | `DISADV_ATTACK` | spell state | The actor's attack rolls have disadvantage. | engine |
 | `ADV_AGAINST` | spell state | Attack rolls against the actor have advantage (for example a restrained target). | engine |
@@ -79,7 +82,8 @@ yet.
 - **Abilities**: Spell → WIS, Breath → DEX, Death → CON, Polymorph → STR, Wands → the better of
   INT and CHA (rules-spec §4). Modifier = ⌊(score − 10) / 2⌋.
 - **Proficiency**: if the target's class row in `5eclass.2da` lists the save; +2 at levels 1–4,
-  then +1 every 4 levels to +6 at 17 (the highest class level of a multiclass).
+  then +1 every 4 levels to +6 at 17 (the highest class level of a multiclass, or the
+  character level with `MULTICLASS_TOGETHER`/`DUALCLASS_5E`).
 - **DC**: 8 + the caster's proficiency + the caster's `CASTING` modifier, when the caster is an
   actor with a `CASTING` ability; else `5esavedc.2da` by the effect's spell level.
 - **Effect bonuses stay additive**: the effect's own save bonus or penalty (the SPL/ITM field),
@@ -108,6 +112,40 @@ the mod doesn't need to override GemRB's own `classes.2da` (an override would ha
 of its columns, and would break when GemRB adds one). Without the switch, an override of
 `classes.2da` (from `gemrb/unhardcoded/bg2ee/classes.2da`) with `CONBONLVL` 20 on every row
 does the same.
+
+### Multiclassing (`MULTICLASS_TOGETHER`, `MULTICLASS_XP_PERCENT`, `DUALCLASS_5E`)
+
+Rules-spec 7.4. X(n) is the XP of character level n: the `XPLEVEL.2DA` row of the first class
+(the old class of a dual-class); in the mod all rows are the same. The formulas are in
+`core/Rules5e.cpp` (`MulticlassXP`, `DualClassXP`, `MulticlassHitPoints`, ...) and, for the GUI
+scripts that run level-ups, in `GUIScripts/Multiclass5e.py`; keep the two in step (the gtest and
+`demo/Tests.py` check the same numbers).
+
+- **Engine multiclass** (`MULTICLASS_TOGETHER`): k classes at class level L are character level
+  k × L. Every level-up raises all classes by one; it needs a total XP of
+  ⌈`MULTICLASS_XP_PERCENT` % × X(k × (L + 1))⌉ (F/M 3/3: 75 % of X(6)). The first level is free
+  (creation). Character level 20 is the cap: 10/10, 6/6/6. The XP is no longer divided between
+  the classes (`LUCommon.GetNextLevels`, `CanLevelUp`, the record screen, character creation with
+  starting XP).
+- **Dual-class** (`DUALCLASS_5E`): after dual-classing at level O, new class level n needs a total
+  XP of X(O + n); O + n ≤ 20. Dual-classing keeps the XP and is itself the first level-up: it needs
+  X(O + 1). The old class is never inactive (`Actor::IsDualInactive`, through
+  `FifthEditionRules::DualClassInactive`): its abilities, spells and weapon proficiencies stay, and
+  there is no reactivation step. The dual-class ability requirements stay in `ABDCSCRQ`/`ABDCDSRQ`.
+- **Both**:
+  - Proficiency follows the character level (the sum of the class levels): saves, spell DCs
+    (`FifthEditionRules::ProficiencyLevel`) and THAC0 (`LUCommon.SetupThaco` reads `THAC0.2DA`
+    at the character level).
+  - Save proficiencies: the class row of `5eclass.2da` (the first class of a multiclass name); a
+    dual-class uses its old class's row.
+  - Hit points: every class level gained adds that class's average (die / 2 + 1 per die of its
+    hit point table row, no roll), except the very first character level: the first class's
+    maximum (row 1). The other classes' first levels use their level 2 row. Constitution
+    (`Actor::RefreshHP`) counts every class level, up to the `CON_BONUS_LEVEL` (or `CONBONLVL`) cap
+    of the character level. F/M at creation: 10 + 4 + 2 × CON; each level-up: 6 + 4 + 2 × CON.
+  - Spell slots stay per class book. That is exact for one caster class; two casters (Cleric/Mage,
+    or a Fighter/Mage dual-classed to Cleric) keep two books with each class's own slots instead of
+    5e's shared multiclass slot table.
 
 ### Spontaneous casting (`CLASS_BOOKTYPES`, `PREPARED_PRIESTS`, `SPONTANEOUS_SCROLLS`)
 
@@ -152,11 +190,17 @@ of its own):
 - **The specialist −1 slot spell (opcode 42)** of component 10: with `NO_SPECIALIST_SLOT` it would
   remove a real slot. Clearing the forbidden-school bits is unneeded with `NO_OPPOSITION`.
 - **`classes.2da` override**: unneeded with `CON_BONUS_LEVEL`.
+- **Multiclass hit point tables** (`HPFM`, ... the mean of the classes): GemRB uses each class's own
+  table; with `MULTICLASS_TOGETHER` it adds them up per class level, so they are unused.
 - **Advantage stand-ins** (+4/−4 to-hit, rules-spec 2.9): replace with spell states.
 
 ## Not done yet
 
 - Swapping a known spell at level up; Cleric/Mage multiclasses with two spontaneous books.
+- A shared multiclass spell slot table for two-caster multi- and dual-classes.
+- High level abilities (ToB) still count class levels as before; the mod caps at 20.
+- Multiclassing checked by gtest (formulas, proficiency) and demo/Tests.py (formulas) only, not
+  in a running BG2.
 - Dual-classing into a prepared priest (`DualClass.py`) still learns the whole level-1 list.
 - Per-save-type advantage, and advantage on ability checks.
 - 5e monster save proficiencies (creatures without a class row get none).
