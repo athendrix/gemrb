@@ -29,6 +29,7 @@
 #include "Projectile.h"
 #include "ProjectileServer.h"
 #include "RNG.h"
+#include "Rules5e.h"
 #include "ScriptEngine.h"
 #include "ScriptedAnimation.h"
 #include "Spell.h"
@@ -1064,7 +1065,8 @@ void Actor::ChangeSorcererType(ieDword classIdx)
 {
 	int sorcerer = 0;
 	if (classIdx < (ieDword) classcount) {
-		switch (bookTypes[classIdx]) {
+		// 5erules.2da CLASS_BOOKTYPES can make any class a spontaneous caster
+		switch (FifthEditionRules::Active().BookType(classIdx, bookTypes[classIdx])) {
 			case 2:
 				// arcane sorcerer-style
 				if (third) {
@@ -2946,10 +2948,14 @@ void Actor::RefreshHP()
 	// and sometimes marginally wrong for multi-classed (but we usually round the average up)
 	int bonlevel = GetXPLevel(true);
 	ieDword bonindex = BaseStats[IE_CLASS] - 1;
+	// 5erules.2da CON_BONUS_LEVEL can replace the CONBONLVL of classes.2da
+	// (iwd2 has no such table and ignores the cap)
+	const int tableBonusLevel = bonindex < maxLevelForHpRoll.size() ? maxLevelForHpRoll[bonindex] : 0;
+	const int maxBonusLevel = FifthEditionRules::Active().ConBonusLevelCap(tableBonusLevel);
 
 	//we must limit the levels to the max allowable
-	if (!third && bonlevel > maxLevelForHpRoll[bonindex]) {
-		bonlevel = maxLevelForHpRoll[bonindex];
+	if (!third && bonlevel > maxBonusLevel) {
+		bonlevel = maxBonusLevel;
 	}
 	if (IsDualClassed()) {
 		int oldbonus = 0;
@@ -2957,15 +2963,15 @@ void Actor::RefreshHP()
 		// just the old consititution bonus
 		int oldlevel = IsDualSwap() ? BaseStats[IE_LEVEL] : BaseStats[IE_LEVEL2];
 		bonlevel = IsDualSwap() ? BaseStats[IE_LEVEL2] : BaseStats[IE_LEVEL];
-		oldlevel = (oldlevel > maxLevelForHpRoll[bonindex]) ? maxLevelForHpRoll[bonindex] : oldlevel;
+		oldlevel = (oldlevel > maxBonusLevel) ? maxBonusLevel : oldlevel;
 		// give the bonus only for the levels where there were actually rolls
 		// if we wanted to be really strict, the old bonindex and max roll level would need to be looked up
-		if (oldlevel == maxLevelForHpRoll[bonindex]) {
+		if (oldlevel == maxBonusLevel) {
 			bonlevel = 0;
 		} else {
 			bonlevel -= oldlevel; // the actual number of "rolling" levels for the new bonus
-			if (bonlevel + oldlevel > maxLevelForHpRoll[bonindex]) {
-				bonlevel = maxLevelForHpRoll[bonindex] - oldlevel;
+			if (bonlevel + oldlevel > maxBonusLevel) {
+				bonlevel = maxBonusLevel - oldlevel;
 			}
 		}
 		if (bonlevel < 0) bonlevel = 0;
@@ -6440,7 +6446,8 @@ int Actor::LearnSpell(const ResRef& spellname, ieDword flags, int bookmask, int 
 		int roll = LuckyRoll(1, 100, 0);
 		// adjust the roll for specialist mages
 		// doesn't work in bg1, since its spells don't have PrimaryType set (0 is NONE)
-		if (!third && GetKitIndex(kit) && spell->PrimaryType) {
+		// 5erules.2da NO_OPPOSITION: specialists learn all schools alike
+		if (!third && GetKitIndex(kit) && spell->PrimaryType && !FifthEditionRules::Active().noOppositionSchools) {
 			if (kit == (unsigned) 1 << (spell->PrimaryType + 5)) { // +5 since the kit values start at 0x40
 				roll += 15;
 			} else {
