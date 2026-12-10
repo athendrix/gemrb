@@ -27,16 +27,25 @@
 #include "Logging/Logging.h"
 #include "Scriptable/Actor.h"
 
+#include <algorithm>
+
 namespace GemRB {
 
 static std::vector<EffectDesc> effectnames;
 
 void EffectQueue_RegisterOpcodes(int count, const EffectDesc* opcodes)
 {
-	size_t oldc = effectnames.size();
-	effectnames.resize(effectnames.size() + count);
-
-	std::copy(opcodes, opcodes + count, effectnames.begin() + oldc);
+	// a second Interface in the same process (the tests) registers the plugins' opcodes again:
+	// keep the entries Globals already numbered, or name lookups could find an unnumbered copy
+	for (int i = 0; i < count; ++i) {
+		const EffectDesc& desc = opcodes[i];
+		bool known = std::any_of(effectnames.begin(), effectnames.end(), [&desc](const EffectDesc& other) {
+			return other.opcode != -1 && stricmp(other.Name, desc.Name) == 0;
+		});
+		if (!known) {
+			effectnames.push_back(desc);
+		}
+	}
 
 	//if we merge two effect lists, then we need to sort their effect tables
 	//actually, we might always want to sort this list, so there is no
