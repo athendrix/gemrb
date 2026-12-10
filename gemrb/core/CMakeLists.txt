@@ -114,6 +114,7 @@ FILE(GLOB gemrb_core_LIB_SRCS
 	Input/ControllerBindings.cpp
 	Input/ControllerMode.cpp
 	Input/PadNavigation.cpp
+	Input/RadialMenu.cpp
 	Input/SeatMap.cpp
 	RNG.cpp
 	Scriptable/Actor.cpp
