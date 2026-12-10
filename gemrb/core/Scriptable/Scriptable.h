@@ -397,6 +397,8 @@ public:
 	void StartTimer(ieDword ID, ieDword expiration);
 	/** read-only views for the state hash */
 	const std::map<ieDword, ieDword>& GetScriptTimers() const { return scriptTimers; }
+	/** restores the timers (SimulationSave) */
+	void SetScriptTimers(std::map<ieDword, ieDword> timers) { scriptTimers = std::move(timers); }
 	const std::list<TriggerEntry>& GetTriggers() const { return triggers; }
 	String GetName() const;
 	bool AuraPolluted();

@@ -119,12 +119,11 @@ void VEFObject::CreateObjectFromEntry(ScheduleEntry& entry) const
 	}
 }
 
-bool VEFObject::UpdateDrawingState(int orientation)
+bool VEFObject::SimTick(int orientation)
 {
-	drawQueue.clear();
 	ieDword GameTime = core->GetGame()->GameTime;
 	for (auto& entry : entries) {
-		//don't render the animation if it is outside of the cycle
+		// outside of its time window
 		if (entry.start > GameTime) continue;
 		if (entry.length < GameTime) continue;
 
@@ -140,21 +139,47 @@ bool VEFObject::UpdateDrawingState(int orientation)
 			case VEFTypes::VVC:
 				orient_t orient;
 				orient = orientation == -1 ? entry.sptr->Orientation : ClampToOrientation(orientation);
-				ended = entry.sptr->UpdateDrawingState(orient);
+				ended = entry.sptr->SimTick(orient);
 				break;
 			case VEFTypes::_2DA:
 			case VEFTypes::VEF:
-				ended = entry.vptr->UpdateDrawingState(orientation);
+				ended = entry.vptr->SimTick(orientation);
 				break;
 			default:
 				break;
 		}
 
 		if (ended) return true;
+	}
+	return false;
+}
+
+void VEFObject::UpdateDrawingState()
+{
+	drawQueue.clear();
+	ieDword GameTime = core->GetGame()->GameTime;
+	for (auto& entry : entries) {
+		//don't render the animation if it is outside of the cycle
+		if (entry.start > GameTime) continue;
+		if (entry.length < GameTime) continue;
+
+		switch (entry.type) {
+			case VEFTypes::BAM:
+			case VEFTypes::VVC:
+				if (!entry.sptr) continue; // not started by the simulation yet
+				entry.sptr->UpdateDrawingState();
+				break;
+			case VEFTypes::_2DA:
+			case VEFTypes::VEF:
+				if (!entry.vptr) continue;
+				entry.vptr->UpdateDrawingState();
+				break;
+			default:
+				continue;
+		}
 
 		drawQueue.push_back(&entry);
 	}
-	return false;
 }
 
 void VEFObject::Draw(const Region& vp, const Color& p_tint, int height, BlitFlags flags) const
@@ -272,6 +297,11 @@ std::unique_ptr<ScriptedAnimation> VEFObject::GetSingleObjectUptr()
 		}
 	}
 	return sca;
+}
+
+const ScriptedAnimation* VEFObject::GetSingleObject() const
+{
+	return const_cast<VEFObject*>(this)->GetSingleObject();
 }
 
 ScriptedAnimation* VEFObject::GetSingleObject()

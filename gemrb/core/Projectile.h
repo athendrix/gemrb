@@ -309,6 +309,9 @@ private:
 public:
 	void SetCaster(ieDword t, int level);
 	ieDword GetCaster() const;
+	/** The travel clock (fork/ARCHITECTURE.md, S2): ticks updated for, and the step's start in its ms. */
+	unsigned int GetSimTicks() const { return simTicks; }
+	tick_t GetStepStart() const { return timeStartStep; }
 	ieDword GetTargetID() const { return Target; } // read-only, for the state hash
 	bool FailedIDS(const Actor* target) const;
 	bool IsWaitingForTrigger() const;

@@ -32,7 +32,33 @@ class Game;
  *       56    4  Game::RealTime (also in the GAM; a consistency check)
  *       60   16  the Game scriptable's Ticks, AdjustedTicks, ScriptTicks and IdleTicks
  *
- * Later versions may only append; a reader takes the version 1 prefix of any newer file.
+ * Version 2 (stage S2) appends tagged chunks up to the end of the file: a 4-byte tag, a
+ * 32-bit payload size and the payload. Readers skip chunks they do not know, and a chunk
+ * read short leaves its state alone. Version 2 writes:
+ *
+ *   GAME  flags (bit 0 paused, 1 cutscene, 2 resting until healed), then the GlobalTimer's
+ *         fade and shake state: last fade duration, fade-to counter and maximum, fade-out
+ *         fallback, fade-from counter and maximum (8 bytes each), fade-to and fade-from
+ *         factors, shake counter, shake vector x and y (4 bytes each)
+ *   OPTS  Game::ruleOptions: difficulty level, heal party on rest, detail level, bored
+ *         timeout, then flags (bit 0 nightmare, 1 story mode, 2 no extra difficulty
+ *         damage, 3 sneak attack, 4 crit-hit shake, 5 gore, 6 weather)
+ *   CLKS  per actor of every loaded area: count, then global ID, scripting name (32-bit
+ *         length and bytes) and stance clock (Movable::GetStanceTicks())
+ *   SCRP  the scripting clocks of the game and of every loaded area with its doors,
+ *         containers, info points and actors: count, then per object global ID, scripting
+ *         name, Ticks, AdjustedTicks, ScriptTicks, IdleTicks, wait counter (8 bytes) and the
+ *         script timers (count, then ID and expiry); restored on Commit() by global ID where
+ *         the name matches. Action queues, current actions, pending triggers and stances
+ *         are not kept, so a loaded game still continues differently after a few ticks.
+ *
+ * Not kept: visual effects (no IE format stores them; effect-owned overlays are recreated by
+ * their effects with fresh timing) and projectiles in flight (not saved at all), so neither
+ * are their clocks. What the GAM stores (weather bits, game time in seconds, ...) is not
+ * duplicated beyond the version 1 consistency fields.
+ *
+ * Later versions may only append (new chunks, or new fields at the end of a chunk); a reader
+ * takes the version 1 prefix of any newer file and the chunks it knows.
  *
  * Saving always writes the file. Loading applies it only in deterministic mode, so normal play
  * keeps its time-seeded RNG and a reload still rerolls. A missing, unreadable or stale file
@@ -48,7 +74,7 @@ class Game;
 namespace SimulationSave {
 
 	constexpr const char* FileName = "gemrbsim.dat";
-	constexpr uint32_t FormatVersion = 1;
+	constexpr uint32_t FormatVersion = 2;
 
 	enum class LoadResult {
 		Applied,
@@ -62,14 +88,17 @@ namespace SimulationSave {
 	GEM_EXPORT bool Write(const path_t& folder, const Game& game);
 
 	/**
-	 * Applies the sidecar in folder to the freshly loaded game (deterministic mode only) and
-	 * remembers the RNG state for Commit(). An empty folder means a new game (nothing to apply).
+	 * Applies the sidecar in folder to the freshly loaded game (deterministic mode only): RNG,
+	 * exact game time and ticks, pause, cutscene and rest state, fades and shakes, rule options;
+	 * remembers the RNG state and the per-actor state for Commit(). An empty folder means a new game (nothing to apply).
 	 */
 	GEM_EXPORT LoadResult Apply(const path_t& folder, Game& game);
 
 	/**
 	 * Called once the loaded game has been entered (its area loaded): restores the saved RNG
-	 * state again, dropping the draws made while recreating the area. Does nothing unless
+	 * state again, dropping the draws made while recreating the area, restores the actors'
+	 * saved stance and scripting clocks (by global ID, where the scripting name still
+	 * matches) and applies the saved rule options to the rules' caches. Does nothing unless
 	 * Apply() succeeded for this very game; returns whether it restored anything.
 	 */
 	GEM_EXPORT bool Commit(Game& game);

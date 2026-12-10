@@ -78,7 +78,7 @@ From an audit of master `56871aa` (paths relative to `gemrb/`):
 | Stage | Content | Done when |
 |---|---|---|
 | S1 Foundations | `SimRNG`/`CosmeticRNG` split; synchronous pathfinding forced in deterministic mode; stable actor ordering; state hash; headless determinism harness and test | The harness runs the demo game twice with the same commands and gets equal hashes — **done** (see S1 notes) |
-| S2 Clock | Rule-relevant animation timing, projectiles, visual-effect lifetimes, fades and waits moved onto ticks; local options that change rules moved into game state | The hash is equal at different render frame rates (including no rendering) — **done** for the harness scenarios incl. combat; visual-effect lifetimes remain (see S2 notes) |
+| S2 Clock | Rule-relevant animation timing, projectiles, visual-effect lifetimes, fades and waits moved onto ticks; local options that change rules moved into game state | The hash is equal at different render frame rates (including no rendering) — **done** (see S2 notes; the camera-dependent script ticking moves to S3) |
 | S3 Commands | Command type; GameControl and dialogue produce commands; Python mutators routed through commands | No game state changes outside command application in a test run — **done** for the GUI click paths, dialogue, pause and the in-game action-bar/quick-slot mutators (enforced by a test); inventory, store, spellbook and chargen mutators remain (see S3 notes) |
 | S4 Math | Deterministic replacements for hypot/trig in simulation code | Hash equal across Linux/glibc and Windows builds |
 | S5 Split | Simulation compiled and runnable without SDL video/audio/Python; presentation as a separate layer | A headless simulation binary steps the demo game |
@@ -137,8 +137,8 @@ Remaining / found on the way:
 - Pause lives in `GameControl`; the harness lifts it every tick (the demo's `IncrementChapter()` pauses for the
   chapter screen). `Map::InitActors()` is skipped with `UseAsLibrary`, so the harness sets actors' maps itself.
 - `Game::AdvanceTime()` runs a GUI script on every hour boundary; the harness avoids crossing one.
-- Not yet hashed: global NPCs outside loaded maps, spawn points, map notes, area effects (VEF/VVC), GlobalTimer
-  (fades/shakes, moving in S2), saved/planar party locations, familiars, bestiary.
+- Not yet hashed: global NPCs outside loaded maps, spawn points, map notes, saved/planar party locations,
+  familiars, bestiary (area effects and GlobalTimer are hashed since S2).
 - Found while hashing spellbooks: `Spellbook::DepleteSpell(type, page, slot)` indexes `spells[page][type]` (swapped),
   an upstream bug, left alone. The `Game.h` comment on `simRNG` ("not yet stored in saves") is stale; it is left for
   the S2 merge, which owns `Game.*`.
@@ -146,7 +146,7 @@ Remaining / found on the way:
 
 ### S2 notes (status)
 
-Done (branch `s2-clock`):
+Done (branches `s2-clock`, `s2-wrapup`):
 
 - **One simulation tick**: `Game::SimulationTick()` is the simulation part of a tick (fade/shake counters, then
   unless paused or held by a fade/shake: fog, effects and projectiles of *every loaded map*, game time,
@@ -167,16 +167,39 @@ Done (branch `s2-clock`):
 - **Projectiles** travel by their own tick count (`Projectile::SimMilliseconds()`); **`DisplayStringWait`** waits for
   the sound header's length, not the audio driver's answer.
 - **Rule options** (`Game::ruleOptions`): difficulty, Nightmare/Story Mode, Heal Party on Rest, Suppress Extra
-  Difficulty Damage, 3E sneak attack, crit-hit shake, Gore, Detail Level, Bored Timeout; copied from the config at
-  game creation and by `UpdateActorConfig()` (which `GemRB.SetVar` calls, so the options UI works). Not yet saved,
-  not yet hashed.
+  Difficulty Damage, 3E sneak attack, crit-hit shake, Gore, Detail Level, Bored Timeout, Weather; copied from the
+  config at game creation and by `UpdateActorConfig()` (which `GemRB.SetVar` calls, so the options UI works;
+  `UpdateActorConfig(false)` applies the game's own options to the caches). Random treasure keeps both tables
+  (normal, Nightmare) and picks by the game's option; choosing new weather (RNG, read by the `Weather` trigger)
+  moved from drawing to the tick (`Game::UpdateWeather()`).
+- **Visual effects** (`ScriptedAnimation`, VEF cells on areas and actors): `ScriptedAnimation::SimTick()` runs the
+  start delay (frames of the cell's rate, at least a tick), the onset/hold/release phases (each its animation's
+  frame count, frame = ticks × FrameRate / 15), explicit durations, fade-out and the release of inactive
+  effect-owned cells; `Map::UpdateVisualEffects()` ticks the area's and its actors' cells from
+  `Game::SimulationTick()` (also while a fade or shake holds the scripts, not while paused) and drops expired ones;
+  VEF cells are created when their start time comes, in the tick. Drawing only shows them (one-shot phases at the
+  clock's frame, looping ones by the wall clock; lights and sounds). `Map::HasVVCCell()` uses the clock's frame.
+- **Hash** (`StateHash.h`): `game/options`; `game/runtime` adds pause, cutscene, rest-until-healed and the
+  `GlobalTimer` fade/shake counters; `game/core` the weather bits; actor `runtime` the stance clock and visual
+  effects; per map `projectiles` the travel clock and a new `vfx` part.
+- **Sidecar** (`gemrbsim.dat` version 2): tagged chunks after the version 1 prefix (unknown ones skipped, version 1
+  files still load): `GAME` (pause/cutscene/rest flags, fade and shake counters), `OPTS` (rule options), `CLKS`
+  (stance clocks by global ID), `SCRP` (prototype: Ticks, AdjustedTicks, ScriptTicks, IdleTicks, wait counter and
+  script timers of the game and every object in the loaded areas, by global ID, checked against the scripting
+  name). Visual effects and projectiles in flight are in no save format and stay out (effects recreate their
+  overlays). In deterministic mode a new `Game` starts without the previous game's fades and shakes.
+- **Continuation after loading** (`Test_SimulationSave`): global IDs come back the same; with the script clocks
+  restored the RNG and the globals follow the never-loaded run for 11 and 15 ticks (they diverged on the first
+  tick before). The rest of the gap is the state no format keeps: action queues and current actions (a random walk
+  in progress is lost), destinations, paths, stances, pending triggers, pre-rolled saves, the fist slot.
 - RNG moves: idle head turn in `HandleActorStance()` back to the simulation RNG (it runs in the tick now); footstep
   sound choice to cosmetic (it was gated by the wall clock and broke equality with slow frames).
-- **Tests** (`Test_Determinism.cpp`): 0/1/3 presentation updates per tick and slow frames (real time passing) give
-  equal hashes, in the walking scenario and in combat that kills a rabbit (HP asserted); with an injected 12-frame
-  attack animation (`CharAnimations::SetStanceAnimation()`, the demo has none) the projectile leaves 8 ticks into the
-  swing, the swing ends after 12 and drawing shows the clock's frame; an hour boundary runs headless; options are
-  game state. Also fixed: a second `Interface` per process registered effect opcodes twice, so later live test
+- **Tests** (`Test_Determinism.cpp`): a delayed one-shot visual effect on an actor and one on the area expire after
+  the frames their data gives, at the same tick and with equal hashes at 0/1/3 frames per tick; 0/1/3 presentation
+  updates per tick and slow frames (real time passing) give equal hashes, in the walking scenario and in combat that
+  kills a rabbit (HP asserted); with an injected 12-frame attack animation (`CharAnimations::SetStanceAnimation()`,
+  the demo has none) the projectile leaves 8 ticks into the swing, the swing ends after 12 and drawing shows the
+  clock's frame; an hour boundary runs headless; options are game state. Also fixed: a second `Interface` per process registered effect opcodes twice, so later live test
   suites resolved `Damage` to nothing and crashed on the first weapon hit.
 
 Timing approximations:
@@ -188,19 +211,20 @@ Timing approximations:
 - An attack whose stance is overridden (e.g. by walking) still fires at frame 8 of whatever stance follows, as the
   drawing-based check did.
 - Projectile clock: whole milliseconds per tick (`Ticks2Ms`), no time passes while paused or held by timestop.
+- Visual effects: the fade-out (PST ice dagger) steps once per tick after the hold phase (it stepped once per drawn
+  frame); a timestop freezes a cell's phases but not its start delay, as before; cells of actors and areas that are
+  loaded but not shown now age and expire too (they used to wait until drawn).
 
-Remaining:
+Remaining (for S3 and later):
 
-- **Visual-effect lifetimes** (`ScriptedAnimation` delay by wall clock, actor `vfxQueue` and map `vvcCells` erased
-  when their animation ends while drawing) — read by rules through `HasVVCCell()` (PST opcodes, portals,
-  `FXOpcodes` 6181). Needs a per-tick lifetime from BAM metadata like the stance clock.
 - `TickScripting()` still forces script runs for actors inside the local **viewport** (and inhibits neutrals outside
   it): rules depend on the local camera; needs a party-visibility criterion (S3/multiplayer) — done in S3.
+- Drawing still clears `WB_INCREASESTORM` when weather particles were drawn (the `Weather` trigger can see that bit).
 - `Animation::IsFreezed()`-style pause checks in presentation read `Game::IsPaused()`; area animations, particles,
-  weather and VEF frames stay wall-clock (cosmetic).
-- The stance clock, pause/cutscene flags and rule options are not in the state hash yet (`StateHash.cpp` is being
-  widened on `sim-saves`), nor saved in the GAM.
-- `Interface::ReadRandomItems()` reads Nightmare Mode once at startup; `Map::HasWeather()` reads the Weather option.
+  weather particles and the looping frames of visual effects stay wall-clock (cosmetic).
+- Saves: action queues, current actions, pending triggers, stances, destinations and paths (see continuation above).
+  Rule options from a save override the local config only in deterministic mode; normal play keeps reading the
+  config into the game when a game is created.
 - The harness still unpauses every tick (a player dismissing GUI pauses such as text screens); the demo's rabbits get
   scripting names and the protagonists THAC0 0 in the combat setup.
 

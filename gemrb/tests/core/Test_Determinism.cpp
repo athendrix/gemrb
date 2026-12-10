@@ -84,7 +84,10 @@ TEST(StateHasher, IsFnv1aLittleEndian)
 	#include "../../core/Animation.h"
 	#include "../../core/CharAnimations.h"
 	#include "../../core/Determinism.h"
+	#include "../../core/ScriptedAnimation.h"
 	#include "../../includes/ie_stats.h"
+
+	#include <algorithm>
 
 namespace GemRB {
 
@@ -356,6 +359,71 @@ TEST_F(DeterminismTest, AttackAnimationTimingFollowsTicks)
 	EXPECT_LT(hp[0], 2) << "the rabbit was not hurt";
 	EXPECT_EQ(hp[0], hp[1]);
 	EXPECT_EQ(hp[0], hp[2]);
+}
+
+// S2: visual effects live on the simulation clock: a one-shot effect on an actor (with a start
+// delay) and one on the area expire at the same tick at any frame rate, after the frames their
+// animation data gives, and the rules (HasVVCCell) see them until then
+TEST_F(DeterminismTest, VisualEffectLifetimesFollowTicks)
+{
+	static const ResRef vvcRef = "firescis"; // any BAM of the demo will do
+	constexpr ieDword delay = 3;
+	const unsigned int frameRates[3] = { 0, 1, 3 };
+	std::vector<DeterminismHarness::Checkpoint> runs[3];
+	unsigned int actorExpiry[3] = {};
+	unsigned int mapExpiry[3] = {};
+	unsigned int frames = 0;
+	for (int r = 0; r < 3; ++r) {
+		auto scenario = PartyScenario();
+		scenario.ticks = 120;
+		scenario.checkpointEvery = 5;
+		scenario.framesPerTick = frameRates[r];
+		Point cellPos;
+		scenario.setup = [&](Game* game) {
+			Actor* pc = game->GetPC(0, false);
+			auto onActor = gamedata->GetScriptedAnimation(vvcRef, false);
+			auto onMap = gamedata->GetScriptedAnimation(vvcRef, false);
+			if (!onActor || !onMap) return;
+			// the frames of all its phases, at its frame rate (15 fps, one frame per tick)
+			frames = 0;
+			for (int phase = P_ONSET; phase <= P_RELEASE; ++phase) {
+				const auto& anim = onActor->anims[phase * MAX_ORIENT];
+				if (anim) frames += anim->GetFrameCount();
+			}
+			onActor->PlayOnce();
+			onActor->SetDelay(delay);
+			pc->AddVVCell(std::move(onActor));
+			onMap->PlayOnce();
+			cellPos = pc->Pos + Point(30, 0);
+			onMap->SetPos(cellPos);
+			pc->GetCurrentArea()->AddVVCell(std::move(onMap));
+		};
+		runs[r] = DeterminismHarness::Run(scenario, [&](unsigned int tick) {
+			const Actor* pc = core->GetGame()->GetPC(0, false);
+			if (!actorExpiry[r] && !pc->HasVVCCell(vvcRef)) actorExpiry[r] = tick;
+			if (!mapExpiry[r] && !pc->GetCurrentArea()->HasVVCCell(vvcRef, cellPos)) mapExpiry[r] = tick;
+		});
+		ASSERT_GT(frames, 0u) << "no animation " << vvcRef.c_str();
+	}
+	// the first tick waits for the first frame, then every frame takes a tick
+	EXPECT_EQ(mapExpiry[0], frames + 1);
+	// the delay is in frames: delay + 1 ticks of waiting
+	EXPECT_EQ(actorExpiry[0], frames + 1 + delay);
+	for (int r = 1; r < 3; ++r) {
+		EXPECT_EQ(actorExpiry[r], actorExpiry[0]) << frameRates[r] << " frames per tick";
+		EXPECT_EQ(mapExpiry[r], mapExpiry[0]) << frameRates[r] << " frames per tick";
+		EXPECT_TRUE(DeterminismHarness::SameRuns(runs[0], runs[r])) << frameRates[r] << " frames per tick";
+	}
+	// not vacuous: the effects are in the hash while they play
+	ASSERT_GE(runs[0].size(), 2u);
+	const auto& first = runs[0][1].sections;
+	const auto vfx = std::find_if(first.begin(), first.end(), [](const StateHashSection& sec) {
+		return sec.name.size() > 4 && sec.name.compare(sec.name.size() - 4, 4, "/vfx") == 0;
+	});
+	ASSERT_NE(vfx, first.end());
+	StateHasher empty;
+	empty.Add64(0);
+	EXPECT_NE(vfx->hash, empty.Value()) << "the area's effect is not in the hash";
 }
 
 // S2: the options the rules read are game state: a local config change reaches the game only

@@ -38,6 +38,7 @@
 #include "Strings/StringConversion.h"
 #include "Strings/StringMap.h"
 
+#include <array>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -689,7 +690,8 @@ private:
 	bool InitializeVarsWithINI(const path_t& iniFileName);
 	void InitItemTypes();
 	bool ReadRandomItems();
-	bool ReadItemTable(const ResRef& item, const path_t& Prefix);
+	bool ReadRandomItems(ResRefMap<ItemList>& rows, ieDword difflev);
+	bool ReadItemTable(ResRefMap<ItemList>& rows, const ResRef& item, const path_t& Prefix);
 	bool ReadMusicTable(const ResRef& name, int col);
 	bool ReadDamageTypeTable();
 	bool ReadGameTimeTable();
@@ -715,7 +717,9 @@ public:
 	CoreSettings config;
 	ResRef GameNameResRef; // baldur / icewind / torment base name for GAM/SAV/BMP files in saves
 	ResRef GoldResRef; //MISC07.itm
-	ResRefMap<ItemList> RtRows;
+	// random treasure, for normal play (0) and Nightmare Mode (1, "rt fury"); which one the
+	// rules use is game state (Game::ruleOptions, fork/ARCHITECTURE.md S2)
+	std::array<ResRefMap<ItemList>, 2> RtRows;
 
 	path_t INIConfig = "baldur.ini";
 	bool DitherSprites = true;

@@ -75,6 +75,9 @@ Game::Game(void)
 		// number this game's objects from scratch, starting with the game itself
 		RestartGlobalIDs();
 		RenewGlobalID();
+		// fades and shakes are this game's (the Interface keeps them across games): start
+		// without the previous game's (a loaded game gets its saved ones from SimulationSave)
+		core->timer.SetSimState(GlobalTimer::SimState());
 	}
 	// a game being built (loaded or new) already rolls for its contents
 	RNG::SetSimulation(&simRNG);
@@ -1466,6 +1469,7 @@ Game::RuleOptions Game::RuleOptions::FromConfig()
 	options.gore = vars.Get("Gore", 0);
 	options.detailLevel = vars.Get("Detail Level", 0);
 	options.boredTimeout = vars.Get("Bored Timeout", 3000);
+	options.weather = vars.Get("Weather", 1);
 	return options;
 }
 
@@ -1747,6 +1751,8 @@ bool Game::SimulationTick()
 		for (size_t idx = 0; idx < Maps.size(); ++idx) {
 			if (!timer.IsFadingTo()) Maps[idx]->UpdateFog(); // needed eg. when meeting Yoshimo for the first time
 			if (timer.IsShaking()) Maps[idx]->UpdateProjectiles(); // needed when Lothar is destroying the wall
+			// visual effects kept playing while drawing during fades and shakes
+			Maps[idx]->UpdateVisualEffects();
 		}
 		RealTime++;
 		return false;
@@ -1763,9 +1769,13 @@ bool Game::SimulationTick()
 	for (size_t idx = 0; idx < Maps.size(); ++idx) {
 		Maps[idx]->UpdateProjectiles();
 	}
+	for (size_t idx = 0; idx < Maps.size(); ++idx) {
+		Maps[idx]->UpdateVisualEffects();
+	}
 
 	//this measures in-world time (affected by effects, actions, etc)
 	AdvanceTime(1);
+	UpdateWeather();
 	// drop an area comment, party oneliner or initiate party banter (with Interact)
 	// party comments have a priority, but they happen half of the time, at most
 	if (!CheckPartyBanter()) {
@@ -2415,11 +2425,19 @@ void Game::DrawWeather(const Region& viewport, bool update)
 	if (drawn) {
 		WeatherBits &= ~WB_INCREASESTORM;
 	}
+	// new weather is chosen in the simulation tick, UpdateWeather()
+}
 
-	if (WeatherBits & WB_HASWEATHER) {
+void Game::UpdateWeather()
+{
+	// the simulation part of the weather (fork/ARCHITECTURE.md, S2): choosing new weather rolls
+	// the simulation RNG and the Weather trigger reads the result, so it happens in the tick
+	// (it used to happen while drawing the area)
+	const Map* map = GetCurrentArea();
+	if (!map || !map->HasWeather() || (WeatherBits & WB_HASWEATHER)) {
 		return;
 	}
-	StartRainOrSnow(true, area->GetWeather());
+	StartRainOrSnow(true, map->GetWeather());
 }
 
 /* sets the weather type */

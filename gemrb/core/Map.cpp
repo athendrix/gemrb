@@ -1088,12 +1088,9 @@ void Map::DrawMap(const Region& viewport, FogRenderer& fogRenderer, uint32_t dFl
 				a = DrawAreaAnimation(a);
 				break;
 			case AnimationObjectType::SCRIPTED:
-				bool endReached;
-				endReached = sca->UpdateDrawingState(-1);
-				if (endReached) {
-					scaidx->reset();
-					scaidx = vvcCells.erase(scaidx);
-				} else {
+				// expired cells are dropped by the simulation (UpdateVisualEffects())
+				sca->UpdateDrawingState();
+				{
 					VideoDriver->SetStencilBuffer(wallStencil);
 					Color tint = GetLighting(sca->Pos);
 					tint.a = 255;
@@ -1594,6 +1591,20 @@ void Map::UpdateEffects()
 	size_t i = actors.size();
 	while (i--) {
 		actors[i]->RefreshEffects();
+	}
+}
+
+void Map::UpdateVisualEffects()
+{
+	for (Actor* actor : actors) {
+		actor->UpdateVisualEffects();
+	}
+	for (auto it = vvcCells.begin(); it != vvcCells.end();) {
+		if ((*it)->SimTick(-1)) {
+			it = vvcCells.erase(it);
+		} else {
+			++it;
+		}
 	}
 }
 
@@ -3288,7 +3299,9 @@ bool Map::HasWeather() const
 	if ((AreaType & (AT_WEATHER | AT_OUTDOOR)) != (AT_WEATHER | AT_OUTDOOR)) {
 		return false;
 	}
-	return core->GetDictionary().Get("Weather", true);
+	// a rule option (fork/ARCHITECTURE.md, S2): whether it rains decides the Weather trigger
+	const Game* game = core->GetGame();
+	return game ? game->ruleOptions.weather : core->GetDictionary().Get("Weather", true);
 }
 
 int Map::GetWeather() const

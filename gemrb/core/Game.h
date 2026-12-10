@@ -227,6 +227,7 @@ public:
 		bool gore = false; // "Gore": chunked deaths
 		ieDword detailLevel = 0; // "Detail Level": PST spawn.ini creature detail
 		ieDword boredTimeout = 3000; // "Bored Timeout": bored one-liners are triggers
+		bool weather = true; // "Weather": rain and snow start (the Weather trigger sees them)
 
 		static RuleOptions FromConfig();
 	};
@@ -486,10 +487,10 @@ public:
 	void UpdateScripts();
 	/**
 	 * Advances the simulation by exactly one tick (fork/ARCHITECTURE.md, S2): the fade and
-	 * shake counters, then, unless paused or held by a fade or shake, fog, effects and
-	 * projectiles of every loaded map, game time, banter and comments, and every script and
-	 * actor. Nothing in it depends on the wall clock or on drawing. Returns whether the
-	 * scripts ran.
+	 * shake counters, then, unless paused, the visual effects of every loaded map, and,
+	 * unless also held by a fade or shake, fog, effects and projectiles of every loaded map,
+	 * game time, banter and comments, and every script and actor. Nothing in it depends on
+	 * the wall clock or on drawing. Returns whether the scripts ran.
 	 */
 	bool SimulationTick();
 	/**
@@ -508,6 +509,8 @@ public:
 	}
 	bool InCutscene() const noexcept { return cutscene; }
 	void SetCutscene(bool active) noexcept { cutscene = active; }
+	bool IsRestingUntilHealed() const noexcept { return restingUntilHealed; }
+	void SetRestingUntilHealed(bool resting) noexcept { restingUntilHealed = resting; }
 	/** checks if resting is possible */
 	bool CanPartyRest(RestChecks checks, ieStrRef* err = nullptr) const;
 	/** runs area functionality, sets partyrested trigger */
@@ -527,6 +530,8 @@ public:
 	bool PartyHasInfravision() const { return hasInfra; }
 	/** draw weather */
 	void DrawWeather(const Region&, bool update);
+	/** Simulation: chooses new weather for the current area when it has none. */
+	void UpdateWeather();
 	/** updates current area music */
 	void ChangeSong(bool always = true, bool force = true) const;
 	/** sets expansion mode */

@@ -168,6 +168,8 @@ public:
 	ieDword GetStanceTicks() const { return stanceTicks; }
 	/** Advances the stance clock by one tick (Actor::UpdateActorState()). */
 	void AdvanceStanceClock() { ++stanceTicks; }
+	/** Restores the stance clock (SimulationSave). */
+	void SetStanceTicks(ieDword ticks) { stanceTicks = ticks; }
 	/** Stances whose animation plays once and then ends (attacks, damage, death, ...). */
 	static bool IsOneShotStance(unsigned int stance);
 	void SetStance(unsigned int arg);

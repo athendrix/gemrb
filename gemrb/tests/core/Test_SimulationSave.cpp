@@ -12,11 +12,13 @@
 
 	#include "../../core/Determinism.h"
 	#include "../../core/FogRenderer.h"
+	#include "../../core/GlobalTimer.h"
 	#include "../../core/Interface.h"
 	#include "../../core/PluginMgr.h"
 	#include "../../core/Projectile.h"
 	#include "../../core/SaveGame.h"
 	#include "../../core/SaveGameIterator.h"
+	#include "../../core/ScriptedAnimation.h"
 	#include "../../core/SimulationSave.h"
 	#include "../../core/Spellbook.h"
 	#include "../../core/Store.h"
@@ -70,6 +72,28 @@ static std::string Join(const std::set<std::string>& names)
 		joined += "\n  " + name;
 	}
 	return joined.empty() ? " (none)" : joined;
+}
+
+/** Removes path with everything in it (DelTree() only removes the files directly in it). */
+static void RemoveTree(const path_t& path)
+{
+	std::vector<path_t> subdirs;
+	{
+		DirectoryIterator dir(path);
+		dir.SetFlags(DirectoryIterator::Directories);
+		if (dir) {
+			do {
+				const path_t name = dir.GetName();
+				if (name == "." || name == "..") continue;
+				subdirs.push_back(dir.GetFullPath());
+			} while (++dir);
+		}
+	}
+	for (const auto& subdir : subdirs) {
+		RemoveTree(subdir);
+	}
+	DelTree(path, false);
+	RemoveDirectory(path);
 }
 
 static bool EndsWithPart(const std::string& name, const std::string& part)
@@ -142,7 +166,7 @@ public:
 	static path_t SaveRoot()
 	{
 		path_t root = PathJoin(path_t(testing::TempDir()), fmt::format("gemrb-simsave-{}", getpid()));
-		DelTree(root, false);
+		RemoveTree(root);
 		EXPECT_TRUE(MakeDirectories(root));
 		return root;
 	}
@@ -237,8 +261,90 @@ TEST_F(SimulationSaveTest, SidecarRoundTripsAndFallsBack)
 	junk.Close();
 	EXPECT_EQ(SimulationSave::Apply(folder, *loaded), SimulationSave::LoadResult::Invalid);
 
-	DelTree(root, false);
-	RemoveDirectory(root);
+	RemoveTree(root);
+}
+
+// version 2 keeps the state S2 added: rule options, pause/cutscene/rest flags, fades and shakes
+// and the actors' stance clocks; a version 1 sidecar still loads
+TEST_F(SimulationSaveTest, SidecarKeepsSimulationClocksAndOptions)
+{
+	EnsureWorldMap();
+	Game* game = DeterminismHarness::LoadDemoGame();
+	ASSERT_NE(game, nullptr);
+	RunTicks(game, 0, 40);
+	const GlobalTimer::SimState timerBefore = core->timer.GetSimState();
+
+	game->ruleOptions.gore = !game->ruleOptions.gore;
+	game->ruleOptions.weather = false;
+	game->ruleOptions.boredTimeout = 1234;
+	const Game::RuleOptions options = game->ruleOptions;
+	game->SetRestingUntilHealed(true);
+	core->timer.SetScreenShake(Point(2, 3), 7);
+	const int shake = core->timer.GetSimState().shakeCounter;
+	const ieDword stanceTicks[2] = { game->GetPC(0, false)->GetStanceTicks() + 5, game->GetPC(1, false)->GetStanceTicks() + 9 };
+	game->GetPC(0, false)->SetStanceTicks(stanceTicks[0]);
+	game->GetPC(1, false)->SetStanceTicks(stanceTicks[1]);
+	const ieDword pcID = game->GetPC(0, false)->GetGlobalID();
+
+	const path_t root = SaveRoot();
+	const path_t folder = Save(root);
+	ASSERT_FALSE(folder.empty());
+	game->SetRestingUntilHealed(false);
+	core->timer.SetSimState(timerBefore);
+
+	core->LoadGame(SaveAt(folder), GAMVersion::GemRB);
+	Game* loaded = EnterLoadedGame();
+	ASSERT_NE(loaded, nullptr);
+	EXPECT_EQ(loaded->ruleOptions.gore, options.gore);
+	EXPECT_FALSE(loaded->ruleOptions.weather);
+	EXPECT_EQ(loaded->ruleOptions.boredTimeout, 1234u);
+	EXPECT_TRUE(loaded->IsRestingUntilHealed());
+	EXPECT_EQ(core->timer.GetSimState().shakeCounter, shake);
+	EXPECT_EQ(core->timer.GetSimState().shakeVec, Point(2, 3));
+	// global IDs come back the same, so the clocks find their actors
+	EXPECT_EQ(loaded->GetPC(0, false)->GetGlobalID(), pcID);
+	EXPECT_EQ(loaded->GetPC(0, false)->GetStanceTicks(), stanceTicks[0]);
+	EXPECT_EQ(loaded->GetPC(1, false)->GetStanceTicks(), stanceTicks[1]);
+	loaded->SetRestingUntilHealed(false);
+	core->timer.SetSimState(timerBefore);
+
+	// an old (version 1) sidecar: the first 76 bytes, which still load, and nothing more
+	const path_t sidecar = PathJoin(folder, SimulationSave::FileName);
+	std::vector<uint8_t> bytes(76);
+	{
+		FileStream in;
+		ASSERT_TRUE(in.Open(sidecar));
+		ASSERT_EQ(in.Read(bytes.data(), bytes.size()), static_cast<strret_t>(bytes.size()));
+	}
+	bytes[4] = 1;
+	{
+		FileStream out;
+		ASSERT_TRUE(out.Create(sidecar));
+		out.Write(bytes.data(), bytes.size());
+	}
+	core->LoadGame(SaveAt(folder), GAMVersion::GemRB);
+	loaded = EnterLoadedGame();
+	ASSERT_NE(loaded, nullptr);
+	EXPECT_EQ(loaded->ruleOptions.boredTimeout, Game::RuleOptions::FromConfig().boredTimeout);
+	EXPECT_FALSE(loaded->IsRestingUntilHealed());
+	EXPECT_EQ(loaded->GetPC(0, false)->GetStanceTicks(), 0u);
+
+	// and a truncated chunk is ignored without harm
+	bytes[4] = 2;
+	const uint8_t partial[] = { 'O', 'P', 'T', 'S', 20, 0, 0, 0, 1, 2 };
+	bytes.insert(bytes.end(), std::begin(partial), std::end(partial));
+	{
+		FileStream out;
+		ASSERT_TRUE(out.Create(sidecar));
+		out.Write(bytes.data(), bytes.size());
+	}
+	EXPECT_EQ(SimulationSave::Apply(folder, *loaded), SimulationSave::LoadResult::Applied);
+	EXPECT_EQ(loaded->ruleOptions.boredTimeout, Game::RuleOptions::FromConfig().boredTimeout);
+	SimulationSave::Commit(*loaded);
+	// the rules' caches follow the config again, as before this test
+	UpdateActorConfig();
+
+	RemoveTree(root);
 }
 
 // Runs the scenario to tick N, saves, and continues to N + M; loads the save and runs the same
@@ -266,7 +372,13 @@ TEST_F(SimulationSaveTest, SaveLoadAndContinue)
 	ASSERT_FALSE(folder.empty());
 	const SectionMap savedAtN = Sections(*game);
 	const RNG::State rngAtN = game->GetSimRNG().GetState();
-	RunTicks(game, N, N + M);
+	// the RNG and the globals after every tick, to see how long the loaded run follows
+	std::vector<std::pair<uint64_t, uint64_t>> savedTicks;
+	for (unsigned int tick = N; tick < N + M; ++tick) {
+		RunTicks(game, tick, tick + 1);
+		const SectionMap sections = Sections(*game);
+		savedTicks.emplace_back(sections.at("game/rng"), sections.at("game/vars"));
+	}
 	const SectionMap savedEnd = Sections(*game);
 
 	// saving changes nothing in the simulation (stores in memory would be flushed to the
@@ -318,11 +430,24 @@ TEST_F(SimulationSaveTest, SaveLoadAndContinue)
 	}
 	EXPECT_EQ(diffAtN, expectedAtN) << "differing right after loading:" << Join(diffAtN) << "\nexpected:" << Join(expectedAtN);
 
-	// Continuing with the same commands diverges, because of the runtime state above: the
-	// loaded actors have stopped (their walks and actions are gone), scripts run on other
-	// ticks (Ticks restarted at 0), so the RNG is drawn in another order and globals are set
-	// at other times. Only the parts these 270 ticks never touch stay equal.
-	RunTicks(game, N, N + M);
+	// Continuing with the same commands diverges, because of the runtime state no format
+	// keeps: the loaded actors have stopped (their walks and actions are gone), so the RNG is
+	// drawn in another order and globals are set at other times. The sidecar's script clocks
+	// (Ticks, waits, script timers, by global ID) keep the scripts on their ticks, so the RNG
+	// and the globals follow the saved run for a while (without them they diverge on the
+	// first tick). Only the parts these 270 ticks never touch stay equal to the end.
+	unsigned int rngFollows = 0;
+	unsigned int varsFollow = 0;
+	for (unsigned int tick = N; tick < N + M; ++tick) {
+		RunTicks(game, tick, tick + 1);
+		const SectionMap sections = Sections(*game);
+		const auto& saved = savedTicks[tick - N];
+		if (rngFollows == tick - N && sections.at("game/rng") == saved.first) ++rngFollows;
+		if (varsFollow == tick - N && sections.at("game/vars") == saved.second) ++varsFollow;
+	}
+	std::cout << "[ SimSave ] after loading, the RNG follows the saved run for " << rngFollows << " ticks, the globals for " << varsFollow << "\n";
+	EXPECT_GT(rngFollows, 1u);
+	EXPECT_GT(varsFollow, 1u);
 	const SectionMap loadedEnd = Sections(*game);
 	const auto diffEnd = Differences(savedEnd, loadedEnd);
 	std::cout << "[ SimSave ] sections differing after " << M << " more ticks:" << Join(diffEnd) << "\n";
@@ -338,8 +463,7 @@ TEST_F(SimulationSaveTest, SaveLoadAndContinue)
 		}
 	}
 
-	DelTree(root, false);
-	RemoveDirectory(root);
+	RemoveTree(root);
 }
 
 class StateHashCoverageTest : public SimulationSaveTest {
@@ -516,6 +640,44 @@ TEST_F(StateHashCoverageTest, ScriptTimersTriggersAndObjectReferences)
 
 	map->StartTimer(3, 10);
 	EXPECT_TRUE(OnlyChanged({ MapSection("runtime") }));
+}
+
+// the state S2 added: rule options, pause, cutscene, resting, fades and shakes, the stance
+// clock and visual effects
+TEST_F(StateHashCoverageTest, SimulationClocksAndOptions)
+{
+	game->ruleOptions.gore = !game->ruleOptions.gore;
+	EXPECT_TRUE(OnlyChanged({ "game/options" }));
+	game->ruleOptions.weather = !game->ruleOptions.weather;
+	EXPECT_TRUE(OnlyChanged({ "game/options" }));
+
+	game->SetPaused(!game->IsPaused());
+	EXPECT_TRUE(OnlyChanged({ "game/runtime" }));
+	game->SetCutscene(!game->InCutscene());
+	EXPECT_TRUE(OnlyChanged({ "game/runtime" }));
+	game->SetRestingUntilHealed(!game->IsRestingUntilHealed());
+	EXPECT_TRUE(OnlyChanged({ "game/runtime" }));
+	const GlobalTimer::SimState timer = core->timer.GetSimState();
+	core->timer.SetScreenShake(Point(4, 4), 10);
+	EXPECT_TRUE(OnlyChanged({ "game/runtime" }));
+	core->timer.SetSimState(timer);
+	EXPECT_TRUE(OnlyChanged({ "game/runtime" }));
+
+	pc->AdvanceStanceClock();
+	EXPECT_TRUE(OnlyChanged({ ActorSection(pc, "runtime") }));
+
+	auto vvc = gamedata->GetScriptedAnimation(ResRef("firescis"), false);
+	ASSERT_NE(vvc, nullptr);
+	pc->AddVVCell(std::move(vvc));
+	EXPECT_TRUE(OnlyChanged({ ActorSection(pc, "runtime") }));
+	vvc = gamedata->GetScriptedAnimation(ResRef("firescis"), false);
+	ASSERT_NE(vvc, nullptr);
+	vvc->SetPos(pc->Pos);
+	map->AddVVCell(std::move(vvc));
+	EXPECT_TRUE(OnlyChanged({ MapSection("vfx") }));
+	// a tick of the clock: both cells wait for their first frame
+	map->UpdateVisualEffects();
+	EXPECT_TRUE(OnlyChanged({ ActorSection(pc, "runtime"), MapSection("vfx") }));
 }
 
 TEST_F(StateHashCoverageTest, FogOfWar)

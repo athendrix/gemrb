@@ -55,13 +55,21 @@ private:
 public:
 	//adds a new entry (use when loading)
 	void AddEntry(const ResRef& res, ieDword st, ieDword len, Point pos, VEFTypes type, ieDword gtime);
-	//renders the object
-	bool UpdateDrawingState(int orientation);
+	/**
+	 * Simulation: advances the scheduled cells by one tick (creating them when their start time
+	 * comes); returns true once the object has expired. orientation -1 keeps the cells' own.
+	 */
+	bool SimTick(int orientation);
+	/** Presentation: picks the cells to draw and shows their current frames. */
+	void UpdateDrawingState();
 	void Draw(const Region& screen, const Color& p_tint, int height, BlitFlags flags) const;
 	void Load2DA(const ResRef& resource);
 	void LoadVEF(DataStream* stream);
 	std::unique_ptr<ScriptedAnimation> GetSingleObjectUptr();
 	ScriptedAnimation* GetSingleObject();
+	const ScriptedAnimation* GetSingleObject() const;
+	/** The schedule, for the state hash. */
+	const std::vector<ScheduleEntry>& GetEntries() const { return entries; }
 
 private:
 	//clears the schedule, used internally
