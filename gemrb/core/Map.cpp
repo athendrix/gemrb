@@ -2444,8 +2444,11 @@ void Map::GenerateQueues()
 void Map::SortQueues()
 {
 	for (auto& subq : queue) {
+		// the global ID breaks ties, so the order (and with it who acts first) never depends
+		// on the sort implementation
 		std::sort(subq.begin(), subq.end(), [](const Actor* a, const Actor* b) {
-			return b->Pos.y < a->Pos.y;
+			if (a->Pos.y != b->Pos.y) return b->Pos.y < a->Pos.y;
+			return a->GetGlobalID() < b->GetGlobalID();
 		});
 	}
 }
@@ -3071,7 +3074,8 @@ void Map::UpdateFog()
 	}
 
 	bool explored = false;
-	std::set<Spawn*> potentialSpawns;
+	// in actor order, not pointer order: spawning rolls dice and creates actors
+	std::vector<Spawn*> potentialSpawns;
 	for (const auto actor : actors) {
 		if (!actor->Modified[IE_EXPLORE]) continue;
 
@@ -3083,8 +3087,8 @@ void Map::UpdateFog()
 		explored |= ExploreMapChunk(actor->SMPos, vis2 + actor->GetAnims()->GetCircleSize(), 1, false);
 
 		Spawn* sp = GetSpawnRadius(actor->Pos, SPAWN_RANGE); //30 * 12
-		if (sp) {
-			potentialSpawns.insert(sp);
+		if (sp && std::find(potentialSpawns.begin(), potentialSpawns.end(), sp) == potentialSpawns.end()) {
+			potentialSpawns.push_back(sp);
 		}
 	}
 
