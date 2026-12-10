@@ -11,9 +11,11 @@
 #include "Inventory.h"
 #include "Map.h"
 #include "Projectile.h"
+#include "ScriptedAnimation.h"
 #include "Spellbook.h"
 #include "Store.h"
 #include "TileMap.h"
+#include "VEFObject.h"
 #include "WorldMap.h"
 
 #include "GameScript/GameScript.h"
@@ -370,6 +372,55 @@ namespace {
 		h.AddSigned(actor.inventory.GetEquippedHeader());
 	}
 
+	// a visual effect's simulation state: its timing (start delay, phase and the ticks it has
+	// played, explicit duration, fade) and what rules toggle (active, owner, sequence flags)
+	void AddScriptedAnimation(StateHasher& h, const ScriptedAnimation& sca)
+	{
+		AddName(h, sca.ResName);
+		h.Add32(sca.SequenceFlags);
+		h.Add8(uint8_t(sca.Orientation));
+		h.AddSigned(sca.Phase);
+		h.Add8(sca.justCreated);
+		h.Add32(sca.Delay);
+		h.Add32(sca.delayTicks);
+		h.Add32(sca.phaseTicks);
+		h.Add32(sca.Duration);
+		h.Add8(sca.active);
+		h.Add8(sca.effect_owned);
+		h.Add8(sca.Tint.a);
+		h.AddSigned(sca.Fade);
+		if (sca.twin) {
+			h.Add8(1);
+			AddScriptedAnimation(h, *sca.twin);
+		} else {
+			h.Add8(0);
+		}
+	}
+
+	void AddVEFObject(StateHasher& h, const VEFObject& vef)
+	{
+		AddName(h, vef.ResName);
+		AddPoint(h, vef.Pos);
+		const auto& entries = vef.GetEntries();
+		h.Add64(entries.size());
+		for (const auto& entry : entries) {
+			AddName(h, entry.resourceName);
+			h.Add32(entry.start);
+			h.Add32(entry.length);
+			AddPoint(h, entry.offset);
+			h.AddSigned(int(entry.type));
+			if (entry.sptr) {
+				h.Add8(1);
+				AddScriptedAnimation(h, *entry.sptr);
+			} else if (entry.vptr) {
+				h.Add8(2);
+				AddVEFObject(h, *entry.vptr);
+			} else {
+				h.Add8(0); // not started yet
+			}
+		}
+	}
+
 	void AddActorRuntime(StateHasher& h, const Actor& actor)
 	{
 		AddPoint(h, actor.Destination);
@@ -380,6 +431,11 @@ namespace {
 		h.Add64(path.Size());
 		for (const auto roll : actor.GetLastSave().savingThrow) {
 			h.Add8(roll);
+		}
+		// visual effects, in the actor's drawing order (by Y offset, then as added)
+		h.Add64(actor.vfxQueue.size());
+		for (const auto& vvc : actor.vfxQueue) {
+			AddScriptedAnimation(h, *vvc);
 		}
 		AddScriptableRuntime(h, actor);
 	}
@@ -503,6 +559,15 @@ namespace {
 		}
 	}
 
+	void AddMapVisualEffects(StateHasher& h, const Map& map)
+	{
+		const auto& cells = map.GetVVCCells();
+		h.Add64(cells.size());
+		for (const auto& cell : cells) {
+			AddVEFObject(h, *cell);
+		}
+	}
+
 	void AddMap(StateHasher& h, const Map& map, Sections& sec, const std::string& mapName)
 	{
 		sec.Part(h, mapName + "/core", [&](StateHasher& p) { AddMapCore(p, map); });
@@ -510,6 +575,7 @@ namespace {
 		sec.Part(h, mapName + "/runtime", [&](StateHasher& p) { AddMapRuntime(p, map); });
 		sec.Part(h, mapName + "/fog", [&](StateHasher& p) { AddFog(p, map); });
 		sec.Part(h, mapName + "/projectiles", [&](StateHasher& p) { AddProjectiles(p, map); });
+		sec.Part(h, mapName + "/vfx", [&](StateHasher& p) { AddMapVisualEffects(p, map); });
 
 		const int actorCount = map.GetActorCount(true);
 		h.AddSigned(actorCount);

@@ -17,6 +17,8 @@
 #include "Logging/Logging.h"
 #include "Video/Pixels.h"
 
+#include <algorithm>
+
 namespace GemRB {
 
 enum CycleType {
@@ -314,6 +316,11 @@ ScriptedAnimation::~ScriptedAnimation(void)
 void ScriptedAnimation::SetPhase(int arg)
 {
 	if (arg >= P_ONSET && arg <= P_RELEASE) {
+		// a new phase starts its animation from the beginning (asking again for the current
+		// phase, as releasing an inactive cell does every tick, keeps it going)
+		if (arg != Phase) {
+			phaseTicks = 0;
+		}
 		Phase = arg;
 		SoundPhase = arg;
 	}
@@ -382,13 +389,27 @@ void ScriptedAnimation::SetPalette(int gradient, int start)
 	}
 }
 
+ieDword ScriptedAnimation::FramesFor(ieDword ticks) const
+{
+	// in ticks of the default rate, like the stance clock: every peer sees the same frame
+	return static_cast<ieDword>(uint64_t(ticks) * FrameRate / core->Time.defaultTicksPerSec);
+}
+
 Animation::index_t ScriptedAnimation::GetCurrentFrame() const
 {
 	const auto& anim = anims[P_HOLD * MAX_ORIENT];
-	if (anim) {
-		return anim->GetCurrentFrameIndex();
+	if (!anim || !anim->GetFrameCount() || justCreated || Phase < P_HOLD) {
+		return 0;
 	}
-	return 0;
+	const ieDword count = anim->GetFrameCount();
+	if (Phase > P_HOLD) {
+		return static_cast<Animation::index_t>(count - 1);
+	}
+	const ieDword frame = FramesFor(phaseTicks);
+	if (bool(anim->flags & S_ANI_PLAYONCE)) {
+		return static_cast<Animation::index_t>(std::min(frame, count - 1));
+	}
+	return static_cast<Animation::index_t>(frame % count);
 }
 
 ieDword ScriptedAnimation::GetSequenceDuration(ieDword multiplier) const
@@ -432,7 +453,11 @@ void ScriptedAnimation::SetOrientation(orient_t orientation)
 	}
 }
 
-bool ScriptedAnimation::UpdatePhase()
+// The cell's lifetime on the simulation clock (fork/ARCHITECTURE.md, S2). It used to run while
+// drawing, by the wall clock, so effects that rules look for (HasVVCCell) expired with the frame
+// rate, and not at all in areas nobody looked at. Now every phase lasts its animation's frame
+// count at the cell's frame rate, counted in ticks.
+bool ScriptedAnimation::SimUpdatePhase()
 {
 	const Game* game = core->GetGame();
 
@@ -441,31 +466,19 @@ bool ScriptedAnimation::UpdatePhase()
 			Log(ERROR, "ScriptedAnimation", "Not fully initialised VVC!");
 			return true;
 		}
-		tick_t time = GetMilliseconds();
-		if (starttime == 0) {
-			starttime = time;
-		}
-		tick_t inc = 0;
-		if ((time - starttime) >= tick_t(1000 / FrameRate)) {
-			inc = (time - starttime) * FrameRate / 1000;
-			starttime += inc * 1000 / FrameRate;
-		}
-
-		if (Delay >= inc) {
-			Delay -= inc;
+		// the start delay is in frames of the cell's rate; like the first frame did, it
+		// always takes at least a tick
+		if (FramesFor(delayTicks) <= Delay) {
+			++delayTicks;
 			return false;
-		}
-		Delay = 0;
-
-		if (SequenceFlags & IE_VVC_LIGHTSPOT) {
-			light = CreateLight(Size(LightX, LightY), LightZ);
 		}
 
 		if (Duration != 0xffffffff) {
-			Duration += core->GetGame()->GameTime;
+			Duration += game->GameTime;
 		}
 
 		justCreated = false;
+		phaseTicks = 0;
 	}
 
 	// if we're looping forever and we didn't get 'bumped' by an effect
@@ -473,46 +486,44 @@ bool ScriptedAnimation::UpdatePhase()
 		PlayOnce();
 	}
 
-retry:
-	if (Phase > P_RELEASE) {
-		return true;
-	}
+	while (Phase <= P_RELEASE) {
+		const auto& anim = anims[Phase * MAX_ORIENT + Orientation];
+		if (!anim || !anim->GetFrameCount() || !(anim->flags & Animation::Flags::Active)) {
+			IncrementPhase();
+			continue;
+		}
 
-	auto& anim = anims[Phase * MAX_ORIENT + Orientation];
-	if (!anim) {
-		IncrementPhase();
-		goto retry;
-	}
+		if (game->IsTimestopActive()) {
+			return false;
+		}
 
-	if (game->IsTimestopActive()) {
-		return false;
-	}
+		//explicit duration
+		if (Phase == P_HOLD && game->GameTime > Duration) {
+			IncrementPhase();
+			continue;
+		}
 
-	auto frame = anim->NextFrame();
+		++phaseTicks;
+		if (SequenceFlags & IE_VVC_FREEZE) {
+			return false;
+		}
+		// a looping phase lasts until its duration or until it is released
+		if (!(anim->flags & S_ANI_PLAYONCE) || FramesFor(phaseTicks) < anim->GetFrameCount()) {
+			return false;
+		}
 
-	//explicit duration
-	if (Phase == P_HOLD && game->GameTime > Duration) {
-		IncrementPhase();
-		goto retry;
-	}
-	if (SequenceFlags & IE_VVC_FREEZE) {
-		return false;
-	}
-
-	//automatically slip from onset to hold to release
-	if (!frame || anim->endReached) {
 		//this section implements the freeze fading effect (see ice dagger)
-		if (frame && Fade && Tint.a && (Phase == P_HOLD)) {
+		if (Fade && Tint.a && Phase == P_HOLD) {
 			if (Tint.a <= Fade) {
 				return true;
 			}
 			Tint.a -= Fade;
 			return false;
 		}
+		//automatically slip from onset to hold to release
 		IncrementPhase();
-		goto retry;
 	}
-	return false;
+	return true;
 }
 
 void ScriptedAnimation::StopSound()
@@ -525,7 +536,7 @@ void ScriptedAnimation::StopSound()
 
 void ScriptedAnimation::UpdateSound()
 {
-	if (Delay > 0 || SoundPhase > P_RELEASE) {
+	if (justCreated || SoundPhase > P_RELEASE) {
 		return;
 	}
 
@@ -557,31 +568,50 @@ void ScriptedAnimation::IncrementPhase()
 		soundHandle->StopLooping();
 	}
 	Phase++;
+	phaseTicks = 0;
 }
 
-bool ScriptedAnimation::UpdateDrawingState(orient_t orientation)
+bool ScriptedAnimation::SimTick(orient_t orientation)
 {
 	if (!(OrientationFlags & IE_VVC_FACE_FIXED)) {
 		SetOrientation(orientation);
 	}
 
 	if (twin) {
-		twin->UpdateDrawingState(orientation);
+		twin->SimTick(orientation);
 	}
 
-	if (UpdatePhase()) {
-		//expired
-		return true;
+	return SimUpdatePhase();
+}
+
+void ScriptedAnimation::UpdateDrawingState()
+{
+	if (twin) {
+		twin->UpdateDrawingState();
 	}
 
-	//delayed
-	if (justCreated) {
-		return false;
+	//delayed or expired
+	if (justCreated || Phase < P_ONSET || Phase > P_RELEASE) {
+		return;
+	}
+
+	if ((SequenceFlags & IE_VVC_LIGHTSPOT) && !light) {
+		light = CreateLight(Size(LightX, LightY), LightZ);
+	}
+
+	const auto& anim = anims[Phase * MAX_ORIENT + Orientation];
+	if (anim && anim->GetFrameCount()) {
+		if (bool(anim->flags & S_ANI_PLAYONCE)) {
+			// one-shot phases show the frame of the simulation clock, which ends them
+			const ieDword last = anim->GetFrameCount() - 1U;
+			anim->SetFrame(static_cast<Animation::index_t>(std::min(FramesFor(phaseTicks), last)));
+		} else if (!core->GetGame()->IsTimestopActive()) {
+			// looping ones are cosmetic until the simulation ends them: wall-clock frames
+			anim->NextFrame();
+		}
 	}
 
 	UpdateSound();
-
-	return false;
 }
 
 //it is not sure if we need tint at all
@@ -591,8 +621,8 @@ void ScriptedAnimation::Draw(const Region& vp, Color tint, int height, BlitFlags
 		twin->Draw(vp, tint, height, flags);
 	}
 
-	//delayed
-	if (justCreated) {
+	//delayed or expired
+	if (justCreated || Phase < P_ONSET || Phase > P_RELEASE) {
 		return;
 	}
 
@@ -651,6 +681,9 @@ void ScriptedAnimation::Draw(const Region& vp, Color tint, int height, BlitFlags
 Region ScriptedAnimation::DrawingRegion() const
 {
 	Region r = twin ? twin->DrawingRegion() : Region(Pos, Size());
+	if (Phase < P_ONSET || Phase > P_RELEASE) {
+		return r;
+	}
 
 	const auto& anim = anims[Phase * MAX_ORIENT + Orientation];
 	if (anim) {

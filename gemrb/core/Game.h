@@ -481,10 +481,10 @@ public:
 	void UpdateScripts();
 	/**
 	 * Advances the simulation by exactly one tick (fork/ARCHITECTURE.md, S2): the fade and
-	 * shake counters, then, unless paused or held by a fade or shake, fog, effects and
-	 * projectiles of every loaded map, game time, banter and comments, and every script and
-	 * actor. Nothing in it depends on the wall clock or on drawing. Returns whether the
-	 * scripts ran.
+	 * shake counters, then, unless paused, the visual effects of every loaded map, and,
+	 * unless also held by a fade or shake, fog, effects and projectiles of every loaded map,
+	 * game time, banter and comments, and every script and actor. Nothing in it depends on
+	 * the wall clock or on drawing. Returns whether the scripts ran.
 	 */
 	bool SimulationTick();
 	bool IsPaused() const noexcept { return paused; }

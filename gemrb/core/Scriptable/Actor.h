@@ -929,6 +929,8 @@ public:
 
 	/* add mobile vvc (spell effects) to actor's list */
 	void AddVVCell(std::unique_ptr<ScriptedAnimation> vvc);
+	/** Simulation: advances the visual effects by one tick and drops the expired ones. */
+	void UpdateVisualEffects();
 	/* remove a vvc from the list, graceful means animated removal */
 	void RemoveVVCells(int vvcIdx);
 	/* returns true if actor already has the overlay (slow) */

@@ -124,11 +124,20 @@ public:
 	bool active = true;
 	bool effect_owned = false;
 	Holder<PlaybackHandle> soundHandle;
-	tick_t starttime = 0;
+	// the cell's own simulation clock (fork/ARCHITECTURE.md, S2): ticks spent waiting for the
+	// start delay, and ticks the current phase has played. The phase, its end and the expiry
+	// follow from these and the animation data (frame counts, FrameRate), never from drawing.
+	ieDword delayTicks = 0;
+	ieDword phaseTicks = 0;
 
 public:
-	//draws the next frame of the videocell
-	bool UpdateDrawingState(orient_t orientation);
+	/**
+	 * Simulation: advances the cell by one tick (start delay, phases, explicit duration, fade)
+	 * and returns true once it has expired; the owner (actor or map) then removes it.
+	 */
+	bool SimTick(orient_t orientation);
+	/** Presentation: shows the frame the simulation clock has reached and plays the sounds. */
+	void UpdateDrawingState();
 	void Draw(const Region& vp, Color tint, int height, BlitFlags flags) const;
 	Region DrawingRegion() const;
 	//sets phase (0-2)
@@ -143,6 +152,7 @@ public:
 	void SetFullPalette(const ResRef& PaletteResRef);
 	//sets complete palette to own name+index
 	void SetFullPalette(int idx);
+	/** The frame of the hold phase the simulation clock has reached (0 before it, the last after it). */
 	Animation::index_t GetCurrentFrame() const;
 	ieDword GetSequenceDuration(ieDword multiplier) const;
 	/* sets up a delay in the beginning of the vvc */
@@ -166,7 +176,9 @@ public:
 
 private:
 	Holder<Animation> PrepareAnimation(const AnimationFactory& af, Animation::index_t cycle, Animation::index_t i, bool loop = false) const;
-	bool UpdatePhase();
+	bool SimUpdatePhase();
+	/** frames of this cell's rate played in ticks simulation ticks */
+	ieDword FramesFor(ieDword ticks) const;
 	void GetPaletteCopy();
 	void IncrementPhase();
 	/* stops any sound playing */

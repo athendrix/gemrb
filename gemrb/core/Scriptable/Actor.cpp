@@ -8631,14 +8631,20 @@ int Actor::GetElevation() const
 	return area ? area->GetHeight(Pos) : 0;
 }
 
-bool Actor::UpdateDrawingState()
+static bool OverlayDisabled(const Actor* actor, const ScriptedAnimation& vvc)
 {
+	// skip two overlays if fx_disable_overlay_modifier is in effect
+	// add a flags field if this ever starts being used heavily (currently only bg2 demi-liches)
+	return actor->Modified[IE_DISABLEOVERLAY] && (vvc.ResName == OverrideVVC(actor, OV_BOUNCE) || vvc.ResName == OverrideVVC(actor, OV_SPELLTRAP));
+}
+
+void Actor::UpdateVisualEffects()
+{
+	// the lifetime of the actor's visual effects runs on ticks (fork/ARCHITECTURE.md, S2): rules
+	// look for them (HasVVCCell), so they expire here, not when drawing reaches their end
 	for (auto it = vfxQueue.cbegin(); it != vfxQueue.cend();) {
 		auto& vvc = *it;
-
-		// skip two overlays if fx_disable_overlay_modifier is in effect
-		// add a flags field if this ever starts being used heavily (currently only bg2 demi-liches)
-		if (Modified[IE_DISABLEOVERLAY] && (vvc->ResName == OverrideVVC(this, OV_BOUNCE) || vvc->ResName == OverrideVVC(this, OV_SPELLTRAP))) {
+		if (OverlayDisabled(this, *vvc)) {
 			++it;
 			continue;
 		}
@@ -8647,9 +8653,15 @@ bool Actor::UpdateDrawingState()
 			vvc->SetPos(Pos);
 		}
 
-		bool endReached = vvc->UpdateDrawingState(GetOrientation());
-		if (endReached) {
-			vfxDict.erase(vfxDict.find(vvc->ResName)); // make sure to delete only one element
+		if (vvc->SimTick(GetOrientation())) {
+			// drop this very cell from the index (others may share its name)
+			auto range = vfxDict.equal_range(vvc->ResName);
+			for (auto entry = range.first; entry != range.second; ++entry) {
+				if (entry->second == vvc.get()) {
+					vfxDict.erase(entry);
+					break;
+				}
+			}
 			it = vfxQueue.erase(it);
 			continue;
 		}
@@ -8659,6 +8671,17 @@ bool Actor::UpdateDrawingState()
 		}
 
 		++it;
+	}
+}
+
+bool Actor::UpdateDrawingState()
+{
+	for (const auto& vvc : vfxQueue) {
+		if (OverlayDisabled(this, *vvc)) continue;
+		if ((vvc->SequenceFlags & IE_VVC_STATIC) == 0) {
+			vvc->SetPos(Pos);
+		}
+		vvc->UpdateDrawingState();
 	}
 
 	if (!AdvanceAnimations()) {

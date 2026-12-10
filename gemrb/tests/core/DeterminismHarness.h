@@ -20,6 +20,7 @@
 #include "../../core/SaveGameMgr.h"
 #include "../../core/Scriptable/Actor.h"
 #include "../../core/StateHash.h"
+#include "../../core/VEFObject.h"
 
 #include <chrono>
 #include <functional>
@@ -102,7 +103,7 @@ namespace DeterminismHarness {
 	/**
 	 * What the presentation does between ticks, without a renderer: the viewport pan and screen
 	 * shake, and the per-frame updates Map::DrawMap() makes for the shown area (actor animations
-	 * and their visual effects). None of it may change the simulation.
+	 * and their visual effects, the area's visual effects). None of it may change the simulation.
 	 */
 	inline void PresentFrame(Game* game)
 	{
@@ -111,6 +112,9 @@ namespace DeterminismHarness {
 		if (!area) return;
 		for (Actor* actor : area->GetAllActors()) {
 			actor->UpdateDrawingState();
+		}
+		for (const auto& cell : area->GetVVCCells()) {
+			cell->UpdateDrawingState();
 		}
 	}
 

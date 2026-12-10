@@ -390,6 +390,13 @@ public:
 	void DoStepForActor(Actor* actor, ieDword time) const;
 	void UpdateEffects();
 	void UpdateProjectiles();
+	/**
+	 * Simulation: advances the visual effects of the area and of its actors by one tick and
+	 * drops the expired ones (fork/ARCHITECTURE.md, S2); drawing only shows them.
+	 */
+	void UpdateVisualEffects();
+	/** The area's visual effects (VVC/VEF cells), in drawing order. */
+	const std::list<std::unique_ptr<VEFObject>>& GetVVCCells() const { return vvcCells; }
 	/* removes empty heaps and returns total itemcount */
 	int ConsolidateContainers();
 	/* transfers all ever visible piles (loose items) to the specified position */

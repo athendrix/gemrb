@@ -1736,6 +1736,8 @@ bool Game::SimulationTick()
 		for (size_t idx = 0; idx < Maps.size(); ++idx) {
 			if (!timer.IsFadingTo()) Maps[idx]->UpdateFog(); // needed eg. when meeting Yoshimo for the first time
 			if (timer.IsShaking()) Maps[idx]->UpdateProjectiles(); // needed when Lothar is destroying the wall
+			// visual effects kept playing while drawing during fades and shakes
+			Maps[idx]->UpdateVisualEffects();
 		}
 		RealTime++;
 		return false;
@@ -1751,6 +1753,9 @@ bool Game::SimulationTick()
 	}
 	for (size_t idx = 0; idx < Maps.size(); ++idx) {
 		Maps[idx]->UpdateProjectiles();
+	}
+	for (size_t idx = 0; idx < Maps.size(); ++idx) {
+		Maps[idx]->UpdateVisualEffects();
 	}
 
 	//this measures in-world time (affected by effects, actions, etc)

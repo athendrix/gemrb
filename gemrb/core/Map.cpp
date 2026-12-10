@@ -1088,12 +1088,9 @@ void Map::DrawMap(const Region& viewport, FogRenderer& fogRenderer, uint32_t dFl
 				a = DrawAreaAnimation(a);
 				break;
 			case AnimationObjectType::SCRIPTED:
-				bool endReached;
-				endReached = sca->UpdateDrawingState(-1);
-				if (endReached) {
-					scaidx->reset();
-					scaidx = vvcCells.erase(scaidx);
-				} else {
+				// expired cells are dropped by the simulation (UpdateVisualEffects())
+				sca->UpdateDrawingState();
+				{
 					VideoDriver->SetStencilBuffer(wallStencil);
 					Color tint = GetLighting(sca->Pos);
 					tint.a = 255;
@@ -1594,6 +1591,20 @@ void Map::UpdateEffects()
 	size_t i = actors.size();
 	while (i--) {
 		actors[i]->RefreshEffects();
+	}
+}
+
+void Map::UpdateVisualEffects()
+{
+	for (Actor* actor : actors) {
+		actor->UpdateVisualEffects();
+	}
+	for (auto it = vvcCells.begin(); it != vvcCells.end();) {
+		if ((*it)->SimTick(-1)) {
+			it = vvcCells.erase(it);
+		} else {
+			++it;
+		}
 	}
 }
 

@@ -47,7 +47,7 @@ struct StateHashSection {
 };
 
 /**
- * Hashes the simulation state of game (fork/ARCHITECTURE.md, stage S1).
+ * Hashes the simulation state of game (fork/ARCHITECTURE.md, stages S1 and S2).
  *
  * The hash is built from named parts; every part is hashed on its own and its value fed to its
  * parent, so a divergence can be traced to a part. Covered, in this order:
@@ -72,7 +72,9 @@ struct StateHashSection {
  *   - runtime: the scriptable runtime of the map and of its doors, containers and info points;
  *   - fog: the explored bitmap (fog of war);
  *   - projectiles: projectiles in flight, in the map's order: name, type, caster and target
- *     global IDs, position and destination (no timing internals, see stage S2);
+ *     global IDs, position and destination (no timing internals yet);
+ *   - vfx: the area's visual effects (VEF/VVC cells) in drawing order: name, position, the
+ *     schedule of composite effects and per cell its simulation state (see below);
  *   - then every actor in the map's own actor order ("map NAME/actor I SCRIPTNAME"), with the
  *     parts core (scripting name, area, position, orientation, party flag, dialog, all 256
  *     base and modified stats, the effect queue in order with every rules-relevant effect
@@ -81,8 +83,11 @@ struct StateHashSection {
  *     their depletion flags), pcstats (PCStatsStruct: kills, favourites, quick spells,
  *     weapons, items and slots, iwd2 settings, interactions, happiness; not the portrait
  *     state icons or the sound set), vars (local variables) and runtime (destination,
- *     stance, movement state, walk path progress, the pre-rolled saving throws and the
- *     scriptable runtime).
+ *     stance, movement state, walk path progress, the pre-rolled saving
+ *     throws, the visual effects in drawing order and the scriptable runtime).
+ * - visual effect (ScriptedAnimation): name, sequence flags, orientation, phase, start
+ *   delay (frames and ticks waited), ticks the phase has played, explicit duration, active
+ *   and effect-owned flags, fade alpha and step, then its twin, if any;
  * - scriptable runtime, the state no IE save format stores: global ID, Ticks, AdjustedTicks,
  *   ScriptTicks, IdleTicks, aura cooldown, trigger countdown, unselectable timer, wait
  *   counter, internal flags, current action (id, parameters, state, target, ticks,
@@ -90,10 +95,10 @@ struct StateHashSection {
  *   expiry, in ID order), pending triggers (in order) and the stored object references
  *   (LastAttacker, LastTarget & co., as global IDs).
  *
- * Not covered yet: global NPCs outside the loaded maps, spawn points, map notes, area
- * effects (VEF/VVC cells), the visible (not explored) fog bitmap, which is recomputed from
- * the actors, GlobalTimer (fades, shakes and the viewport, which S2 moves), the planar and
- * saved party locations, the Game's familiar and bestiary records, the pathfinder caches and
+ * Not covered yet: global NPCs outside the loaded maps, spawn points, map notes, the
+ * visible (not explored) fog bitmap, which is recomputed from the actors, GlobalTimer (fades,
+ * shakes), the S2 clocks (stance clock, projectile clocks), pause and rule options, the
+ * planar and saved party locations, the Game's familiar and bestiary records, the pathfinder caches and
  * anything in presentation (animations, sounds, GUI).
  *
  * If sections is given, it receives every part's name and hash, children before their parent,
