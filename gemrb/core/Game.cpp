@@ -1459,6 +1459,7 @@ Game::RuleOptions Game::RuleOptions::FromConfig()
 	options.gore = vars.Get("Gore", 0);
 	options.detailLevel = vars.Get("Detail Level", 0);
 	options.boredTimeout = vars.Get("Bored Timeout", 3000);
+	options.weather = vars.Get("Weather", 1);
 	return options;
 }
 
@@ -1754,6 +1755,7 @@ bool Game::SimulationTick()
 
 	//this measures in-world time (affected by effects, actions, etc)
 	AdvanceTime(1);
+	UpdateWeather();
 	// drop an area comment, party oneliner or initiate party banter (with Interact)
 	// party comments have a priority, but they happen half of the time, at most
 	if (!CheckPartyBanter()) {
@@ -2403,11 +2405,19 @@ void Game::DrawWeather(const Region& viewport, bool update)
 	if (drawn) {
 		WeatherBits &= ~WB_INCREASESTORM;
 	}
+	// new weather is chosen in the simulation tick, UpdateWeather()
+}
 
-	if (WeatherBits & WB_HASWEATHER) {
+void Game::UpdateWeather()
+{
+	// the simulation part of the weather (fork/ARCHITECTURE.md, S2): choosing new weather rolls
+	// the simulation RNG and the Weather trigger reads the result, so it happens in the tick
+	// (it used to happen while drawing the area)
+	const Map* map = GetCurrentArea();
+	if (!map || !map->HasWeather() || (WeatherBits & WB_HASWEATHER)) {
 		return;
 	}
-	StartRainOrSnow(true, area->GetWeather());
+	StartRainOrSnow(true, map->GetWeather());
 }
 
 /* sets the weather type */

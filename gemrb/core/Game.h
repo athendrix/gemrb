@@ -225,6 +225,7 @@ public:
 		bool gore = false; // "Gore": chunked deaths
 		ieDword detailLevel = 0; // "Detail Level": PST spawn.ini creature detail
 		ieDword boredTimeout = 3000; // "Bored Timeout": bored one-liners are triggers
+		bool weather = true; // "Weather": rain and snow start (the Weather trigger sees them)
 
 		static RuleOptions FromConfig();
 	};
@@ -509,6 +510,8 @@ public:
 	bool PartyHasInfravision() const { return hasInfra; }
 	/** draw weather */
 	void DrawWeather(const Region&, bool update);
+	/** Simulation: chooses new weather for the current area when it has none. */
+	void UpdateWeather();
 	/** updates current area music */
 	void ChangeSong(bool always = true, bool force = true) const;
 	/** sets expansion mode */

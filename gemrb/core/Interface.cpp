@@ -3173,7 +3173,7 @@ void Interface::DragItem(CREItem* item, const ResRef& /*Picture*/)
 	winmgr->GetGameWindow()->SetCursor(DraggedItem->cursor);
 }
 
-bool Interface::ReadItemTable(const ResRef& TableName, const path_t& Prefix)
+bool Interface::ReadItemTable(ResRefMap<ItemList>& rows, const ResRef& TableName, const path_t& Prefix)
 {
 	AutoTable tab = gamedata->LoadTable(TableName);
 	if (!tab) {
@@ -3196,16 +3196,24 @@ bool Interface::ReadItemTable(const ResRef& TableName, const path_t& Prefix)
 		for (TableMgr::index_t k = 0; k < l; k++) {
 			refs.push_back(tab->QueryField(j, k));
 		}
-		RtRows.emplace(ItemName, ItemList(std::move(refs), cl));
+		rows.emplace(ItemName, ItemList(std::move(refs), cl));
 	}
 	return true;
 }
 
 bool Interface::ReadRandomItems()
 {
-	//rt norm or rt fury
-	ieDword difflev = vars.Get("Nightmare Mode", 0);
-	RtRows.clear();
+	//rt norm and rt fury: the game's Nightmare Mode option picks one when an item is resolved
+	bool ret = true;
+	for (ieDword difflev = 0; difflev < RtRows.size(); ++difflev) {
+		ret = ReadRandomItems(RtRows[difflev], difflev) && ret;
+	}
+	return ret;
+}
+
+bool Interface::ReadRandomItems(ResRefMap<ItemList>& rows, ieDword difflev)
+{
+	rows.clear();
 
 	AutoTable tab = gamedata->LoadTable("randitem");
 	if (!tab) {
@@ -3223,7 +3231,7 @@ bool Interface::ReadRandomItems()
 	ResRef randTreasureRef = tab->QueryField(1, difflev);
 	int i = atoi(randTreasureRef.c_str());
 	if (i < 1) {
-		ReadItemTable(randTreasureRef, ""); //reading the table itself
+		ReadItemTable(rows, randTreasureRef, ""); //reading the table itself
 		return true;
 	}
 	if (i > 5) {
@@ -3231,7 +3239,7 @@ bool Interface::ReadRandomItems()
 	}
 	while (i--) {
 		randTreasureRef = tab->QueryField(2 + i, difflev);
-		ReadItemTable(randTreasureRef, tab->GetRowName(2 + i));
+		ReadItemTable(rows, randTreasureRef, tab->GetRowName(2 + i));
 	}
 	return true;
 }
@@ -3424,10 +3432,12 @@ static ResRef UpgradeRandomItem(const ResRef& pickedItem, const ResRef& workResR
 // - "UP", which causes a pick from one of the next rows (RT01_L -> RT01_M -> RT01_R -> RT01_V)
 bool Interface::ResolveRandomItem(CREItem* itm) const
 {
-	if (RtRows.empty() || core->config.UseAsLibrary) return true;
+	const Game* game = GetGame();
+	const auto& rows = RtRows[game && game->ruleOptions.nightmareMode ? 1 : 0];
+	if (rows.empty() || core->config.UseAsLibrary) return true;
 
-	auto pickFromRow = [this](const ResRef& itemRef) {
-		const ItemList& itemList = RtRows.at(itemRef);
+	auto pickFromRow = [this, &rows](const ResRef& itemRef) {
+		const ItemList& itemList = rows.at(itemRef);
 		int idx;
 		if (itemList.WeightOdds) {
 			// instead of 1d19 we calculate with 2d10 (which also has 19 possible values)
@@ -3439,7 +3449,7 @@ bool Interface::ResolveRandomItem(CREItem* itm) const
 	};
 
 	for (int loop = 0; loop < 10; loop++) {
-		if (RtRows.count(itm->ItemResRef) == 0) {
+		if (rows.count(itm->ItemResRef) == 0) {
 			const Item* item = gamedata->GetItem(itm->ItemResRef, true);
 			if (!item) {
 				Log(ERROR, "Interface", "Nonexistent random item (bad table entry) detected: {}", itm->ItemResRef);

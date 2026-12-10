@@ -3288,7 +3288,9 @@ bool Map::HasWeather() const
 	if ((AreaType & (AT_WEATHER | AT_OUTDOOR)) != (AT_WEATHER | AT_OUTDOOR)) {
 		return false;
 	}
-	return core->GetDictionary().Get("Weather", true);
+	// a rule option (fork/ARCHITECTURE.md, S2): whether it rains decides the Weather trigger
+	const Game* game = core->GetGame();
+	return game ? game->ruleOptions.weather : core->GetDictionary().Get("Weather", true);
 }
 
 int Map::GetWeather() const
