@@ -307,6 +307,70 @@ size_t CommandQueue::ApplyDue(Game& game, uint32_t tick)
 	return applied;
 }
 
+namespace {
+	void InsertSorted(std::vector<Command>& pending, Command cmd)
+	{
+		auto it = std::upper_bound(pending.begin(), pending.end(), cmd, [](const Command& a, const Command& b) {
+			return a.AppliesBefore(b);
+		});
+		pending.insert(it, std::move(cmd));
+	}
+}
+
+size_t CommandQueue::FlushDue(Game& game, uint32_t currentTick)
+{
+	auto end = std::find_if(pending.begin(), pending.end(), [currentTick](const Command& cmd) {
+		return cmd.tick > currentTick;
+	});
+	std::vector<Command> due(std::make_move_iterator(pending.begin()), std::make_move_iterator(end));
+	pending.erase(pending.begin(), end);
+	for (const Command& cmd : due) {
+		if (recorder) recorder(cmd);
+		ApplyCommand(game, cmd);
+	}
+	return due.size();
+}
+
+bool CommandQueue::ApplyNow(Game& game, Command cmd, uint32_t currentTick, int* value)
+{
+	FlushDue(game, currentTick);
+	cmd.tick = currentTick;
+	cmd.seat = localSeat;
+	cmd.sequence = nextSequence[localSeat]++;
+	if (recorder) recorder(cmd);
+	return ApplyCommand(game, cmd, value);
+}
+
+Command CommandQueue::StampApplied(Command cmd, uint32_t currentTick)
+{
+	cmd.tick = currentTick;
+	cmd.seat = localSeat;
+	cmd.sequence = nextSequence[localSeat]++;
+	if (recorder) recorder(cmd);
+	return cmd;
+}
+
+uint32_t CommandQueue::NextSequence(uint8_t seat) const
+{
+	auto it = nextSequence.find(seat);
+	return it == nextSequence.end() ? 0 : it->second;
+}
+
+void CommandQueue::Restore(std::vector<Command> cmds, const std::map<uint8_t, uint32_t>& sequences, uint32_t currentTick)
+{
+	pending.clear();
+	nextSequence = sequences;
+	for (Command& cmd : cmds) {
+		if (cmd.tick < currentTick) {
+			Log(WARNING, "Command", "Dropping a saved command for the past tick {}: {}", currentTick, cmd.dump());
+			continue;
+		}
+		uint32_t& next = nextSequence[cmd.seat];
+		next = std::max(next, cmd.sequence + 1);
+		InsertSorted(pending, std::move(cmd));
+	}
+}
+
 // --- write guard ---------------------------------------------------------------------------
 
 namespace {

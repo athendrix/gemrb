@@ -478,6 +478,9 @@ def LevelUpDonePress():
 	import PortraitWindow
 	import GUIREC
 
+	# all the changes are one player command (fork/ARCHITECTURE.md, S3)
+	GemRB.BeginCommandBatch ()
+
 	# proficiencies
 	LUProfsSelection.ProfsSave (pc)
 
@@ -507,6 +510,8 @@ def LevelUpDonePress():
 		if (Level[0] - LevelDiff[0]) <= Level[1] and Level[0] > Level[1]: # our new classes now surpasses our old class
 			print("reactivating base class")
 			ReactivateBaseClass ()
+
+	GemRB.EndCommandBatch ()
 
 	if LevelUpWindow:
 		LevelUpWindow.Close()

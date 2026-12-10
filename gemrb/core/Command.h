@@ -69,6 +69,91 @@ enum class CommandVerb : uint8_t {
 	/** actors[0] applies spell resref to itself at once (untargeted innates, no spell slot spent). */
 	ApplySpell = 16,
 
+	// --- S3 completion (branch s3-finish) ----------------------------------------------------
+	// The GUI-synchronous verbs below are run with Game::RunCommand(): applied at once in a
+	// local session, queued in a networked one (see CommandQueue::AppliesAtOnce()).
+
+	/**
+	 * The item in seat's hand (Game::GetHeldItem): actors[0] picks up ints[1] (0 all) of the
+	 * item in GUI inventory slot ints[0] (ints[2] = 0), or in slot ints[0] of the pile at its
+	 * feet (ints[2] = 1). Gold goes to the party at once. Fails if the hand is full.
+	 */
+	PickUpItem = 17,
+	/**
+	 * The item in seat's hand goes to actors[0], GUI slot ints[0] or -1 (any equipping slot),
+	 * -2 (the pile at its feet), -3 (any backpack slot); target is the party member handing it
+	 * over (distance check), 0 for none. Result: ASI_FAILED, ASI_PARTIAL, ASI_SUCCESS or
+	 * ASI_SWAPPED (the displaced item is now in the hand).
+	 */
+	DropItem = 18,
+	/**
+	 * actors[0] moves an item between its inventory and a container: ints[0] slot, ints[1] = 0
+	 * puts inventory slot ints[0] into the container, 1 takes container slot ints[0]; the
+	 * container is target, or with target 0 the pile at the actor's feet.
+	 */
+	ContainerItem = 19,
+	/** Spellbook of actors[0]: type ints[0], level ints[1], index ints[2]; ints[3] enabled. */
+	MemorizeSpell = 20,
+	/** ints as MemorizeSpell; ints[3] only depleted (1) / non-depleted (2) of the same resref. */
+	UnmemorizeSpell = 21,
+	/** actors[0] learns resref: ints = LearnSpell flags, book type (-1 any), level (-1 its own). */
+	LearnSpell = 22,
+	/** actors[0] forgets resref, or with ints[3] = 1 known spell type ints[0], level ints[1], index ints[2]. */
+	RemoveSpell = 23,
+	/** The party rests: ints = RestChecks, movie, hp (GemRB.RestParty). Result: a cutscene started. */
+	Rest = 24,
+	/**
+	 * Store resref (text: the right-hand store/bag resref, if any): ints[3] = 0 ChangeStoreItem
+	 * (actors[0], slot ints[0], StoreActionFlags ints[1]); 1 SetPurchasedAmount (slot ints[0],
+	 * amount ints[1], right-hand ints[2]); 2 a failed theft by actors[0] (StealFailed).
+	 */
+	StoreItem = 25,
+	/** Party gold changes by ints[0]; feedback if ints[1]. */
+	PartyGold = 26,
+	/** World-map travel to area resref, entrance text, direction ints[0] (GemRB.CreateMovement). */
+	Travel = 27,
+	/** A map note at point in the area of actors[0]: text (UTF-8, empty removes), colour ints[0]. */
+	MapNote = 28,
+	/**
+	 * Sets the script variable text ("CONTEXT:NAME", context GLOBAL or an area; LOCALS of
+	 * actors[0] if given) to ints[0]. From a non-host seat only allowlisted names (see
+	 * CheckPeerCommand).
+	 */
+	SetVariable = 29,
+	/**
+	 * A script-level change from the GUI or console; ints[0] picks it (ScriptOp). Host only,
+	 * except RevealArea and ExecuteString of a peer-allowlisted action (see CheckPeerCommand).
+	 * The context (and its area) is target, else actors[0], else the game's current area.
+	 * ExecuteString: text is the action. CreateCreature: resref at point if ints[1], else by actors[0].
+	 * RevealArea: point, radius ints[1], value ints[2]. ExploreArea: ints[1] explored.
+	 * SetMapDoor: door text, open ints[1]. SetMapExit: text "exit" or "exit\nentrance", area
+	 * resref (empty disables the exit). SetMapRegion: region text,
+	 * script resref (empty disables). SetMapAnimation: BAM resref at point, flags ints[1],
+	 * cycle ints[2], height ints[3].
+	 */
+	Script = 30,
+	/** Base stat ints[0] of actors[0] becomes ints[1]; PCF run unless ints[2] (GemRB.SetPlayerStat). */
+	SetStat = 31,
+	/**
+	 * A composite: text is a serialised command list (SerializeCommands) applied in order,
+	 * all at once, by the seat of the batch (level-up, record-screen changes). Sub-commands
+	 * may not be batches or host-only verbs.
+	 */
+	Batch = 32,
+
+	Count
+};
+
+/** The operations of CommandVerb::Script (serialised in ints[0]; append only). */
+enum class ScriptOp : int32_t {
+	ExecuteString = 0,
+	CreateCreature = 1,
+	RevealArea = 2,
+	ExploreArea = 3,
+	SetMapDoor = 4,
+	SetMapExit = 5,
+	SetMapRegion = 6,
+	SetMapAnimation = 7,
 	Count
 };
 
@@ -164,10 +249,47 @@ public:
 	const std::vector<Command>& PendingCommands() const noexcept { return pending; }
 	void Clear() noexcept { pending.clear(); }
 
+	// --- appended by s3-finish (the API above is unchanged) ---------------------------------
+
+	/**
+	 * The rule for GUI-synchronous verbs (inventory, spellbook, stores, level-up...: the GUI
+	 * reads their result at once): in a local session (not networked, no input delay) they
+	 * apply at once between ticks; in a networked one they are queued like any command and
+	 * the GUI shows a prediction until EF_COMMANDS refreshes it. Applying at once is replay
+	 * equivalent: the command is stamped for the coming tick, the commands already due by
+	 * then are applied first, and nothing else changes the state before that tick starts.
+	 */
+	bool AppliesAtOnce() const noexcept { return !networked && inputDelay == 0; }
+	/**
+	 * Stamps cmd like Submit() and applies it now, after applying the commands due by
+	 * currentTick; the recorder sees them all. Returns ApplyCommand()'s result; *value gets
+	 * its result value.
+	 */
+	bool ApplyNow(Game& game, Command cmd, uint32_t currentTick, int* value = nullptr);
+	/** Applies (in order) the commands due by currentTick now, without marking the tick as applied. */
+	size_t FlushDue(Game& game, uint32_t currentTick);
+	/**
+	 * Stamps cmd like Submit() and hands it to the recorder as applied, without applying it:
+	 * its parts were applied one by one already (a local batch, see CommandVerb::Batch).
+	 */
+	Command StampApplied(Command cmd, uint32_t currentTick);
+	/** The sequence number the next command of seat will get. */
+	uint32_t NextSequence(uint8_t seat) const;
+	const std::map<uint8_t, uint32_t>& Sequences() const noexcept { return nextSequence; }
+	/** Replaces the pending commands and sequence counters (loading a save); drops past ticks. */
+	void Restore(std::vector<Command> cmds, const std::map<uint8_t, uint32_t>& sequences, uint32_t currentTick);
+
 	unsigned int inputDelay = 0;
 	uint8_t localSeat = 0;
 	/** Sees every command as it is applied (record → replay). */
 	Recorder recorder;
+	/** A lockstep/networked session: GUI-synchronous verbs are queued too (AppliesAtOnce()). */
+	bool networked = false;
+	/**
+	 * The seat with full authority (console, cheats, debug GUI, any script action). Commands
+	 * of other seats are checked by CheckPeerCommand() when applied, on every machine alike.
+	 */
+	uint8_t hostSeat = 0;
 
 private:
 	std::vector<Command> pending; // sorted by AppliesBefore
@@ -176,8 +298,32 @@ private:
 	bool appliedAny = false;
 };
 
-/** Applies one command to game now; false if it did nothing (stale actors, bad arguments). */
-GEM_EXPORT bool ApplyCommand(Game& game, const Command& cmd);
+/**
+ * Applies one command to game now; false if it did nothing (stale actors, bad arguments, or
+ * refused by CheckPeerCommand() for a non-host seat). value, if given, gets the verb's result
+ * (ASI_* codes for items, LearnSpell's LSR_* code, whether resting started a cutscene...).
+ */
+GEM_EXPORT bool ApplyCommand(Game& game, const Command& cmd, int* value = nullptr);
+
+/**
+ * What a command would return if applied now, without changing anything: the GUI's answer in
+ * a networked session, where GUI-synchronous verbs are queued (see CommandQueue::AppliesAtOnce).
+ * It runs the same checks as applying where they are cheap (spellbook, hand, slots).
+ */
+GEM_EXPORT int PredictCommand(const Game& game, const Command& cmd);
+
+
+/**
+ * Peer safety (S3): whether a command of a non-host seat may be applied. Action commands must
+ * name an allowlisted script action (the ones the GUI generates) with valid arguments: objects
+ * that exist in the actor's area, points inside it, spells the actor has, inventory slots that
+ * hold an item; host-only verbs are refused, SetVariable only takes allowlisted names, Batch
+ * only allowlisted sub-commands. Deterministic (no local state), so every machine decides
+ * alike. reason, if given, says why a command is refused.
+ */
+GEM_EXPORT bool CheckPeerCommand(const Game& game, const Command& cmd, std::string* reason = nullptr);
+/** The script action names a non-host seat may send in an Action command. */
+GEM_EXPORT bool IsPeerAllowedAction(const std::string& actionName) noexcept;
 
 /**
  * The simulation write window (stage S3): open while the simulation runs a tick (and so while

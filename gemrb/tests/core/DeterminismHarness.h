@@ -142,7 +142,7 @@ namespace DeterminismHarness {
 	inline void InsertNow(Game* game, GemRB::Command cmd)
 	{
 		cmd.tick = game->RealTime;
-		cmd.sequence = uint32_t(game->GetCommandQueue().Pending());
+		cmd.sequence = game->GetCommandQueue().NextSequence(cmd.seat);
 		game->GetCommandQueue().Insert(std::move(cmd));
 	}
 
@@ -239,14 +239,16 @@ namespace DeterminismHarness {
 			if (afterTickFn) {
 				afterTickFn(tick);
 			}
-			if (scenario.input) {
-				scenario.input(game, tick);
-			}
 			if (scenario.hashEveryTick) {
 				ComputeStateHash(*game);
 			}
+			// the state the tick left, before the player's input: a GUI-synchronous command
+			// applied at once by the input belongs to the coming tick (CommandQueue::ApplyNow)
 			if (tick % scenario.checkpointEvery == 0 || tick == scenario.ticks) {
 				record(tick);
+			}
+			if (scenario.input) {
+				scenario.input(game, tick);
 			}
 		}
 		return checkpoints;
