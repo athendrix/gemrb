@@ -77,11 +77,51 @@ From an audit of master `56871aa` (paths relative to `gemrb/`):
 
 | Stage | Content | Done when |
 |---|---|---|
-| S1 Foundations | `SimRNG`/`CosmeticRNG` split; synchronous pathfinding forced in deterministic mode; stable actor ordering; state hash; headless determinism harness and test | The harness runs the demo game twice with the same commands and gets equal hashes |
+| S1 Foundations | `SimRNG`/`CosmeticRNG` split; synchronous pathfinding forced in deterministic mode; stable actor ordering; state hash; headless determinism harness and test | The harness runs the demo game twice with the same commands and gets equal hashes — **done** (see S1 notes) |
 | S2 Clock | Rule-relevant animation timing, projectiles, visual-effect lifetimes, fades and waits moved onto ticks; local options that change rules moved into game state | The hash is equal at different render frame rates (including no rendering) |
 | S3 Commands | Command type; GameControl and dialogue produce commands; Python mutators routed through commands | No game state changes outside command application in a test run |
 | S4 Math | Deterministic replacements for hypot/trig in simulation code | Hash equal across Linux/glibc and Windows builds |
 | S5 Split | Simulation compiled and runnable without SDL video/audio/Python; presentation as a separate layer | A headless simulation binary steps the demo game |
+
+### S1 notes (status)
+
+Done (branch `sim-foundations`):
+
+- **Deterministic mode** (`core/Determinism.h`): config `DeterministicMode=1`, `DeterministicSeed=<n>`, or
+  `Interface::SetDeterministicMode()`. Forces `PathFinderScheduler` to 0 workers + `immediate`, drops the A*
+  wall-clock timeout, seeds each new `Game`'s RNG with the fixed seed and restarts the `Scriptable` global ID
+  counter per `Game` (script staggering is `Ticks % 16` against the global ID, so IDs must not depend on what the
+  process created earlier).
+- **RNG** (`core/RNG.h`): portable xoshiro256\*\* with its own unbiased range mapping (no `std::*_distribution`).
+  The simulation RNG is a `Game` member (`Game::GetSimRNG()`) behind `RAND`/`RandomFlip`/`RandomPoint` and so
+  `Roll`/`LuckyRoll`; the cosmetic RNG is thread-local and clock-seeded (`CosmeticRAND`, `CosmeticRandomFlip`,
+  `CosmeticRandomPoint`, `CosmeticRoll`). 39 `RAND`-family and 2 `Roll` sites moved to cosmetic (particles,
+  animation frames/cycles of actors, area animations and projectiles, ambient audio, screen shake, GameControl debug
+  keys, selection/command/existence/hit/armour sounds, verbal-constant and 2DA sound choice, `HandleActorStance`
+  head-turn because it runs from the drawing path, cynicism and used-item feedback strings); 73 `RAND`-family and
+  ~110 `Roll`/`LuckyRoll` sites stay on the simulation RNG.
+  Uncertain, kept on the simulation RNG: the idle head-turn in `Actor::IdleActions` (sets the stance from the
+  simulation tick), `GemRB_GetRumour`/random-encounter area choice in GUIScript (rules reached from Python),
+  `FindOffScreenPoint` (uses the viewport, see S2), `Interface::GetResRefFrom2DA`, `SrcVector::RandomRef`.
+- **Ordering**: actor queues sort by Y with the global ID as tie-breaker; spawn points are checked in actor order.
+- **State hash** (`core/StateHash.h`): FNV-1a 64 over a canonical little-endian serialisation; coverage and gaps are
+  listed in the header. `ComputeStateHash(game, &sections)` also gives per game/map/actor hashes.
+- **Harness** (`tests/core/DeterminismHarness.h`, `Test_Determinism.cpp`): fresh demo load, two recruited
+  protagonists, tick-stamped commands, a `Tick()` mirroring the simulation part of `GlobalTimer::Update()` +
+  `GameLoop()`; two runs give equal hashes at every checkpoint (450 ticks in the test, 4000 checked by hand).
+
+Remaining / found on the way:
+
+- The simulation RNG state is **not saved** in the GAM yet (a load reseeds it): needs a GemRB-version GAM field or
+  a side record; until then save/load breaks replay equality.
+- The harness drives the simulation without drawing, so the drawing-path rules (attack at animation frame 8,
+  stance changes at animation end) never fire in it; attacks therefore do not land in the test. That is S2.
+- Pause lives in `GameControl`; the harness lifts it every tick (the demo's `IncrementChapter()` pauses for the
+  chapter screen). `Map::InitActors()` is skipped with `UseAsLibrary`, so the harness sets actors' maps itself.
+- `Game::AdvanceTime()` runs a GUI script on every hour boundary; the harness avoids crossing one.
+- Not yet hashed: spellbooks, PC stats, journal, worldmap, stores, projectiles/area effects in flight, script
+  timers, triggers, stored object references, fog of war.
+- Sim RNG accessed only from the main thread; worker-thread `FindPath()` does not draw from it (keep it that way).
 
 ## Controller mode
 
