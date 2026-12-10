@@ -327,3 +327,11 @@ layouts via SDL's GameController API.
 
 Design, default bindings, configuration and status: [CONTROLLER.md](CONTROLLER.md). Enable with `ControllerMode=1`;
 code in `gemrb/core/Input/` (bindings in `unhardcoded/shared/ctlbind.2da`).
+
+## Network play (prototype)
+
+Two processes in deterministic lockstep over TCP: each runs the whole simulation, they exchange only tick-stamped
+commands (input delay D, a tick runs once every seat's commands for it are in) and compare state hashes every N
+ticks, stopping with the differing hash sections on a mismatch. Enable with `NetHost=<port>` / `NetJoin=<host:port>`
+(or `--net-host` / `--net-join`); code in `gemrb/core/Net/`. Design, how to try it, tests and what is missing:
+[NETPLAY.md](NETPLAY.md).
