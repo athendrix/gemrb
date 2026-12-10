@@ -2269,6 +2269,8 @@ int Interface::PlayMovie(const ResRef& movieRef)
 
 void Interface::SetGame(std::unique_ptr<Game> newGame)
 {
+	// the dragged item belongs to the old game (its seat's held item)
+	DraggedItem = nullptr;
 	game = std::move(newGame);
 	// the current game owns the simulation RNG
 	RNG::SetSimulation(game ? &game->GetSimRNG() : nullptr);
@@ -3150,24 +3152,21 @@ void Interface::LoadProgress(int percent)
 void Interface::ReleaseDraggedItem()
 {
 	DraggedItem = nullptr;
-	winmgr->GetGameWindow()->SetCursor(nullptr);
+	if (winmgr) winmgr->GetGameWindow()->SetCursor(nullptr);
 }
 
+// the dragged item only shows the item the local seat holds (Game::GetHeldItem, S3): the
+// game owns it, so a replaced one is not deleted here
 void Interface::DragItem(CREItem* item, const ResRef& /*Picture*/)
 {
-	//We should drop the dragged item and pick this up,
-	//we shouldn't have a valid DraggedItem at this point.
-	//Anyway, if there is still a dragged item, it will be destroyed.
-	if (DraggedItem) {
-		Log(WARNING, "Core", "Forgot to call ReleaseDraggedItem when leaving inventory (item destroyed)!");
-		delete DraggedItem->item;
-		DraggedItem = nullptr;
+	DraggedItem = nullptr;
+	if (!item) {
+		if (winmgr) winmgr->GetGameWindow()->SetCursor(nullptr);
+		return;
 	}
 
-	if (!item) return;
-
 	DraggedItem.reset(new ItemDragOp(item));
-	winmgr->GetGameWindow()->SetCursor(DraggedItem->cursor);
+	if (winmgr) winmgr->GetGameWindow()->SetCursor(DraggedItem->cursor);
 }
 
 bool Interface::ReadItemTable(ResRefMap<ItemList>& rows, const ResRef& TableName, const path_t& Prefix)

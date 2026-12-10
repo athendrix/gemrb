@@ -130,6 +130,8 @@ TEST(CommandQueue, OrdersByTickSeatAndSequence)
 
 	#include "../../core/Determinism.h"
 	#include "../../core/GUI/GameControl.h"
+	#include "../../core/GameScript/GSUtils.h"
+	#include "../../core/Spellbook.h"
 	#include "../../includes/ie_stats.h"
 
 namespace GemRB {
@@ -337,6 +339,398 @@ TEST_F(CommandTest, RecordedCommandsReplay)
 	replay.replay.clear();
 	const auto idle = DeterminismHarness::Run(replay);
 	EXPECT_NE(original.back().hash, idle.back().hash);
+}
+
+// --- S3 completion: inventory, spellbook, rest, store-free verbs, peers ----------------------
+
+namespace {
+	// the GUI slot (GemRB numbering) of the first backpack slot holding resref, -1 if none
+	int GUISlotOf(const Actor* actor, const ResRef& resref)
+	{
+		for (size_t i = 0; i <= core->GetInventorySize(); ++i) {
+			const CREItem* item = actor->inventory.GetSlotItem(core->QuerySlot(unsigned(i)));
+			if (item && item->ItemResRef == resref && (core->QuerySlotType(core->QuerySlot(unsigned(i))) & SLOT_INVENTORY)) {
+				return int(i);
+			}
+		}
+		return -1;
+	}
+
+	int CountItems(const Actor* actor, const ResRef& resref)
+	{
+		int count = 0;
+		for (int i = 0; i < actor->inventory.GetSlotCount(); ++i) {
+			const CREItem* item = actor->inventory.GetSlotItem(unsigned(i));
+			if (item && item->ItemResRef == resref) ++count;
+		}
+		return count;
+	}
+
+	Command PCCommand(CommandVerb verb, const Actor* actor, int32_t i0 = 0, int32_t i1 = 0, int32_t i2 = 0, int32_t i3 = 0)
+	{
+		Command cmd(verb);
+		cmd.actors.push_back(actor->GetGlobalID());
+		cmd.ints = { i0, i1, i2, i3 };
+		return cmd;
+	}
+
+	const ResRef Ruby("ruby");
+	const ResRef Detect("detect");
+}
+
+class CommandVerbsTest : public CommandTest {
+public:
+	/**
+	 * The GUI-synchronous verbs, run as the GUI runs them (Game::RunCommand) between ticks:
+	 * an item passed from one party member to the other, dropped on the ground and taken back
+	 * from the pile, a spell learnt, memorised, unmemorised and forgotten, a level-up style
+	 * batch of stat changes, gold, a variable, a map note, then a rest.
+	 */
+	static DeterminismHarness::Scenario VerbScenario(bool networked)
+	{
+		DeterminismHarness::Scenario scenario;
+		scenario.ticks = 40;
+		scenario.checkpointEvery = 1;
+		scenario.setup = [networked](Game* game) {
+			// the demo has no items in the party's packs: give the first protagonist a ruby
+			Actor* pc0 = game->GetPC(0, false);
+			auto* item = new CREItem();
+			ASSERT_TRUE(CreateItemCore(item, Ruby, 1, 0, 0));
+			ASSERT_EQ(pc0->inventory.AddSlotItem(item, SLOT_ONLYINVENTORY), ASI_SUCCESS);
+			// close enough to hand items over (MAX_DRAGGING_DISTANCE)
+			game->GetPC(1, false)->SetPosition(pc0->Pos + Point(40, 0), true);
+			game->GetCommandQueue().networked = networked;
+			SimulationWriteGuard::ResetViolations();
+			SimulationWriteGuard::Arm(true);
+		};
+		scenario.input = [](Game* game, unsigned int tick) {
+			Actor* pc0 = game->GetPC(0, false);
+			Actor* pc1 = game->GetPC(1, false);
+			switch (tick) {
+				case 2:
+					game->RunCommand(PCCommand(CommandVerb::PickUpItem, pc0, GUISlotOf(pc0, Ruby)));
+					break;
+				case 3:
+					{
+						Command drop = PCCommand(CommandVerb::DropItem, pc1, -3);
+						drop.target = pc0->GetGlobalID();
+						game->RunCommand(std::move(drop));
+						break;
+					}
+				case 5:
+					game->RunCommand(PCCommand(CommandVerb::PickUpItem, pc1, GUISlotOf(pc1, Ruby)));
+					game->RunCommand(PCCommand(CommandVerb::DropItem, pc1, -2)); // the ground
+					break;
+				case 7:
+					game->RunCommand(PCCommand(CommandVerb::ContainerItem, pc1, 0, 1)); // take it back
+					break;
+				case 9:
+					{
+						Command learn = PCCommand(CommandVerb::LearnSpell, pc0, 0, -1, -1);
+						learn.resref = Detect;
+						game->RunCommand(std::move(learn));
+						break;
+					}
+				case 10:
+					{
+						// the first known spell of any book
+						const Spellbook& book = pc0->spellbook;
+						for (int type = 0; type < book.GetTypes(); ++type) {
+							for (unsigned int level = 0; level < book.GetSpellLevelCount(type); ++level) {
+								if (book.GetKnownSpellsCount(type, level)) {
+									game->RunCommand(PCCommand(CommandVerb::MemorizeSpell, pc0, type, int(level), 0, 1));
+									game->RunCommand(PCCommand(CommandVerb::MemorizeSpell, pc0, type, int(level), 0, 0));
+									return;
+								}
+							}
+						}
+						break;
+					}
+				case 12:
+					{
+						const Spellbook& book = pc0->spellbook;
+						for (int type = 0; type < book.GetTypes(); ++type) {
+							for (unsigned int level = 0; level < book.GetSpellLevelCount(type); ++level) {
+								if (book.GetMemorizedSpellsCount(type, level, false)) {
+									game->RunCommand(PCCommand(CommandVerb::UnmemorizeSpell, pc0, type, int(level), 0));
+									return;
+								}
+							}
+						}
+						break;
+					}
+				case 14:
+					{
+						Command forget = PCCommand(CommandVerb::RemoveSpell, pc0);
+						forget.resref = Detect;
+						game->RunCommand(std::move(forget));
+						break;
+					}
+				case 16:
+					{
+						// a level-up: the stat changes as one composite command
+						std::vector<Command> parts;
+						parts.push_back(PCCommand(CommandVerb::SetStat, pc0, IE_STR, 18));
+						parts.push_back(PCCommand(CommandVerb::SetStat, pc0, IE_LEVEL, 2));
+						parts.push_back(PCCommand(CommandVerb::SetStat, pc0, IE_ARMORCLASS, 5));
+						Command batch(CommandVerb::Batch);
+						batch.actors.push_back(pc0->GetGlobalID());
+						std::vector<uint8_t> bytes = SerializeCommands(parts);
+						batch.text.assign(bytes.begin(), bytes.end());
+						game->RunCommand(std::move(batch));
+						break;
+					}
+				case 18:
+					{
+						Command gold(CommandVerb::PartyGold);
+						gold.ints = { 250, 0, 0, 0 };
+						game->RunCommand(std::move(gold));
+						Command var(CommandVerb::SetVariable);
+						var.text = "GLOBAL:APPEARANCE";
+						var.ints[0] = 2;
+						game->RunCommand(std::move(var));
+						Command note = PCCommand(CommandVerb::MapNote, pc0, 1);
+						note.point = Point(300, 300);
+						note.text = "a note";
+						game->RunCommand(std::move(note));
+						break;
+					}
+				case 20:
+					{
+						// rest without the checks (the demo has hostiles around)
+						Command rest(CommandVerb::Rest);
+						rest.ints = { 0, 0, 1, 0 };
+						game->RunCommand(std::move(rest));
+						break;
+					}
+				default:
+					break;
+			}
+		};
+		return scenario;
+	}
+};
+
+// the verbs do what they say (checked on the local run)
+TEST_F(CommandVerbsTest, VerbsChangeTheGame)
+{
+	auto scenario = VerbScenario(false);
+	bool pickedUp = false;
+	bool passed = false;
+	bool onGround = false;
+	bool learnt = false;
+	bool memorised = false;
+	ieDword gold = 0;
+	int rubies0 = 0; // the protagonists carry rubies of their own
+	int rubies1 = 0;
+	auto check = [&](unsigned int tick) {
+		Game* game = core->GetGame();
+		const Actor* pc0 = game->GetPC(0, false);
+		const Actor* pc1 = game->GetPC(1, false);
+		switch (tick) {
+			case 2: // after the tick, before the input
+				rubies0 = CountItems(pc0, Ruby);
+				rubies1 = CountItems(pc1, Ruby);
+				break;
+			case 3:
+				pickedUp = game->GetHeldItem(0) && CountItems(pc0, Ruby) == rubies0 - 1;
+				break;
+			case 5:
+				passed = !game->GetHeldItem(0) && CountItems(pc1, Ruby) == rubies1 + 1;
+				EXPECT_EQ(CountItems(pc1, Ruby), rubies1 + 1);
+				EXPECT_EQ(CountItems(pc0, Ruby), rubies0 - 1);
+				EXPECT_EQ(game->GetHeldItem(0), nullptr);
+				break;
+			case 7:
+				onGround = CountItems(pc1, Ruby) == rubies1 && !game->GetHeldItem(0);
+				EXPECT_EQ(CountItems(pc1, Ruby), rubies1);
+				EXPECT_EQ(game->GetHeldItem(0), nullptr);
+				break;
+			case 10:
+				learnt = pc0->spellbook.KnowSpell(Detect);
+				break;
+			case 12:
+				memorised = pc0->spellbook.GetMemorizedSpellsCount(Detect, -1, false) == 2;
+				break;
+			case 18:
+				gold = game->PartyGold;
+				break;
+			default:
+				break;
+		}
+	};
+	DeterminismHarness::Run(scenario, check);
+	Game* game = core->GetGame();
+	const Actor* pc0 = game->GetPC(0, false);
+	const Actor* pc1 = game->GetPC(1, false);
+	EXPECT_TRUE(pickedUp);
+	EXPECT_TRUE(passed);
+	EXPECT_TRUE(onGround);
+	EXPECT_EQ(CountItems(pc1, Ruby), rubies1 + 1); // taken back from the pile
+	EXPECT_TRUE(learnt);
+	EXPECT_TRUE(memorised);
+	EXPECT_FALSE(pc0->spellbook.KnowSpell(Detect));
+	EXPECT_EQ(pc0->GetBase(IE_STR), 18u);
+	EXPECT_EQ(pc0->GetBase(IE_LEVEL), 2u);
+	EXPECT_EQ(game->PartyGold, gold + 250);
+	EXPECT_EQ(CheckVariable(game, "APPEARANCE", "GLOBAL"), 2u);
+	EXPECT_EQ(SimulationWriteGuard::Violations(), 0u);
+}
+
+// locally the verbs apply at once between ticks; networked they are queued for the tick: the
+// state at every tick boundary is the same, no write happens outside a tick, the queued run
+// does not change the state between ticks, and the recorded commands replay to the same hashes
+TEST_F(CommandVerbsTest, LocalAndQueuedVerbsReplayAlike)
+{
+	auto local = VerbScenario(false);
+	std::vector<Command> recorded;
+	local.record = &recorded;
+	const auto atOnce = DeterminismHarness::Run(local);
+	ASSERT_FALSE(atOnce.empty());
+	EXPECT_EQ(SimulationWriteGuard::Violations(), 0u);
+
+	auto networked = VerbScenario(true);
+	networked.verifyBetweenTicks = true;
+	networked.framesPerTick = 1;
+	const auto queued = DeterminismHarness::Run(networked);
+	EXPECT_TRUE(DeterminismHarness::SameRuns(atOnce, queued));
+	EXPECT_EQ(SimulationWriteGuard::Violations(), 0u);
+
+	std::vector<Command> wire;
+	ASSERT_TRUE(DeserializeCommands(SerializeCommands(recorded), wire));
+	ASSERT_EQ(wire, recorded);
+	size_t verbs = 0;
+	for (const Command& cmd : recorded) {
+		if (cmd.verb >= CommandVerb::PickUpItem) ++verbs;
+	}
+	EXPECT_EQ(verbs, 15u);
+
+	DeterminismHarness::Scenario replay;
+	replay.ticks = local.ticks;
+	replay.checkpointEvery = 1;
+	replay.verifyBetweenTicks = true;
+	replay.setup = [](Game* game) {
+		Actor* pc0 = game->GetPC(0, false);
+		auto* item = new CREItem();
+		ASSERT_TRUE(CreateItemCore(item, Ruby, 1, 0, 0));
+		pc0->inventory.AddSlotItem(item, SLOT_ONLYINVENTORY);
+		game->GetPC(1, false)->SetPosition(pc0->Pos + Point(40, 0), true);
+	};
+	replay.replay = wire;
+	const auto replayed = DeterminismHarness::Run(replay);
+	EXPECT_TRUE(DeterminismHarness::SameRuns(atOnce, replayed));
+}
+
+// a networked GUI gets a prediction from the same checks the command runs
+TEST_F(CommandVerbsTest, NetworkedResultsArePredicted)
+{
+	Game* game = DeterminismHarness::LoadDemoGame();
+	ASSERT_NE(game, nullptr);
+	Actor* pc0 = game->GetPC(0, false);
+	DeterminismHarness::Tick(game);
+	game->GetCommandQueue().networked = true;
+
+	Command learn = PCCommand(CommandVerb::LearnSpell, pc0, 0, -1, -1);
+	learn.resref = Detect;
+	EXPECT_EQ(game->RunCommand(learn), LSR_OK);
+	EXPECT_FALSE(pc0->spellbook.KnowSpell(Detect)); // not yet
+	EXPECT_EQ(PredictCommand(*game, PCCommand(CommandVerb::MemorizeSpell, pc0, 0, 0, 0)), 0); // nothing known
+	EXPECT_EQ(PredictCommand(*game, PCCommand(CommandVerb::DropItem, pc0, -3)), ASI_FAILED); // nothing held
+	DeterminismHarness::Tick(game);
+	EXPECT_TRUE(pc0->spellbook.KnowSpell(Detect));
+	// learning it again: the prediction is what applying answers
+	const int predicted = PredictCommand(*game, learn);
+	int value = -1;
+	ApplyCommand(*game, learn, &value);
+	EXPECT_EQ(predicted, value);
+}
+
+// commands from a non-host seat: only what the GUI generates, with valid arguments
+TEST_F(CommandVerbsTest, PeerCommandsAreChecked)
+{
+	Game* game = DeterminismHarness::LoadDemoGame();
+	ASSERT_NE(game, nullptr);
+	DeterminismHarness::Tick(game);
+	Actor* pc0 = game->GetPC(0, false);
+	const Actor* stranger = FirstNonParty(game);
+	ASSERT_NE(stranger, nullptr);
+	const uint64_t before = ComputeStateHash(*game);
+
+	auto peer = [](Command cmd) {
+		cmd.seat = 1;
+		return cmd;
+	};
+	auto action = [&](std::string text, ieDword target = 0) {
+		return peer(Command::Action(pc0->GetGlobalID(), std::move(text), 0, target));
+	};
+	auto script = [&](ScriptOp op, std::string text) {
+		Command cmd = PCCommand(CommandVerb::Script, pc0, int32_t(op));
+		cmd.text = std::move(text);
+		return peer(cmd);
+	};
+
+	std::vector<std::pair<const char*, Command>> malicious;
+	malicious.emplace_back("unlisted action", action("Kill(Myself)"));
+	malicious.emplace_back("override", action("ActionOverride(Player2,Kill(Myself))"));
+	malicious.emplace_back("xp", action("AddXPObject(Player1,1000000)"));
+	malicious.emplace_back("nested object", action("Attack(NearestEnemyOf(Myself))"));
+	malicious.emplace_back("point outside", action("MoveToPoint([99999.99999])"));
+	malicious.emplace_back("negative point", action("MoveToPoint([-5.-5])"));
+	malicious.emplace_back("unknown spell", action("SpellPoint(\"SPWI112\",[300.300])"));
+	malicious.emplace_back("missing target", action("NIDSpecial3()", 0xDEADBEEF));
+	malicious.emplace_back("empty slot", action("UseItemPoint(\"\",[300.300],30)"));
+	malicious.emplace_back("garbage", action("MoveToPoint(((("));
+	malicious.emplace_back("too long", action("MoveToPoint([1.1])" + std::string(1000, ' ')));
+	malicious.emplace_back("not ours", peer(Command::Action(stranger->GetGlobalID(), "MoveToPoint([300.300])")));
+	malicious.emplace_back("console", script(ScriptOp::ExecuteString, "AddGold(100000)"));
+	malicious.emplace_back("console xp", script(ScriptOp::ExecuteString, "ActionOverride(Player1,AddXPObject(Player1,1000000))"));
+	malicious.emplace_back("cheat spawn", script(ScriptOp::CreateCreature, ""));
+	malicious.emplace_back("cheat explore", script(ScriptOp::ExploreArea, ""));
+	malicious.emplace_back("bad op", script(ScriptOp(99), ""));
+	{
+		Command var(CommandVerb::SetVariable);
+		var.text = "GLOBAL:CHAPTER";
+		var.ints[0] = 7;
+		malicious.emplace_back("variable", peer(var));
+	}
+	{
+		Command gold(CommandVerb::PartyGold);
+		gold.ints[0] = 50000000;
+		malicious.emplace_back("gold", peer(gold));
+	}
+	malicious.emplace_back("stat", peer(PCCommand(CommandVerb::SetStat, pc0, 9999, 1)));
+	{
+		Command batch(CommandVerb::Batch);
+		std::vector<uint8_t> bytes = SerializeCommands({ script(ScriptOp::ExecuteString, "AddGold(100000)") });
+		batch.text.assign(bytes.begin(), bytes.end());
+		malicious.emplace_back("smuggled in a batch", peer(batch));
+		batch.text = "\x05garbage";
+		malicious.emplace_back("malformed batch", peer(batch));
+	}
+	malicious.emplace_back("bad spell type", peer(PCCommand(CommandVerb::MemorizeSpell, pc0, -7, 0, 0)));
+	malicious.emplace_back("bad spell level", peer(PCCommand(CommandVerb::MemorizeSpell, pc0, 0, 1000, 0)));
+	malicious.emplace_back("bad slot", peer(PCCommand(CommandVerb::PickUpItem, pc0, 100000)));
+	malicious.emplace_back("drop without hand", peer(PCCommand(CommandVerb::DropItem, pc0, 3)));
+
+	for (const auto& entry : malicious) {
+		EXPECT_FALSE(ApplyCommand(*game, entry.second)) << entry.first;
+		EXPECT_EQ(ComputeStateHash(*game), before) << entry.first;
+	}
+	std::string reason;
+	EXPECT_FALSE(CheckPeerCommand(*game, malicious[0].second, &reason));
+	EXPECT_NE(reason.find("Kill"), std::string::npos) << reason;
+
+	// what the GUI sends is accepted
+	EXPECT_TRUE(CheckPeerCommand(*game, action("MoveToPoint([300.300])"), &reason)) << reason;
+	EXPECT_TRUE(CheckPeerCommand(*game, action("NIDSpecial3()", stranger->GetGlobalID()), &reason)) << reason;
+	EXPECT_TRUE(CheckPeerCommand(*game, script(ScriptOp::ExecuteString, "MoveToPoint([310.310])"), &reason)) << reason;
+	EXPECT_TRUE(ApplyCommand(*game, action("MoveToPoint([300.300])")));
+	// and the host may run the console
+	Command console = script(ScriptOp::ExecuteString, "SetGlobal(\"S3PEER\",\"GLOBAL\",1)");
+	console.seat = game->GetCommandQueue().hostSeat;
+	EXPECT_TRUE(ApplyCommand(*game, console));
+	DeterminismHarness::Tick(game);
+	EXPECT_EQ(CheckVariable(game, "S3PEER", "GLOBAL"), 1u);
 }
 
 // which scripts run must not depend on where the local camera looks: neutral creatures used to

@@ -621,6 +621,18 @@ namespace {
 		h.Add8(game.IsPaused());
 		h.Add8(game.InCutscene());
 		h.Add8(game.IsRestingUntilHealed());
+		// S3: the items the seats hold (queued commands are not state yet: they apply at
+		// their tick)
+		h.Add32(uint32_t(game.GetHeldItems().size()));
+		for (const auto& held : game.GetHeldItems()) {
+			h.Add8(held.first);
+			h.AddString(held.second->ItemResRef.c_str(), held.second->ItemResRef.length(), true);
+			h.Add16(held.second->Expired);
+			for (ieWord usage : held.second->Usages) {
+				h.Add16(usage);
+			}
+			h.Add32(held.second->Flags);
+		}
 		if (!core) {
 			h.Add8(0);
 			return;

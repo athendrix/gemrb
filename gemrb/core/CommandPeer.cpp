@@ -1,0 +1,240 @@
+// SPDX-FileCopyrightText: 2026 Contributors to the GemRB project <https://gemrb.org>
+//
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+// Peer safety (fork/ARCHITECTURE.md, S3): what a non-host seat may send. ApplyCommand() runs
+// CheckPeerCommand() for every command whose seat is not the queue's host seat, on every
+// machine alike (it reads only the game state), and refuses (and logs) what it rejects. A
+// network layer may also run it on receipt, to drop and report a misbehaving peer early.
+
+#include "ie_stats.h"
+
+#include "CommandVerbs.h"
+#include "Game.h"
+#include "Interface.h"
+#include "Map.h"
+#include "Spellbook.h"
+#include "TileMap.h"
+
+#include "GameScript/GameScript.h"
+#include "Scriptable/Actor.h"
+#include "Scriptable/Container.h"
+#include "Scriptable/Door.h"
+
+#include <algorithm>
+#include <array>
+
+namespace GemRB {
+
+namespace CommandDetail {
+
+	std::string ActionName(const std::string& text)
+	{
+		size_t end = text.find('(');
+		std::string name = text.substr(0, end);
+		// GenerateAction ignores surrounding blanks
+		name.erase(std::remove_if(name.begin(), name.end(), [](char c) { return c == ' ' || c == '\t'; }), name.end());
+		return name;
+	}
+
+}
+
+namespace {
+
+	using CommandDetail::ActionName;
+
+	// the script actions the GUI generates (GameControl clicks, the action bar, inventory)
+	constexpr std::array<const char*, 34> PeerActions {
+		"MoveToPoint", "RunToPoint", "AddWayPoint",
+		// talk, defend (protect), attack, the other click verbs (GameControl::PerformActionOn & co.)
+		"NIDSpecial1", "NIDSpecial2", "NIDSpecial3", "NIDSpecial4", "NIDSpecial5", "NIDSpecial6",
+		"NIDSpecial7", "NIDSpecial8", "NIDSpecial9",
+		"BashDoor", "PickPockets", "PickLock", "RemoveTraps", "UseContainer",
+		"Spell", "SpellNoDec", "SpellPoint", "SpellPointNoDec", "UseItem", "UseItemPoint",
+		"Attack", "Interact", "Dialogue", "LeaveParty",
+		// GUI buttons run through GemRB.ExecuteString
+		"EquipWeapon", "EquipMostDamagingMelee", "EquipRanged",
+		"NoAction", "Wait", "ProtectPoint", "Hide"
+	};
+
+	// script variables the GUI sets in normal play (GemRB.SetGlobal)
+	constexpr std::array<const char*, 4> PeerVariables { "APPEARANCE", "TutorialLesson", "partyScriptsActive", "Specialist" };
+
+	constexpr size_t MaxPeerText = 512;
+	constexpr int MaxPeerGold = 1000000;
+
+	bool Refuse(std::string* reason, std::string why)
+	{
+		if (reason) *reason = std::move(why);
+		return false;
+	}
+
+	bool ObjectGiven(const Holder<Object>& object)
+	{
+		return object && !object->isNull();
+	}
+
+	bool PointInside(const Map* map, const Point& p)
+	{
+		Size size = map->GetSize();
+		return p.x >= 0 && p.y >= 0 && p.x < size.w && p.y < size.h;
+	}
+
+	bool HasSpell(Actor* actor, const ResRef& spell)
+	{
+		return !spell.IsEmpty() && (actor->spellbook.HaveSpell(spell, 0) || actor->spellbook.KnowSpell(spell));
+	}
+
+	bool HasItemIn(const Actor* actor, int slot)
+	{
+		return slot >= 0 && slot < actor->inventory.GetSlotCount() && actor->inventory.GetSlotItem(unsigned(slot));
+	}
+
+	// one call, its parentheses balanced, nothing after it (GenerateAction is lenient)
+	bool WellFormed(const std::string& text)
+	{
+		int depth = 0;
+		bool quoted = false;
+		bool closed = false;
+		for (char c : text) {
+			if (closed && c != ' ') return false;
+			if (c == '"') quoted = !quoted;
+			if (quoted) continue;
+			if (c == '(') {
+				++depth;
+			} else if (c == ')') {
+				if (--depth < 0) return false;
+				if (depth == 0) closed = true;
+			}
+		}
+		return closed && depth == 0 && !quoted;
+	}
+
+	bool CheckPeerAction(const Game& game, const Command& cmd, std::string* reason)
+	{
+		if (cmd.text.empty()) {
+			// a parameterless Action (destination reticle, stop first, ...): only harmless flags
+			return true;
+		}
+		if (cmd.text.size() > MaxPeerText) return Refuse(reason, "action text too long");
+		std::string name = ActionName(cmd.text);
+		if (!IsPeerAllowedAction(name)) return Refuse(reason, "action not allowed: " + name);
+		if (!WellFormed(cmd.text)) return Refuse(reason, "malformed action");
+
+		Holder<Action> action = GenerateAction(cmd.text);
+		if (!action) return Refuse(reason, "action does not parse");
+		// no ActionOverride-style sender and no free object references: a target comes by ID
+		bool direct = cmd.flags & CommandFlag::Direct;
+		if (ObjectGiven(action->objects[0]) || ObjectGiven(action->objects[2]) || (!direct && ObjectGiven(action->objects[1]))) {
+			return Refuse(reason, "object references are not allowed");
+		}
+
+		const Scriptable* target = CommandDetail::FindScriptable(game, cmd.target);
+		if (cmd.target && !target) return Refuse(reason, "target does not exist");
+		if (cmd.actors.empty()) return Refuse(reason, "no actor");
+
+		Point point = (cmd.flags & CommandFlag::Point) ? cmd.point : action->pointParameter;
+		ResRef resref = (cmd.flags & CommandFlag::ResRef) ? cmd.resref : action->resref0Parameter;
+		int int0 = (cmd.flags & CommandFlag::Int0) ? cmd.ints[0] : action->int0Parameter;
+
+		for (ieDword id : cmd.actors) {
+			Actor* actor = CommandDetail::FindCommandable(game, id);
+			if (!actor) return Refuse(reason, "actor not under the players' control");
+			const Map* map = actor->GetCurrentArea();
+			if (!map) return Refuse(reason, "actor in no area");
+			if (target && target->GetCurrentArea() != map) return Refuse(reason, "target in another area");
+			if ((name.find("Point") != std::string::npos || (cmd.flags & (CommandFlag::Point | CommandFlag::SetDestination))) && !PointInside(map, point)) {
+				return Refuse(reason, "point outside the area");
+			}
+			if (name == "BashDoor") {
+				ieVariable obj(action->variable0Parameter);
+				if (!map->TMap->GetDoor(obj) && !map->TMap->GetContainer(obj)) return Refuse(reason, "no such door or container");
+			}
+			if (name.rfind("Spell", 0) == 0 || name == "NIDSpecial6" || name == "NIDSpecial7") {
+				if (!HasSpell(actor, resref)) return Refuse(reason, "spell not available to the actor");
+			}
+			if (name.rfind("UseItem", 0) == 0 || name == "NIDSpecial5") {
+				if (!HasItemIn(actor, int0)) return Refuse(reason, "no item in that slot");
+			}
+		}
+		return true;
+	}
+
+	bool CheckPeerVariable(const Command& cmd, std::string* reason)
+	{
+		size_t colon = cmd.text.find(':');
+		std::string name = colon == std::string::npos ? std::string() : cmd.text.substr(colon + 1);
+		for (const char* allowed : PeerVariables) {
+			if (name == allowed) return true;
+		}
+		return Refuse(reason, "variable not allowed: " + cmd.text);
+	}
+
+}
+
+bool IsPeerAllowedAction(const std::string& actionName) noexcept
+{
+	for (const char* allowed : PeerActions) {
+		if (actionName == allowed) return true;
+	}
+	return false;
+}
+
+bool CheckPeerCommand(const Game& game, const Command& cmd, std::string* reason)
+{
+	if (cmd.text.size() > MaxPeerText && cmd.verb != CommandVerb::Batch) return Refuse(reason, "text too long");
+	switch (cmd.verb) {
+		case CommandVerb::Action:
+			return CheckPeerAction(game, cmd, reason);
+		case CommandVerb::UseItem:
+			{
+				const Actor* actor = cmd.actors.empty() ? nullptr : game.GetActorByGlobalID(cmd.actors[0]);
+				if (!actor || !HasItemIn(actor, cmd.ints[0])) return Refuse(reason, "no item in that slot");
+				return true;
+			}
+		case CommandVerb::ApplySpell:
+			{
+				Actor* actor = cmd.actors.empty() ? nullptr : game.GetActorByGlobalID(cmd.actors[0]);
+				if (!actor || !HasSpell(actor, cmd.resref)) return Refuse(reason, "spell not available to the actor");
+				return true;
+			}
+		case CommandVerb::PartyGold:
+			if (cmd.ints[0] > MaxPeerGold || cmd.ints[0] < -MaxPeerGold) return Refuse(reason, "gold change out of range");
+			return true;
+		case CommandVerb::SetVariable:
+			return CheckPeerVariable(cmd, reason);
+		case CommandVerb::Script:
+			if (cmd.ints[0] == int32_t(ScriptOp::RevealArea)) return true;
+			if (cmd.ints[0] == int32_t(ScriptOp::ExecuteString)) {
+				Command action = Command::Action(cmd.actors.empty() ? 0 : cmd.actors[0], cmd.text, 0, cmd.target);
+				action.actors = cmd.actors;
+				return CheckPeerAction(game, action, reason);
+			}
+			return Refuse(reason, "host-only script operation");
+		case CommandVerb::SetStat:
+			if (cmd.ints[0] < 0 || (cmd.ints[0] >= MAX_STATS && !(unsigned(cmd.ints[0]) & CommandDetail::ExtraSettingsStat))) {
+				return Refuse(reason, "no such stat");
+			}
+			return true;
+		case CommandVerb::Batch:
+			{
+				std::vector<uint8_t> bytes(cmd.text.begin(), cmd.text.end());
+				std::vector<Command> parts;
+				if (!DeserializeCommands(bytes, parts)) return Refuse(reason, "malformed batch");
+				for (Command& part : parts) {
+					if (part.verb == CommandVerb::Batch) return Refuse(reason, "nested batch");
+					part.seat = cmd.seat;
+					if (!CheckPeerCommand(game, part, reason)) return false;
+				}
+				return true;
+			}
+		case CommandVerb::None:
+		case CommandVerb::Count:
+			return Refuse(reason, "unknown verb");
+		default:
+			// the other verbs validate their arguments when applied
+			return true;
+	}
+}
+
+}
