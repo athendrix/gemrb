@@ -1,73 +1,179 @@
-# gemrb-sim as a Valhalla session server (sketch)
+# gemrb-sim as a Valhalla session server
 
-Status: **design sketch**, nothing here is built yet. What exists is the headless runner `gemrb-sim`
-(`gemrb/sim/`, ARCHITECTURE.md S5) and its WebAssembly build (`platforms/wasm/`), which reproduces the golden
-state hashes under wasmtime. Section numbers (§) refer to Valhalla's `docs/SPEC.md`; the wishes are in
-`baldurs-gate-5e/docs/engine/valhalla-requests.md`.
+Status: **the server module is built** (branch `sim-server`): `Valhalla::Server` (`gemrb/sim/ValhallaServer.*`)
+takes seat commands in and produces per-seat views and events; `ValhallaExports.cpp` puts Valhalla's real
+server ABI over it, and `gemrb-valhalla-server.wasm` is the module. With the scripted commands sent as seat
+input it reproduces the golden state hashes natively and under wasmtime, and both builds publish byte-identical
+views and events. Not there yet: Valhalla's `/rom` file access (the server reads the game through WASI
+preopens, see Game files), a client module, and starting a real game (the demo game is loaded). Section numbers
+(§) refer to Valhalla's `docs/SPEC.md`; the wishes are in `baldurs-gate-5e/docs/engine/valhalla-requests.md`.
 
 ## Shape
 
 A session ROM (§20) with two modules:
 
-| | `server.wasm` (this sketch) | `client.wasm` (later) |
+| | `server.wasm` (built: `gemrb-valhalla-server`) | `client.wasm` (later) |
 |---|---|---|
-| code | `gemrb_core` + the `SIM_ONLY` plugins + a small Valhalla shim, no GUI | GemRB renderer + GUI (CPython, SDL layer §19.9) |
+| code | `gemrb_core` + the `SIM_ONLY` plugins + the Valhalla shim, no GUI | GemRB renderer + GUI (CPython, SDL layer §19.9) |
 | exports | `_initialize`, `valhalla_server_init`, `valhalla_server_tick`, `memory` | `valhalla_init/update/render` |
 | manifest | `session.deterministic = true`, `hidden_information = false` (shared fog), `placement = "auto"` → replicated with rollback | |
 
-## Server exports
+Manifest values the server expects: `command_max` ≥ the server's `ValhallaCommandMax` (default 1024, Valhalla's
+largest), `view_max` ≥ the server's `ValhallaViewMax` (default 64 KiB; at least 4120, a header and a full party;
+Valhalla's largest is 128 KiB), and `tick_hz = 60` with `ValhallaTicksPerSimTick = 4` (or `tick_hz = 15` with 1).
 
-- `_initialize` (wasi-sdk reactor entry, `-mexec-model=reactor`): libc and static constructors, which is
-  where the static plugins register themselves (`plugindef.h` with `STATIC_LINK`).
-- `valhalla_server_init()`: what `gemrb-sim`'s `main()` does before the scenario loop: build the config
-  (`UseAsLibrary`, `VideoDriver=none`, `AudioDriver=none`, `DeterministicMode=1`, `DeterministicSeed=seed()`),
-  construct `Interface`, then load the game (a new game from the ROM's start save, or a save; see Saves) and
-  enter its area (`SimHarness::LoadDemoGame()`'s steps, without the demo's recruited protagonists). No thread
-  is ever started (null audio, synchronous logging, pathfinder on the calling thread).
-- `valhalla_server_tick()`: one `Game::SimulationTick()`:
-  1. for every `p < player_count()`: `n = command(p, buf, cap)`; `n > 0` → `DeserializeCommands()` (already
-     bounds-checked: commands are untrusted) and, for each, force `cmd.seat = p` and `cmd.tick = RealTime`
-     (a player cannot speak for another seat or schedule the past), check that every actor in `cmd.actors` is
-     one the seat controls, `CommandQueue::Insert()`;
-  2. `game->SimulationTick()` (applies due commands in (tick, seat, sequence) order, then runs the tick);
-  3. publish views and events (below).
+## ABI
 
-The `frame()` import replaces nothing in the rules: the simulation counts its own ticks (`Game::RealTime`);
-GemRB's game tick is 15 Hz against Valhalla's 60 Hz `tick_hz`, so either the manifest asks for 15 Hz or the
-shim runs `SimulationTick()` on every fourth Valhalla tick (commands then wait up to three host ticks).
+**This is Valhalla's server ABI (§20.1, `guest/sdk-c/valhalla.h`) as specified: no interim calls.** The only
+interim part is where the game files come from (Game files, below).
+
+| | signature | used for |
+|---|---|---|
+| export `valhalla_server_init()` | `()` | engine start (`UseAsLibrary`, `VideoDriver=none`, `AudioDriver=none`, deterministic mode, seed), game load, initial views |
+| export `valhalla_server_tick()` | `()` | one host tick: read every seat's command, maybe run a simulation tick, publish |
+| import `log(ptr, len)` | `(i32,i32)` | engine errors (synchronous logging, no thread) and init failures |
+| import `seed() -> i64` | | `DeterministicSeed` (unless `ValhallaSeed` is configured) and the cosmetic RNG |
+| import `player_count() -> i32` | | the seats (1..16), read at init |
+| import `player_active(p) -> i32` | | views go to active players only |
+| import `command(p, ptr, cap) -> i32` | | seat `p`'s input; a length over `cap` is rejected as too long |
+| import `view_publish(p, ptr, len)` | | seat `p`'s view after each simulation tick (and after init) |
+| import `event_send(p, ptr, len)` | | events, `p = −1` for everyone; ≤ 1024 bytes each, fewer than 1024 per call |
+| import `asset_size` / `asset_read` | | `server/gemrb.cfg`, the server's configuration (optional) |
+
+plus the WASI calls listed under Game files. `valhalla_server_init()` catches the engine's start-up exceptions:
+a failed start is logged and leaves an idle server whose ticks do nothing.
+
+**`server/gemrb.cfg`** (a ROM asset; `KEY = VALUE` lines, `#` comments): `Valhalla*` keys configure the server,
+everything else is an engine setting (defaults: `GamePath=/rom/game`, `GemRBPath=/rom/gemrb`,
+`CachePath=/cache`, `SavePath=/cache`, `GameType=demo`).
+
+| key | default | meaning |
+|---|---|---|
+| `ValhallaTicksPerSimTick` | 4 | host ticks per simulation tick (1..60) |
+| `ValhallaViewMax` | 65536 | the largest view the server builds (raised to 4120, capped at 131072); must not exceed the manifest's `view_max` |
+| `ValhallaCommandMax` | 1024 | the largest command list per seat and host tick |
+| `ValhallaHostSeat` | 255 (none) | a trusted seat that skips `CheckPeerCommand()` (a scripted host, debugging) |
+| `ValhallaDemoParty` | 1 | recruit the demo's two protagonists (the demo starts without a party) |
+| `ValhallaAutoUnpause` | 0 | dismiss every pause at once, as the determinism harness does (golden runs only) |
+| `ValhallaSeed` | `seed()` | a fixed seed |
+
+The native API (`Valhalla::Server`: `StartEngine`, `Start(ServerConfig)`, `Submit(seat, bytes, len)`,
+`HostTick()`, `SimTick()`, `View(seat)`, `Events()`, `StateHash()`) is what the exports call and what the tests
+drive.
+
+## Tick rate
+
+GemRB's simulation runs at 15 Hz (`Game::SimulationTick()`); Valhalla calls `valhalla_server_tick()` at the
+manifest's `tick_hz`, normally 60. The server runs a simulation tick on every `ValhallaTicksPerSimTick`-th host
+tick, **the first included** (host ticks 0, 4, 8, …). Every host tick reads every seat's command (Valhalla
+delivers one per seat and host tick), so the commands of the three host ticks in between are kept and applied
+with the next simulation tick: a command waits at most three host ticks (50 ms). Views and events are
+published only on simulation ticks; views are latest-wins, so clients keep showing the last one in between (and
+can interpolate with the actors' stance clocks). Alternatively the manifest declares `tick_hz = 15` and the
+server runs with `ValhallaTicksPerSimTick = 1`.
 
 ## Commands
 
-GemRB's S3 `Command` already is the wire format Valhalla needs: verbs for every GUI mutation (script actions,
-travel, dialogue choices, pause, modal states, quick slots, formation, item use), serialised as compact LEB128
-(`SerializeCommands`), typically 10–60 bytes per command. A client sends at most one `command_send` per host
-tick, so it batches: the payload is a `SerializeCommands()` list of what its seat produced since the last send,
-stamped by the server. `command_max` of 256–512 bytes covers bursts (a party-wide move is one command with up to
-six actors). The lockstep prototype's input delay and hash exchange (`gemrb/core/Net/`) are what Valhalla's
-replicated placement does itself, so the server shim uses neither; `NetPlay` stays a native-only path.
+Input is untrusted network data. Per seat and host tick the server takes a `SerializeCommands()` list (the S3
+command format: LEB128, ~10–60 bytes per command) and:
 
-Pause is a command like any other (one player pausing pauses everyone, as in the original multiplayer).
-Seat ownership of party members ("player 2 controls slots 3–4") is game state and changes by command.
+1. refuses it whole if it is longer than `ValhallaCommandMax` (or than the host's buffer), does not decode
+   (`DeserializeCommands()`: every length and count checked against the input, nothing left over), or holds
+   more than 64 commands;
+2. per command: forces `seat` to the sending seat, `tick` to the coming simulation tick and the sequence to
+   the seat's next (a player cannot speak for another seat, schedule the past or reorder its commands);
+3. checks **ownership**: every actor in `actors` (and in a `Batch`'s parts; nested batches are refused), the
+   item-handing party member of `DropItem` and both party slots of `SwapPCs` must be party members the seat
+   controls; charmed and summoned creatures (EA ≤ CHARMED) answer to every seat; anything else is refused;
+4. runs **`CheckPeerCommand()`** (the S3 peer allowlist: GUI script actions only, objects by ID, points
+   inside the area, spells and items the actor has, allowlisted variables, …) unless the seat is
+   `ValhallaHostSeat`; the queue's `hostSeat` is set likewise, so the check runs again when the command applies;
+5. queues it. A simulation tick applies the queued commands in (tick, seat, sequence) order, whatever order
+   they arrived in.
 
-## Views and events
+Refused input is reported to its seat as a `CommandRejected` event (index, reason, text), at most 16 per seat
+and tick (`Submit()` counts all of them). Seat ownership: party members are assigned round-robin by party slot
+when they first appear (slot `i` → seat `i mod seats`); `Server::SetOwner()` changes it. Pause is a command like
+any other: one player pausing pauses everyone, as in the original multiplayer. (The demo pauses itself when its
+scripts first run; a player unpauses.)
 
-- `view_publish(p, …)`: what seat `p`'s client draws: for the area its camera is in, every actor's position,
-  orientation, stance, animation id and start tick, equipment appearance, visible effects; doors, containers,
-  projectiles, area effects; the party's portraits/HP/selection. Serialised from game state after the tick
-  (the presentation layer's S5 work: today `Map::DrawMap()` reads these straight from the objects).
-  Size: tens of KB in a busy area, so this needs request #5 (a large local `view_max` or a read-only window on
-  server memory); deltas against the previous view are the fallback.
-- `event_send(p, …)`: one-shot presentation (sounds, floating text, dialogue lines and choices, journal
-  notices, "start a movie"): today these are direct calls into the audio driver, `DisplayMessage` and the
-  GUI scripts from simulation code. They become an event queue filled during the tick and flushed at its end;
-  ≤ 1024 bytes each fits.
+## Views
+
+One per seat and simulation tick, little-endian, fixed-size records. `Valhalla::DecodeView()` is the
+reference decoder: every count is checked against the bytes and nothing is allocated before it fits.
+Format version 1:
+
+| offset | header (40 bytes) |
+|---|---|
+| 0 | magic `GRBV` (u32 0x56425247) |
+| 4 | u16 version (1), u16 header size (40) |
+| 8 | u32 total length of the view |
+| 12 | u32 simulation tick (`Game::RealTime` after the tick), u32 game time (`GameTime`) |
+| 20 | u64 state hash (`ComputeStateHash()`, as in the golden tables) |
+| 28 | u8 seat, u8 flags (1 paused, 2 cutscene, 4 dialogue open, 8 truncated: `view_max` reached) |
+| 30 | u8 area count, u8 party size |
+| 32 | u32 party gold |
+| 36 | u8 host ticks per simulation tick, u8 seats, u16 reserved |
+
+Then **the party**, 16 bytes per member in party order: u32 actor ID, u8 slot, u8 owner seat (255 none), u8
+flags (4 owned by this seat, 2 selected), u8 index of its area in this view (255 none), char[8] area name.
+
+Then **the areas**: the seat's camera area first (the area of its first party member, else the first party
+member's), then every other area a party member is in. Per area a 16-byte header (char[8] name, u16 actor,
+door, container and projectile counts) followed by the records:
+
+| record | bytes | fields |
+|---|---|---|
+| actor | 40 | u32 ID, i32 x, i32 y, u8 orientation, u8 stance, u16 animation ID, i32 HP, i32 max HP, u32 state flags (`IE_STATE_ID`), u32 short name strref, u8 EA, u8 party slot (255 none), u8 flags (1 in party, 2 selected, 4 owned by this seat, 8 dead, 16 moving), u8 reserved, u32 stance ticks (the animation clock) |
+| door | 12 | u32 ID, u16 index in the area's door list, u8 open, u8 reserved, u32 flags |
+| container | 24 | u32 ID, u16 index, u16 type, i32 x, i32 y, u32 flags, u16 item count, u16 reserved |
+| projectile | 40 | char[8] name, u16 type, u8 orientation, u8 reserved, u32 caster ID, u32 target ID, i32 x, i32 y, i32 z, i32 destination x, i32 destination y |
+
+Actors are in the area's own order (the order the state hash uses). Names are zero-padded resource names.
+Records that would exceed `ValhallaViewMax` are left out (flag 8); the header and party always fit. A view of
+the demo's starting area is 324 bytes. Clients get names, portraits and animations from the game files they
+have, keyed by these IDs, resrefs and strrefs. Not in version 1: equipment appearance, visual effects
+(VVC/VEF), area animations and the fog bitmap (the fog is shared; a client recomputes it from the party's
+positions), and no deltas yet: Valhalla's host placement already XORs a view against the last acknowledged one
+and LZ4-compresses it (§20.8), which suits fixed-size records well.
+
+## Events
+
+One Valhalla event per item (≤ 1024 bytes), sent after the view of the simulation tick that produced it;
+seat −1 is everyone. Every event starts with u8 type, u8 version (1), u32 tick; strings are UTF-8 with a u16
+length (u8 for resource names), cut at a character boundary to fit. `Valhalla::DecodeEvent()` decodes them.
+
+| type | from | payload |
+|---|---|---|
+| 1 sound, 2 speech | `AudioPlayback::Play`, `PlayDefaultSound`, `PlaySpeech` | u8 flags (1 spatial), i32 x, i32 y, resource |
+| 3 text | `DisplayMessage` (message window, combat log) | u32 colour (RGBA), u32 speaker ID, text in GemRB markup (`[color=…]`, `[p]`) |
+| 4 overhead text | `OverHeadText::SetText` | u32 colour, u32 actor ID, i32 x, i32 y, text |
+| 5 dialogue open | `DialogHandler::InitDialog` | u32 speaker ID, u32 target ID, dialogue resource |
+| 6 dialogue state | `DialogHandler::DialogChoose` | u32 choice serial, u32 speaker ID, u32 target ID, u32 strref, text, u16 count, per choice i32 transition index and text |
+| 7 dialogue close | `DialogHandler::EndDialog` | — |
+| 16 area change | the server, per seat | char[8] old camera area, char[8] new |
+| 17 command rejected | the server, per seat | u16 index in the seat's list, u8 reason (1 malformed, 2 too long, 3 too many, 4 not the seat's actor, 5 refused by the peer check, 6 no such seat), text |
+| 18 events dropped | the server | u32 count (more than 256 simulation events in one tick) |
+
+A dialogue choice is answered with a `DialogChoose` command naming the state's serial. The hooks report to a
+`PresentationSink` (`core/PresentationEvents.h`); without one (the normal game) nothing changes. Headless, a
+dialogue now runs without a message window when a sink is installed (it used to abort); no test covers it yet
+(the demo has no talker in its starting area).
+
+**Determinism of events.** Views and hashes come from the simulation; events come from presentation code,
+which draws from the cosmetic RNG and partly reads the wall clock. The server seeds the cosmetic RNG from the
+session seed before loading, so the same inputs give byte-identical events too (checked across processes,
+server instances and native vs. wasm). The wall-clock gates (footstep and comment timers) are inert headless
+(no sound has a length) and read Valhalla's frame clock under Valhalla; in replicated placement events are only
+delivered for confirmed ticks anyway (§20.3).
 
 ## Game files
 
 The server needs the rule files: KEY/BIF, 2DA/IDS/INI tables, CRE/ITM/SPL/EFF/STO/DLG/BCS, ARE/WED/WMP, the
-area search/height/light maps (BMP) and TIS headers. The wasm runner reads them today through WASI preopened
-directories (`/demo`, `/gemrb`, `/cache`). Valhalla's deterministic WASI subset (§19.2) has no
-`path_open`/`fd_read` yet ("planned: `/rom`"), so the options are:
+area search/height/light maps (BMP) and TIS headers. The server module reads them through WASI preopened
+directories, at `GamePath`/`GemRBPath` (defaults `/rom/game`, `/rom/gemrb`). Valhalla's deterministic WASI subset
+(§19.2) has no `path_open`/`fd_read` yet ("planned: `/rom`"), so under Valhalla today the engine cannot find the
+game and the server idles (not tried in Valhalla itself). The options:
 
 1. **WASI files under `/rom` (preferred):** no GemRB change at all; the host maps `path_open`/`fd_read`/`fd_seek`
    on `/rom/…` to ROM assets with random access (request #1: BIFs are hundreds of MB and are read by offset).
@@ -83,29 +189,60 @@ file table like the SDL layer's save filesystem) so snapshots and rollback cover
 directory would escape them. Saves (multi-file folders) would go the same way and be exported through
 `save_write`; host-owned saves are request #10.
 
-## Measured so far (wasmtime 51, no Valhalla)
+## Tests and measurements
 
-The wasm build reproduces all 38 golden checkpoints bit for bit (also after `bg5e`'s regenerated goldens). About 1.1 ms per 15 Hz tick for two actors
-fighting a rabbit (native: 0.19 ms), 25 MiB of linear memory (the snapshot size rollback would copy, before
-incremental snapshots), a 4 MB module without debug info. WASI imports used: args/environ, `clock_time_get`,
-`fd_*` (read, write, seek, readdir, prestat), `path_*` (open, filestat, create/remove directory, rename,
-unlink, readlink), `poll_oneoff`, `proc_exit`: the file calls are what §19.2's planned `/rom` and in-memory
-cache have to answer. Details: `platforms/wasm/README.md`.
+- `Test_gemrb_core --gtest_filter='Valhalla*'` (11 tests): views list the demo's actors with the right
+  positions, HP and ownership; two seats' commands apply in (seat, sequence) order whatever their arrival order
+  and forged seat, tick and sequence fields; foreign actors, nobody's creatures, missing actors, other seats'
+  party slots, batches hiding any of these, forbidden script actions, object references, unknown seats,
+  oversized and malformed input are all rejected, reported to the right seat and change nothing; the host tick
+  rate; **the golden hashes with the scripted commands sent as seat input**; two server instances fed the same
+  input give identical views, hashes and events on all 150 ticks; 20 000 fuzzed inputs (random bytes, bit
+  flips, truncations, huge varints) and 20 000 fuzzed views and events decode safely; views stay within
+  `view_max`; pause is a seat command.
+- `gemrb-valhalla-smoke` drives `valhalla_server_init`/`valhalla_server_tick` against a fake host linked into
+  the same module (definitions take precedence over the `valhalla` imports): four host ticks per simulation
+  tick, garbage input from every seat now and then, Valhalla's limits checked where the host would trap.
+  ctest runs it for both scenarios; `platforms/wasm/run-valhalla-smoke.sh` runs it under wasmtime and, with
+  `NATIVE=…`, compares the output digest with the native build's.
+
+| wasmtime 51 (`-W exceptions=y`), x86_64 host shared with other builds | native (GCC 13) | wasm32-wasip1 (clang 23) |
+|---|---|---|
+| golden checkpoints through the exports (party + combat) | 38/38 | 38/38 |
+| output digest (every view and event published), party / combat | `0x6D7DAC2257B78E1C` / `0x4B62249B53F11C64` | identical |
+| garbage inputs rejected and reported, party / combat | 134 / 534 | 134 / 534 |
+| linear memory | | 25.1 MiB |
+| `gemrb-valhalla-server.wasm` | | 9.8 MB, 4.1 MB stripped (gemrb-sim: 4.0 MB) |
+
+The server module imports exactly the `valhalla` functions above and exports `memory`, `_initialize`,
+`valhalla_server_init`, `valhalla_server_tick`. It has not run inside Valhalla itself yet (no `/rom`, below).
+
+WASI imports the server module uses: `environ`, `clock_time_get`, `fd_*` (read, write, seek, readdir,
+prestat), `path_*` (open, filestat, create/remove directory, rename, unlink, readlink), `poll_oneoff`,
+`proc_exit`: the file calls are what §19.2's planned `/rom` and an in-memory cache have to answer. Details of
+the wasm build: `platforms/wasm/README.md`.
 
 ## Missing on the Valhalla side
 
 - `/rom` WASI file access with random reads (and `fd_readdir`), or `asset_read` with an offset: the blocker.
 - Exception handling is in Valhalla's feature list (§5.2, exnref): the server needs it (GemRB throws on
   start-up failures); confirm it is enabled for session servers too, not only single-module ROMs.
-- View size (request #5) and, for multi-hour sessions, snapshot size: the demo's simulation is a few tens of MB of
-  linear memory (resource caches included); real BG areas will be more, which is request #8/#9's territory.
-- A 15 Hz server tick, or a documented way to run it every Nth host tick.
+- View size (request #5): version 1's records fit a busy area in 64 KiB; snapshot size for multi-hour
+  sessions: the simulation is a few tens of MB of linear memory (resource caches included); real BG areas will
+  be more, which is request #8/#9's territory.
+- Seats joining after init: the server reads `player_count()` once.
 
 ## Missing on the GemRB side
 
-- The shim itself (`valhalla_server_*`, command intake with seat checks, view/event serialisation).
-- Event queue instead of direct presentation calls from the simulation (sounds, text, dialogue UI).
-- Starting a real game without the Python GUI: chargen and the start-of-game script logic (ARCHITECTURE.md S3
-  remainder), and save loading through the in-memory filesystem.
+- Starting a real game without the Python GUI (chargen, the start-of-game scripts) and loading saves through an
+  in-memory filesystem; the server loads the demo game (`ValhallaDemoParty`).
 - A cache in guest memory, and dropping pointer-keyed or address-dependent state from anything a snapshot
   restore could disturb (the S4 risks list).
+- The client module; in the view: equipment appearance, visual effects, area animations; deltas.
+- More presentation hooks: journal notices, movies, music changes, screen shake and fades, portrait icons,
+  `GameControl::SetDisplayText` (centred messages); a dialogue test (needs a demo area with a talker).
+- Seat ownership changes by command (`SetOwner()` exists, no verb carries it), a per-seat held item in the
+  view (`Game::GetHeldItem(seat)`), a per-seat selection (selection is global game state today).
+- Policy: `CheckPeerCommand()` lets peers send `SetStat` on actors they command and `PartyGold` changes within
+  ±1 000 000 (the record screen and stores use them); a session that must not trust its players would want
+  those host-only.

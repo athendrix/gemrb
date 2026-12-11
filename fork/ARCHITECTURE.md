@@ -81,7 +81,7 @@ From an audit of master `56871aa` (paths relative to `gemrb/`):
 | S2 Clock | Rule-relevant animation timing, projectiles, visual-effect lifetimes, fades and waits moved onto ticks; local options that change rules moved into game state | The hash is equal at different render frame rates (including no rendering) — **done** (see S2 notes; the camera-dependent script ticking moves to S3) |
 | S3 Commands | Command type; GameControl and dialogue produce commands; Python mutators routed through commands | No game state changes outside command application in a test run — **done** for the GUI click paths, dialogue, pause, action bar, inventory/containers, spellbook, stores, rest, world-map travel, map notes, variables, console/cheat functions and level-up stats (enforced by tests); peer allowlist; screen-reading script actions on simulation state; pending commands saved. Chargen stays local by design; a few mutators remain (see S3 notes) |
 | S4 Math | Deterministic replacements for hypot/trig in simulation code | Hash equal across Linux/glibc and Windows builds — **done** on Linux (GCC and Clang give the golden hashes, see S4 notes) and wasm32-wasip1 (gemrb-sim under wasmtime, see S5 notes); a Windows run of the golden-hash test is what remains |
-| S5 Split | Simulation compiled and runnable without SDL video/audio/Python; presentation as a separate layer | A headless simulation binary steps the demo game — **started**: `gemrb-sim` runs the golden scenarios natively and as WebAssembly with identical hashes (see S5 notes); the presentation layer split remains |
+| S5 Split | Simulation compiled and runnable without SDL video/audio/Python; presentation as a separate layer | A headless simulation binary steps the demo game — **done** for the server side: `gemrb-sim` runs the golden scenarios natively and as WebAssembly with identical hashes, and the Valhalla session server (`gemrb-valhalla-server.wasm`) turns seat commands into per-seat views and events (see S5 notes, [VALHALLA.md](VALHALLA.md)); the client side of the presentation split remains |
 
 ### S1 notes (status)
 
@@ -469,10 +469,21 @@ Started (branch `valhalla-sim`):
 - **Fixes found on the way**: `ResolveCase` recursed forever on "." where "." is inaccessible (WASI without a
   working-directory preopen); the static plugin list doubled on every reconfigure; clang warnings
   (unused private field in `NetSession`, `Event` declared as class and struct).
-- **Valhalla**: how gemrb-sim becomes a session server module: [VALHALLA.md](VALHALLA.md).
+- **Valhalla session server** (branch `sim-server`, [VALHALLA.md](VALHALLA.md)): `Valhalla::Server`
+  (`gemrb/sim/ValhallaServer.*`) behind Valhalla's real server ABI (`ValhallaExports.cpp`:
+  `valhalla_server_init`/`valhalla_server_tick`, imports `command`, `view_publish`, `event_send`, ...). Seat
+  commands are decoded bounds-checked, restamped with seat and tick, checked for seat ownership and by
+  `CheckPeerCommand()`, and queued; rejections go back as events. Per seat and tick a versioned binary view
+  (party, the party's areas with actors, doors, containers, projectiles, the state hash) and events from new
+  presentation hooks (`core/PresentationEvents.h`: sounds, voice, message-window and overhead text, dialogue
+  open/state/close) plus area changes. One simulation tick per four 60 Hz host ticks. The golden hashes hold
+  with the scripted commands sent as seat input, natively and under wasmtime, and both builds publish
+  byte-identical views and events (the cosmetic RNG is seeded from the session seed). Tests:
+  `Test_ValhallaServer.cpp` (11, with input and output fuzzing) and `gemrb-valhalla-smoke` (ctest, wasm).
 
-Remaining: the presentation split proper (views and events instead of direct drawing/audio calls from the
-simulation), starting a real game without the Python GUI, a cache in memory instead of a host directory.
+Remaining: the client side of the presentation split (a renderer fed by views and events, the remaining
+direct presentation calls), starting a real game without the Python GUI, a cache in memory instead of a host
+directory, Valhalla's `/rom` file access.
 
 ## Controller mode
 
