@@ -20,6 +20,7 @@
 
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <memory>
 #include <string>
 #include <utility>
@@ -46,6 +47,9 @@ public:
 	size_t Welcomed() const;
 	/** Every welcomed client has acknowledged the last published view (lockstep runs). */
 	bool AllAcknowledged() const;
+
+	/** Sees every command list a client sent, before Server::Submit() (recording a session). */
+	std::function<void(uint8_t seat, const std::vector<uint8_t>& list)> commandObserver;
 
 	// measurements
 	uint64_t ViewBytes() const noexcept { return viewBytes; }
@@ -85,6 +89,12 @@ public:
 	void Poll(ClientWorld& world, uint64_t nowMs);
 	/** This frame's commands (a SerializeCommands() list); false if not connected. */
 	bool SendCommands(const std::vector<uint8_t>& list);
+	/**
+	 * Views are acknowledged as they arrive unless deferred: then Acknowledge() does it, after
+	 * the commands a view led to were sent (a lockstep server then has them before its next tick).
+	 */
+	void DeferAcknowledgements(bool defer) noexcept { deferAcks = defer; }
+	void Acknowledge();
 
 	bool Open() const { return transport && transport->IsOpen() && !failed; }
 	bool Welcomed() const noexcept { return welcomed; }
@@ -106,6 +116,9 @@ private:
 	std::vector<uint8_t> rebuilt;
 	uint64_t bytesReceived = 0;
 	uint64_t viewsMissed = 0;
+	bool deferAcks = false;
+	bool ackPending = false;
+	uint32_t ackTick = 0;
 };
 
 }

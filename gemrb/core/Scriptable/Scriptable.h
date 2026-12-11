@@ -391,6 +391,12 @@ public:
 	ScriptID GetGlobalID() const { return globalID; }
 	/** Restarts global ID numbering (deterministic mode: every Game numbers its objects alike) */
 	static void RestartGlobalIDs();
+	/**
+	 * The client of the presentation split (fork/CLIENT.md §6): a mirror object takes the
+	 * server's global ID, and local objects number from first on (above the server's IDs).
+	 */
+	void AssignGlobalID(ScriptID id) noexcept { globalID = id; }
+	static void ReserveLocalIDs(ScriptID first);
 	/** timer functions (numeric ID, not saved) */
 	bool TimerActive(ieDword ID);
 	bool TimerExpired(ieDword ID);

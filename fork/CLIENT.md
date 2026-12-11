@@ -375,3 +375,32 @@ Measured before and after in Status. Targets, all equivalent in behaviour:
   the previous view 75 bytes (~1.1 KB/s per seat at 15 Hz); first details ≈ 5 KB per protagonist. Server time:
   the whole smoke run (engine start + 450 ticks) takes 185 ± 8 ms with v1 and no details, with v2, and with v2
   and details alike (within noise: the detail export is one CHR per tick at most and only on a turn).
+- **M3, native client prototype** (`gemrb/client/`):
+  - `gemrb_client_link` (engine-free apart from the view decoders): `ClientProtocol` (the §3 messages, exact and
+    bounds-checked), `ClientWorld` (§6), `LinkServer`/`LinkClient` (views as deltas against the view each client
+    acknowledged, a key view when it has none; command lists to `Server::Submit()`; malformed input ends the
+    connection with a `Bye`).
+  - `ClientPresenter` and `ClientPlay` (the engine's `PresentationClient`, `core/PresentationClient.h`): the
+    Interface calls `Frame()` every frame and, with a client set, never runs `Game::SimulationTick()` (it still
+    follows the party with the camera). The game the GUI entered becomes the mirror: its own party and the ARE's
+    actors are dropped, actors are made from view records with the server's global IDs (`Scriptable::
+    AssignGlobalID`; local IDs from `0x40000000`, `Scriptable::ReserveLocalIDs`), party members join in slot
+    order and the seat's own are selected; doors toggle tiles only (their sounds are events), fog bitmaps,
+    pause and game time come from the view. Positions are interpolated every frame (§7). The GUI's queued
+    commands (`CommandQueue::networked`, so GUI-synchronous verbs are queued too) are sent every frame, then the
+    view is acknowledged, so a lockstep server has a view's commands before its next tick.
+  - `gemrb-server` (real time at 15 Hz, or `--lockstep`; `--record`, `--replay`, `--hashes`) and `gemrb-client`
+    (`--connect host:port [--seat N] [--check] [--script combat] [--ticks N]` plus the usual GemRB options).
+  - Not yet mirrored (M4 and later): details imported into party members (inventory, spellbook, portraits from
+    the CHR), containers and piles, projectiles and visual effects, area animation flags, party members in other
+    areas than the camera's, events to sound and text (they reach `ClientWorld::TakeEvents()`).
+  - Tests: `Test_ClientLink.cpp` (over loopback, two seats, 120 ticks: both client worlds hold the server's view
+    bytes every tick; the commands sent over the link give the same state hashes as the direct feed; deltas carry
+    all but the first two views per client; details arrive and decode; lost views recover; malformed messages
+    and seats are refused; 20 000 fuzzed messages decode safely and re-encode exactly). ctest
+    `gemrb-client-server` (`client/client-server-check.sh`): a lockstep `gemrb-server` and a headless
+    `gemrb-client` (no video, the demo's own GUI scripts start a new game) in separate processes; the client
+    unpauses, attacks, walks, attacks again, pauses and unpauses through `GameControl::TryToAttack`,
+    `CreateMovement` and `Interface::RequestPause` and compares its mirror with every view (actors, positions,
+    stances and their clocks, orientation, hit points, state, animation, party, pause); the server records the
+    lists it received, a second server fed them directly gives identical state hashes for all 120 ticks.

@@ -121,6 +121,7 @@ void LinkServer::Handle(Client& client, const Message& message)
 				return;
 			}
 			// the server's checks (decoding, size, seat, ownership, peer allowlist) apply
+			if (commandObserver) commandObserver(client.seat, message.payload);
 			server.Submit(client.seat, message.payload.data(), message.payload.size());
 			break;
 		case MessageType::Ack:
@@ -226,6 +227,14 @@ bool LinkClient::SendCommands(const std::vector<uint8_t>& list)
 	return true;
 }
 
+void LinkClient::Acknowledge()
+{
+	if (!ackPending || !transport || failed) return;
+	ackPending = false;
+	transport->Send(Encode(Ack(ackTick)));
+	transport->Pump();
+}
+
 void LinkClient::Poll(ClientWorld& world, uint64_t nowMs)
 {
 	if (!transport || failed) return;
@@ -287,7 +296,12 @@ bool LinkClient::Handle(const Message& message, ClientWorld& world, uint64_t now
 				while (history.size() > ViewHistory) {
 					history.pop_front();
 				}
-				transport->Send(Encode(Ack(message.tick)));
+				if (deferAcks) {
+					ackPending = true;
+					ackTick = message.tick;
+				} else {
+					transport->Send(Encode(Ack(message.tick)));
+				}
 				return true;
 			}
 		case MessageType::Events:

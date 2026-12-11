@@ -42,6 +42,11 @@ void Scriptable::RestartGlobalIDs()
 	globalActorCounter = firstGlobalID;
 }
 
+void Scriptable::ReserveLocalIDs(ScriptID first)
+{
+	if (globalActorCounter < first) globalActorCounter = first;
+}
+
 void Scriptable::RenewGlobalID()
 {
 	globalID = ++globalActorCounter;

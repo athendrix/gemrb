@@ -1,0 +1,136 @@
+// SPDX-FileCopyrightText: 2026 Contributors to the GemRB project <https://gemrb.org>
+//
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+#include "ClientPlay.h"
+
+#include "Command.h"
+#include "Game.h"
+#include "Interface.h"
+
+#include "GUI/GameControl.h"
+#include "Logging/Logging.h"
+#include "Scriptable/Actor.h"
+
+#include <algorithm>
+#include <vector>
+
+namespace GemRB {
+
+ClientPlay::ClientPlay(std::unique_ptr<NetTransport> transport, uint8_t seat, ClientOptions opts)
+	: link(std::move(transport), seat), options(std::move(opts))
+{
+	// a view is acknowledged once the commands it led to are on their way (lockstep servers)
+	link.DeferAcknowledgements(true);
+}
+
+void ClientPlay::Fail(const std::string& why)
+{
+	Log(ERROR, "Client", "{}", why);
+	error = why;
+	failed = true;
+	running = false;
+}
+
+void ClientPlay::GameEntered(Game& game)
+{
+	entered = &game;
+	applied = 0;
+	// whatever the GUI queued for the local game it made is not the server's business
+	CommandQueue& queue = game.GetCommandQueue();
+	queue.Clear();
+	// GUI-synchronous verbs are queued too (and so sent), never applied here
+	queue.networked = true;
+}
+
+void ClientPlay::Script(Game& game, uint32_t tick) const
+{
+	// (ticks counted from the first view shown) what the GUI does for a click, a key or a button:
+	// the same functions, so the same commands
+	if (tick == 0 || tick == 74) core->RequestPause(PauseState::Off, PF_QUIET);
+	if (tick == 69) core->RequestPause(PauseState::On, PF_QUIET);
+
+	const GameControl* gc = core->GetGameControl();
+	if (!gc || !world.HasView() || world.Latest().areas.empty()) return;
+	Actor* pc0 = game.GetPC(0, false);
+	Actor* pc1 = game.GetPC(1, false);
+	Actor* rabbit = nullptr;
+	for (const Valhalla::ViewActor& record : world.Latest().areas[0].actors) {
+		if (!(record.flags & uint8_t(Valhalla::ActorFlag::InParty))) {
+			rabbit = presenter.Mirror(record.id);
+			break;
+		}
+	}
+	if (!pc0 || !pc1 || !rabbit) return;
+
+	switch (tick) {
+		case 1:
+			gc->TryToAttack(pc0, rabbit);
+			break;
+		case 2:
+			gc->CreateMovement(pc1, Point(700, 800), false);
+			break;
+		case 39:
+			gc->TryToAttack(pc1, rabbit);
+			break;
+		default:
+			break;
+	}
+}
+
+void ClientPlay::SendCommands(Game& game)
+{
+	CommandQueue& queue = game.GetCommandQueue();
+	if (!queue.Pending()) return;
+	const std::vector<Command>& pending = queue.PendingCommands();
+	// in lists the server takes (its per-list limits), oldest first
+	constexpr size_t PerList = 16;
+	for (size_t first = 0; first < pending.size(); first += PerList) {
+		const size_t last = std::min(pending.size(), first + PerList);
+		const std::vector<Command> part(pending.begin() + std::ptrdiff_t(first), pending.begin() + std::ptrdiff_t(last));
+		std::vector<uint8_t> list = SerializeCommands(part);
+		if (list.size() > ClientNet::MaxCommandBytes) {
+			Log(WARNING, "Client", "Dropping a command list of {} bytes", list.size());
+			continue;
+		}
+		link.SendCommands(list);
+	}
+	queue.Clear();
+}
+
+void ClientPlay::Frame(Game* game, tick_t now)
+{
+	link.Poll(world, now);
+	// what arrived before the server left is still shown (its last view, when it stopped)
+	const auto closed = [this]() {
+		if (link.Open() || !running) return false;
+		Fail(link.Error().empty() ? std::string("the connection to the server closed") : link.Error());
+		return true;
+	};
+	if (!game || game != entered) {
+		closed(); // still in the GUI's start screens
+		return;
+	}
+
+	if (world.HasView() && world.Views() != applied) {
+		if (!applied) firstTick = world.Latest().tick;
+		applied = world.Views();
+		presenter.Apply(world, *game);
+		if (options.check) {
+			const std::string why = presenter.Check(world, *game);
+			if (!why.empty()) {
+				Fail("the mirror differs from the view of tick " + std::to_string(world.Latest().tick) + ": " + why);
+				return;
+			}
+			++checked;
+		}
+		if (!options.script.empty()) Script(*game, world.Latest().tick - firstTick);
+		if (options.ticks && world.Latest().tick - firstTick >= options.ticks) running = false;
+	}
+	if (closed()) return;
+	presenter.Interpolate(world, world.Alpha(now, options.tickMs));
+	SendCommands(*game);
+	link.Acknowledge();
+}
+
+}
