@@ -4,42 +4,40 @@
 
 #include "FileCache.h"
 
+#include "CacheDir.h"
 #include "Compressor.h"
 #include "Interface.h"
 #include "PluginMgr.h"
 
 #include "Logging/Logging.h"
-#include "Streams/FileStream.h"
-#if defined(SUPPORTS_MEMSTREAM)
-	#include "Streams/MappedFileMemoryStream.h"
-#endif
 #include "System/VFS.h"
+
+#include <memory>
 
 namespace GemRB {
 
 DataStream* CacheCompressedStream(DataStream* stream, const path_t& filename, int length, bool overwrite)
 {
+	CacheDir& cache = core->GetCache();
 	path_t fname = ExtractFileFromPath(filename);
-	path_t path = PathJoin(core->config.CachePath, fname);
 
-	if (overwrite || !FileExists(path)) {
-		FileStream out;
-		if (!out.Create(path)) {
-			Log(ERROR, "FileCache", "Cannot write {}.", path);
+	if (overwrite || !cache.Exists(fname)) {
+		std::unique_ptr<DataStream> out { cache.Create(fname) };
+		if (!out) {
+			Log(ERROR, "FileCache", "Cannot write {}.", cache.Describe(fname));
 			return NULL;
 		}
 
 		PluginHolder<Compressor> comp = MakePluginHolder<Compressor>(PLUGIN_COMPRESSION_ZLIB);
-		if (comp->Decompress(&out, stream, length) != GEM_OK)
+		if (comp->Decompress(out.get(), stream, length) != GEM_OK) {
+			out.reset();
+			cache.Remove(fname); // not a half file in the cache
 			return NULL;
+		}
 	} else {
 		stream->Seek(length, GEM_CURRENT_POS);
 	}
-#if defined(SUPPORTS_MEMSTREAM)
-	return new MappedFileMemoryStream { path };
-#else
-	return FileStream::OpenFile(path);
-#endif
+	return cache.OpenRead(fname, true);
 }
 
 }

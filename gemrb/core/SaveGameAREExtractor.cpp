@@ -4,6 +4,7 @@
 
 #include "SaveGameAREExtractor.h"
 
+#include "CacheDir.h"
 #include "Interface.h"
 
 #include "Logging/Logging.h"
@@ -78,16 +79,15 @@ int32_t SaveGameAREExtractor::createCacheBlob()
 	}
 
 	const path_t& blobFile = "ares.blb";
-	path_t path = PathJoin<false>(core->config.CachePath, blobFile);
+	CacheDir& cache = core->GetCache();
+	std::unique_ptr<DataStream> cacheStream { cache.Create(blobFile) };
 
-	FileStream cacheStream;
-
-	if (!cacheStream.Create(path)) {
-		Log(ERROR, "SaveGameAREExtractor", "Cannot write to cache: {}.", path);
+	if (!cacheStream) {
+		Log(ERROR, "SaveGameAREExtractor", "Cannot write to cache: {}.", cache.Describe(blobFile));
 		return GEM_ERROR;
 	}
 
-	int32_t areEntries = copyRetainedAREs(&cacheStream, true);
+	int32_t areEntries = copyRetainedAREs(cacheStream.get(), true);
 
 	return areEntries;
 }

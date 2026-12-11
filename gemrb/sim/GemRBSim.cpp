@@ -14,6 +14,7 @@
 #include "InterfaceConfig.h"
 #include "PluginMgr.h"
 #include "SimHarness.h"
+#include "SimRealGame.h"
 #include "StateHash.h"
 
 #include "Logging/Logging.h"
@@ -21,6 +22,7 @@
 #include <chrono>
 #include <clocale>
 #include <cstdio>
+#include <cstdlib>
 #include <fmt/format.h>
 #include <string>
 #include <utility>
@@ -34,12 +36,25 @@ void Usage()
 {
 	fmt::print(stderr,
 		   "usage: gemrb-sim [-c FILE] [-s KEY=VALUE]... [--scenario party|combat|all] [--sections] [--verbose]\n"
+		   "       gemrb-sim [-c FILE] [-s KEY=VALUE]... (--load SAVEDIR | --new-game --party A,B,...)\n"
+		   "                 [--ticks N] [--hash-every N] [--master-script SCRIPT,WMP[,WMP2]] [--save NAME]\n"
 		   "  -c, --config FILE    GemRB configuration to start from (e.g. the build's tester.cfg)\n"
-		   "  -s, --set KEY=VALUE  replace one setting (GamePath, GemRBPath, CachePath, ...)\n"
-		   "  --scenario NAME      which golden scenario to run (default: all)\n"
+		   "  -s, --set KEY=VALUE  replace one setting (GamePath, GameType, GemRBPath, SavePath, CachePath,\n"
+		   "                       CacheInMemory, PlayMode, ...)\n"
+		   "  --scenario NAME      which golden scenario to run on the demo (default: all)\n"
 		   "  --sections           print the final state's per-section hashes\n"
 		   "  --verbose            log engine messages, not only errors\n"
-		   "Video, audio, the GUI scripts and deterministic mode are always set for a headless run.\n");
+		   "A real game instead of the golden scenarios:\n"
+		   "  --load SAVEDIR       load the savegame in this folder (e.g. \"save/000000002-Mysave\")\n"
+		   "  --new-game           start from the game's starting state (its default .gam), with\n"
+		   "  --party A,B,...      pre-made characters: .CRE/.CHR files, or creature/character names\n"
+		   "  --ticks N            run N ticks (default 0: only load and enter)\n"
+		   "  --hash-every N       print the state hash every N ticks (default 25; 0: only at the end)\n"
+		   "  --master-script S,W  the global script and world map(s) the start screen would pick\n"
+		   "                       (BG2 Throne of Bhaal: BALDUR25,WORLDM25)\n"
+		   "  --save NAME          save the game at the end, into SavePath\n"
+		   "Video, audio, the GUI scripts and deterministic mode are always set for a headless run; the\n"
+		   "cache is kept in memory unless -s CacheInMemory=0.\n");
 }
 
 // engine messages up to a level, to stderr (the checkpoints go to stdout)
@@ -61,6 +76,32 @@ struct RunResult {
 	double tickSeconds = 0; // time spent in ticks only (not loading, not hashing)
 	bool ok = true;
 };
+
+// the options of the real-game mode (SimRealGame.h); false if arg is none of them
+bool ParseRealGameOption(const std::string& arg, int argc, char* argv[], int& i, SimRealGame::Options& options)
+{
+	const bool hasValue = i + 1 < argc;
+	if (arg == "--new-game") {
+		options.newGame = true;
+	} else if (!hasValue) {
+		return false;
+	} else if (arg == "--load") {
+		options.load = argv[++i];
+	} else if (arg == "--party") {
+		options.party = SimRealGame::SplitList(argv[++i]);
+	} else if (arg == "--master-script") {
+		options.masterScript = SimRealGame::SplitList(argv[++i]);
+	} else if (arg == "--ticks") {
+		options.ticks = unsigned(std::strtoul(argv[++i], nullptr, 10));
+	} else if (arg == "--hash-every") {
+		options.hashEvery = unsigned(std::strtoul(argv[++i], nullptr, 10));
+	} else if (arg == "--save") {
+		options.saveName = argv[++i];
+	} else {
+		return false;
+	}
+	return true;
+}
 
 RunResult RunScenario(const std::vector<SimHarness::Command>& commands, void (*setup)(Game*))
 {
@@ -127,6 +168,7 @@ int main(int argc, char* argv[])
 	std::string scenario = "all";
 	bool sections = false;
 	bool verbose = false;
+	SimRealGame::Options realGame;
 	for (int i = 1; i < argc; ++i) {
 		const std::string arg = argv[i];
 		const bool hasValue = i + 1 < argc;
@@ -146,15 +188,17 @@ int main(int argc, char* argv[])
 			sections = true;
 		} else if (arg == "--verbose") {
 			verbose = true;
-		} else {
+		} else if (!ParseRealGameOption(arg, argc, argv, i, realGame)) {
 			Usage();
 			return 2;
 		}
 	}
-	if (scenario != "all" && scenario != "party" && scenario != "combat") {
+	if ((scenario != "all" && scenario != "party" && scenario != "combat") || (realGame.newGame == !realGame.load.empty() && realGame.Wanted()) ||
+	    (realGame.newGame && realGame.party.empty())) {
 		Usage();
 		return 2;
 	}
+	realGame.sections = sections;
 
 	// synchronous: no logging thread
 	ToggleLogging(true, false, true);
@@ -174,6 +218,8 @@ int main(int argc, char* argv[])
 	settings.Set("VideoDriver", "none");
 	settings.Set("DeterministicMode", "1");
 	settings.Set("DeterministicSeed", fmt::format("{:#x}", Determinism::DefaultSeed));
+	// all mutable state in this process (CacheDir.h), unless asked otherwise
+	if (!settings.Contains("CacheInMemory")) settings.Set("CacheInMemory", "1");
 #ifndef STATIC_LINK
 	// plugins loaded at run time: leave out the ones for presentation (and their libraries)
 	settings.Set("SkipPlugin", "GUIScript.so,SDLVideo.so,SDLAudio.so,OpenALAudio.so,TTFImporter.so,PNGImporter.so,"
@@ -184,6 +230,16 @@ int main(int argc, char* argv[])
 	bool ok = true;
 	try {
 		engine = std::make_unique<Interface>(LoadFromDictionary(std::move(settings)));
+		if (realGame.Wanted()) {
+			const int status = SimRealGame::Run(realGame);
+			core->SetGame(nullptr);
+			VideoDriver.reset();
+			engine.reset();
+			core = nullptr;
+			PluginMgr::Get()->RunCleanup();
+			ToggleLogging(false);
+			return status;
+		}
 
 		// what the tests' LiveGameTest fixture does before the determinism harness takes over: a
 		// game loaded and a GameControl started, then unpaused

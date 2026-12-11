@@ -39,6 +39,7 @@
 #include "Strings/StringMap.h"
 
 #include <array>
+#include <functional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -47,6 +48,7 @@ namespace GemRB {
 
 class Actor;
 class CREItem;
+class CacheDir;
 class Calendar;
 class Container;
 class DataFileMgr;
@@ -294,6 +296,10 @@ private:
 	std::unique_ptr<FogRenderer> fogRenderer;
 	GameControl* gamectrl = nullptr;
 	std::unique_ptr<SaveGameIterator> sgIterator;
+	// the cache directory (CacheDir.h), on disk or in memory; outlives gamedata, which reads it
+	std::unique_ptr<CacheDir> cache;
+	// what ends the game (gemrb.ini ProtagonistMode), set when entering a game
+	ProtagonistMode protagonistMode = ProtagonistMode::Yes;
 	tokens_t tokens;
 	StringMap<std::vector<ieDword>> lists;
 	variables_t vars;
@@ -514,6 +520,30 @@ public:
 	/** load saved game by index (-1 is default), ver_override is an optional parameter
 	to override the saved game's version */
 	void LoadGame(Holder<SaveGame> save, GAMVersion verOverride);
+	/**
+	 * LoadGame() that reports a failure instead of ending the process: the save (or the default
+	 * game for nullptr) becomes the current game with its world map, or nothing changes and
+	 * false is returned. Needs no GUI; the game is not entered yet (EnterGame()).
+	 */
+	bool TryLoadGame(Holder<SaveGame> save, GAMVersion verOverride);
+	/**
+	 * Entering a loaded game, the game logic of QF_ENTERGAME (fork/ARCHITECTURE.md, S5): the
+	 * party slots consolidated, the party size and protagonist mode set (gemrb.ini), paused and
+	 * outside cutscenes, the area of the first selected PC loaded and made current, the
+	 * simulation save committed. The GUI does its part in `presentation`, after the party and
+	 * before the area (the game window, Game.py's EnterGame); headless runners pass nothing.
+	 * Returns the entered area, nullptr without a game or party.
+	 */
+	Map* EnterGame(const std::function<void()>& presentation = nullptr);
+	/**
+	 * Makes the area of the first selected PC (or the protagonist) the current one when it is
+	 * not (forced: reloads it anyway), what follows the party between areas. The GameControl
+	 * does it every frame (with its own part: viewport, mouse, dialogue); headless runners call
+	 * it before every tick.
+	 */
+	void FollowParty(bool forced = false);
+	/** The cache directory (CacheDir.h). */
+	CacheDir& GetCache() const { return *cache; }
 	/** reloads the world map from a resource file */
 	void UpdateWorldMap(const ResRef& wmResRef);
 	/** fix changes in global script/worldmap*/
@@ -604,6 +634,10 @@ public:
 	int WriteGame(const path_t& folder);
 	/** saves the worldmap object to the destination folder */
 	int WriteWorldMap(const path_t& folder);
+	/** saves the worldmap object into the cache (the EEs keep it in the SAV) */
+	int WriteWorldMapToCache();
+	/** saves the worldmap object into the streams create(0) and, for a second map, create(1) gives */
+	int WriteWorldMap(const std::function<DataStream*(int)>& create);
 	/** saves the .are and .sto files to the destination folder */
 	int CompressSave(const path_t& folder, bool overrideRunning);
 	/**

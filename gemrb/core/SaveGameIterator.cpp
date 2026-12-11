@@ -340,6 +340,39 @@ Holder<SaveGame> SaveGameIterator::BuildSaveGame(std::string slotname)
 	return MakeHolder<SaveGame>(Path, savegameName, core->GameNameResRef, std::move(slotname), prtrt, savegameNumber);
 }
 
+Holder<SaveGame> SaveGameIterator::OpenFolder(const path_t& folder)
+{
+	if (!DirExists(folder)) {
+		return nullptr;
+	}
+	path_t slotname = ExtractFileFromPath(folder);
+	if (slotname.empty()) { // a trailing delimiter
+		path_t trimmed = folder;
+		while (!trimmed.empty() && trimmed.back() == PathDelimiter) {
+			trimmed.pop_back();
+		}
+		slotname = ExtractFileFromPath(trimmed);
+	}
+
+	char savegameName[255] = { 0 };
+	int savegameNumber = 0;
+	if (sscanf(slotname.c_str(), SAVEGAME_DIRECTORY_MATCHER, &savegameNumber, savegameName) != 2) {
+		savegameNumber = 0;
+		snprintf(savegameName, sizeof(savegameName), "%s", slotname.c_str());
+	}
+
+	int portraits = 0;
+	DirectoryIterator dir(folder);
+	if (!dir) {
+		return nullptr;
+	}
+	do {
+		if (strnicmp(dir.GetName().c_str(), "PORTRT", 6) == 0) portraits++;
+	} while (++dir);
+
+	return MakeHolder<SaveGame>(folder, savegameName, core->GameNameResRef, std::move(slotname), portraits, savegameNumber);
+}
+
 void SaveGameIterator::PruneQuickSave(StringView folder) const
 {
 	auto FormatQuickSavePath = [folder](int i) {
@@ -400,12 +433,9 @@ static bool DoSaveGame(const path_t& Path, bool overrideRunning, Holder<Sprite2D
 	gamedata->SaveAllStores();
 
 	// Create .wmp file from WorldMap() object
-	path_t wmpPath = Path;
-	if (core->HasFeature(GFFlags::HAS_EE_EFFECTS)) {
-		// create it inside the SAV instead
-		wmpPath = core->config.CachePath;
-	}
-	if (core->WriteWorldMap(wmpPath)) {
+	// (the EEs keep it inside the SAV instead: into the cache, which goes into the SAV)
+	const bool wmpInSave = core->HasFeature(GFFlags::HAS_EE_EFFECTS);
+	if (wmpInSave ? core->WriteWorldMapToCache() : core->WriteWorldMap(Path)) {
 		return false;
 	}
 

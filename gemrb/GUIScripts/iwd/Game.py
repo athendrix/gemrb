@@ -9,11 +9,9 @@
 import GemRB
 import GUICommon
 import MessageWindow
-from GameCheck import MAX_PARTY_SIZE
 
 def EnterGame():
-	GemRB.GameSetPartySize(MAX_PARTY_SIZE)
-	GemRB.GameSetProtagonistMode (2)
+	# the party size and the protagonist mode are the core's (Interface::EnterGame(), gemrb.ini)
 	GUICommon.SetSaveDir ()
 
 	MessageWindow.OnLoad()

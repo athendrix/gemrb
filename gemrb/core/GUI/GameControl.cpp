@@ -2725,14 +2725,7 @@ void GameControl::ChangeMap(const Actor* pc, bool forced)
 
 		dialoghandler->EndDialog();
 		overMe = nullptr;
-		/*this is loadmap, because we need the index, not the pointer*/
-		if (pc) {
-			game->GetMap(pc->AreaName, true);
-		} else {
-			ResRef oldMaster = game->LastMasterArea; // only update it for party travel
-			game->GetMap(game->CurrentArea, true);
-			game->LastMasterArea = oldMaster;
-		}
+		game->ChangeArea(pc);
 
 		if (!core->InCutSceneMode()) {
 			// don't interfere with any scripted moves of the viewport

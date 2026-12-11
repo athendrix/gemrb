@@ -13,6 +13,7 @@
 
 #include "ActorMgr.h"
 #include "ArchiveImporter.h"
+#include "CacheDir.h"
 #include "Calendar.h"
 #include "Command.h"
 #include "DataFileMgr.h"
@@ -306,14 +307,20 @@ Interface::Interface(CoreSettings&& cfg)
 	gamedata = std::make_unique<GameData>();
 	sgIterator = std::make_unique<SaveGameIterator>();
 
-	if (!MakeDirectories(config.CachePath)) {
-		ThrowException(fmt::format("Unable to create cache directory '{}'", config.CachePath));
-	}
+	if (config.CacheInMemory) {
+		// nothing under CachePath: the cache lives in this process (CacheDir.h)
+		cache = MakeMemoryCache(size_t(config.MemoryCacheLimit) << 20);
+	} else {
+		if (!MakeDirectories(config.CachePath)) {
+			ThrowException(fmt::format("Unable to create cache directory '{}'", config.CachePath));
+		}
 
-	if (StupidityDetector(config.CachePath)) {
-		ThrowException(fmt::format("Cache path {} doesn't exist, not a folder or contains alien files!", config.CachePath));
+		if (StupidityDetector(config.CachePath)) {
+			ThrowException(fmt::format("Cache path {} doesn't exist, not a folder or contains alien files!", config.CachePath));
+		}
+		cache = MakeDiskCache(config.CachePath);
+		if (!config.KeepCache) cache->Clear(false);
 	}
-	if (!config.KeepCache) DelTree(config.CachePath, false);
 
 	vars = std::move(config.vars);
 	// for simple GUIScript access
@@ -334,10 +341,8 @@ Interface::Interface(CoreSettings&& cfg)
 		ThrowException("no DirectoryImporter!");
 	}
 
-	path_t path = config.CachePath;
-	if (!gamedata->AddSource(path, "Cache", PLUGIN_RESOURCE_DIRECTORY, RM_USE_EMPTY_SOURCE)) {
-		ThrowException("The cache path couldn't be registered, please check!");
-	}
+	gamedata->AddSource(std::make_shared<CacheSource>(*cache));
+	path_t path;
 
 	for (const auto& modPath : config.ModPath) {
 		gamedata->AddSource(modPath, "Mod paths", PLUGIN_RESOURCE_CACHEDDIRECTORY);
@@ -723,7 +728,7 @@ Interface::~Interface() noexcept
 	gamedata.reset();
 
 	// Removing all stuff from Cache, except bifs
-	if (!config.KeepCache) DelTree(config.CachePath, true);
+	if (!config.KeepCache) cache->Clear(true);
 }
 
 GameControl* Interface::StartGameControl()
@@ -900,20 +905,14 @@ void Interface::HandleFlags() noexcept
 
 			winmgr->FadeColor = Color();
 
-			// rearrange party slots
-			game->ConsolidateParty();
-
-			GameControl* gc = StartGameControl();
-			guiscript->LoadScript("Game");
-			guiscript->RunFunction("Game", "EnterGame");
-
-			//switch map to protagonist
-			const Actor* actor = GetFirstSelectedPC(true);
-			if (actor) {
-				gc->ChangeMap(actor, true);
-			}
-			// building the area's actors drew from the simulation RNG again (deterministic mode)
-			SimulationSave::Commit(*game);
+			// the game logic, the same headless runners use; the GUI's part comes once the
+			// party is in order, before the area
+			EnterGame([this]() {
+				StartGameControl();
+				guiscript->LoadScript("Game");
+				guiscript->RunFunction("Game", "EnterGame");
+			});
+			GameControl* gc = gamectrl;
 			gc->SetScalePercent(GetGame()->zoomLevel);
 
 			Window* gamewin = winmgr->GetGameWindow();
@@ -931,6 +930,46 @@ void Interface::HandleFlags() noexcept
 		QuitFlag &= ~QF_CHANGESCRIPT;
 		guiscript->LoadScript(nextScript);
 		guiscript->RunFunction(nextScript.c_str(), "OnLoad");
+	}
+}
+
+Map* Interface::EnterGame(const std::function<void()>& presentation)
+{
+	if (!game) return nullptr;
+
+	// rearrange party slots
+	game->ConsolidateParty();
+	// the rules Game.py's EnterGame used to set for every game type
+	game->SetPartySize(vars.Get("MaxPartySize", config.MaxPartySize));
+	game->SetProtagonistMode(protagonistMode);
+	// a game is entered paused and outside of cutscenes (a fresh GameControl did this, S2); the
+	// loading screen or the player unpauses it
+	game->SetPaused(true);
+	game->SetCutscene(false);
+
+	if (presentation) presentation();
+
+	//switch map to protagonist
+	const Actor* actor = GetFirstSelectedPC(true);
+	if (actor) {
+		FollowParty(true);
+	}
+	// building the area's actors drew from the simulation RNG again (deterministic mode)
+	SimulationSave::Commit(*game);
+	return actor ? game->GetCurrentArea() : nullptr;
+}
+
+void Interface::FollowParty(bool forced)
+{
+	if (!game) return;
+	// as the GUI always did: only a selection makes the view follow the party
+	if (!forced && game->selected.empty()) return;
+
+	const Actor* pc = GetFirstSelectedPC(true);
+	if (gamectrl) {
+		gamectrl->ChangeMap(pc, forced); // with the view's part: viewport, mouse, dialogue
+	} else if (forced || (pc && pc->AreaName != game->CurrentArea)) {
+		game->ChangeArea(pc);
 	}
 }
 
@@ -1626,6 +1665,9 @@ void Interface::LoadGemRBINI()
 		INIConfig = StringFromView<std::string>(sv);
 
 	MaximumAbility = ini->GetKeyAsInt("resources", "MaximumAbility", 25);
+	// 0: no death checks, 1: game over when the protagonist dies, 2: when the whole party does
+	int protagonist = ini->GetKeyAsInt("resources", "ProtagonistMode", 1);
+	protagonistMode = protagonist >= 0 && protagonist <= 2 ? ProtagonistMode(protagonist) : ProtagonistMode::Yes;
 	gamedata->SetTextSpeed(ini->GetKeyAsInt("resources", "TextScreenSpeed", 100));
 
 	for (const GFFlags flag : EnumIterator<GFFlags>()) {
@@ -1946,9 +1988,7 @@ void Interface::GameLoop(void)
 	// the game runs once it is shown (headless runners call Game::SimulationTick() directly)
 	GameControl* gc = GetGameControl();
 	if (game && gc) {
-		if (!game->selected.empty()) {
-			gc->ChangeMap(GetFirstSelectedPC(true), false);
-		}
+		FollowParty();
 		// in a lockstep session a tick runs once every peer's commands for it are here
 		if (netPlay && !netPlay->BeforeTick(game.get())) return;
 		// the game object will run the area scripts as well
@@ -2287,6 +2327,7 @@ void Interface::SetGame(std::unique_ptr<Game> newGame)
 {
 	// the dragged item belongs to the old game (its seat's held item)
 	DraggedItem = nullptr;
+	if (game != newGame) SimulationSave::Discard(game.get());
 	game = std::move(newGame);
 	// the current game owns the simulation RNG
 	RNG::SetSimulation(game ? &game->GetSimRNG() : nullptr);
@@ -2540,6 +2581,13 @@ void Interface::SetupLoadGame(Holder<SaveGame> sg, GAMVersion verOverride)
 
 void Interface::LoadGame(Holder<SaveGame> sg, GAMVersion verOverride)
 {
+	if (!TryLoadGame(std::move(sg), verOverride)) {
+		error("Core", "Unable to load game.");
+	}
+}
+
+bool Interface::TryLoadGame(Holder<SaveGame> sg, GAMVersion verOverride)
+{
 	// This function has rather painful error handling,
 	// as it should swap all the objects or none at all
 	// and the loading can fail for various reasons
@@ -2561,7 +2609,7 @@ void Interface::LoadGame(Holder<SaveGame> sg, GAMVersion verOverride)
 	std::unique_ptr<WorldMapArray> newWorldmap;
 
 	LoadProgress(10);
-	if (!config.KeepCache) DelTree(config.CachePath, true);
+	if (!config.KeepCache) cache->Clear(true);
 	LoadProgress(15);
 
 	saveGameAREExtractor = SaveGameAREExtractor(sg);
@@ -2585,7 +2633,7 @@ void Interface::LoadGame(Holder<SaveGame> sg, GAMVersion verOverride)
 		// extract the save early for ees, since they moved the wmp inside
 		if (core->HasFeature(GFFlags::HAS_EE_EFFECTS)) {
 			PluginHolder<ArchiveImporter> ai = MakePluginHolder<ArchiveImporter>(IE_SAV_CLASS_ID);
-			if (ai && ai->DecompressSaveGame(savStr, saveGameAREExtractor) != GEM_OK) {
+			if (!savStr || (ai && ai->DecompressSaveGame(savStr, saveGameAREExtractor) != GEM_OK)) {
 				goto cleanup;
 			}
 			delete savStr;
@@ -2610,6 +2658,7 @@ void Interface::LoadGame(Holder<SaveGame> sg, GAMVersion verOverride)
 
 	// Load GAM file
 	gamMgr = GetImporter<SaveGameMgr>(IE_GAM_CLASS_ID, gamStr);
+	gamStr = nullptr; // the importer owns it now
 	if (!gamMgr) goto cleanup;
 
 	newGame = gamMgr->LoadGame(std::make_unique<Game>(), verOverride);
@@ -2646,14 +2695,14 @@ void Interface::LoadGame(Holder<SaveGame> sg, GAMVersion verOverride)
 
 	strings->OpenAux();
 	LoadProgress(70);
-	return;
+	return true;
 cleanup:
 	// Something went wrong, so try to clean after itself
 	delete wmpStr1;
 	delete wmpStr2;
 	delete savStr;
-
-	error("Core", "Unable to load game.");
+	delete gamStr;
+	return false;
 }
 
 /* replace the current world map but sync areas available in old and new */
@@ -3779,8 +3828,7 @@ std::unique_ptr<Effect> Interface::GetEffect(const ResRef& resname, int level, c
 int Interface::SwapoutArea(Map* map) const
 {
 	auto RemoveFromCache = [&](const ResRef& resref, SClass_ID classID) {
-		path_t filename = PathJoinExt(config.CachePath, resref, TypeExt(classID));
-		UnlinkFile(filename);
+		cache->Remove(fmt::format("{}.{}", resref, TypeExt(classID)));
 	};
 
 	//refuse to save ambush areas, for example
@@ -3797,12 +3845,9 @@ int Interface::SwapoutArea(Map* map) const
 	}
 	int size = mm->GetStoredFileSize(map);
 	if (size > 0) {
-		//created streams are always autofree (close file on destruct)
-		//this one will be destructed when we return from here
-		FileStream str;
-
-		str.Create(map->GetScriptName().c_str(), IE_ARE_CLASS_ID);
-		int ret = mm->PutArea(&str, map);
+		std::unique_ptr<DataStream> str { cache->Create(fmt::format("{}.{}", map->GetScriptName(), TypeExt(IE_ARE_CLASS_ID))) };
+		int ret = str ? mm->PutArea(str.get(), map) : GEM_ERROR;
+		str.reset();
 		if (ret != GEM_OK) {
 			Log(WARNING, "Core", "Area removed: {}",
 			    map->GetScriptName());
@@ -3886,8 +3931,33 @@ int Interface::WriteGame(const path_t& folder)
 
 int Interface::WriteWorldMap(const path_t& folder)
 {
+	FileStream str1;
+	FileStream str2;
+	auto open = [&folder](FileStream& str, const ResRef& name) {
+		return str.Create(folder, name.c_str(), IE_WMP_CLASS_ID);
+	};
+	return WriteWorldMap([&](int idx) -> DataStream* {
+		FileStream& str = idx ? str2 : str1;
+		open(str, WorldMapName[idx]);
+		return &str;
+	});
+}
+
+int Interface::WriteWorldMapToCache()
+{
+	std::unique_ptr<DataStream> str1;
+	std::unique_ptr<DataStream> str2;
+	return WriteWorldMap([&](int idx) -> DataStream* {
+		auto& str = idx ? str2 : str1;
+		str.reset(cache->Create(fmt::format("{}.{}", WorldMapName[idx], TypeExt(IE_WMP_CLASS_ID))));
+		return str.get();
+	});
+}
+
+int Interface::WriteWorldMap(const std::function<DataStream*(int)>& create)
+{
 	PluginHolder<WorldMapMgr> wmm = MakePluginHolder<WorldMapMgr>(IE_WMP_CLASS_ID);
-	if (wmm == nullptr) {
+	if (wmm == nullptr || !worldmap) {
 		return -1;
 	}
 
@@ -3907,19 +3977,16 @@ int Interface::WriteWorldMap(const path_t& folder)
 	if ((size1 < 0) || (size2 < 0)) {
 		ret = -1;
 	} else {
-		//created streams are always autofree (close file on destruct)
-		//this one will be destructed when we return from here
-		FileStream str1;
-		FileStream str2;
-
-		str1.Create(folder, WorldMapName[0].c_str(), IE_WMP_CLASS_ID);
-		if (!worldmap->IsSingle()) {
-			str2.Create(folder, WorldMapName[1].c_str(), IE_WMP_CLASS_ID);
+		DataStream* str1 = create(0);
+		DataStream* str2 = worldmap->IsSingle() ? nullptr : create(1);
+		if (!str1 || (!worldmap->IsSingle() && !str2)) {
+			ret = -1;
+		} else {
+			ret = wmm->PutWorldMap(str1, str2, worldmap.get());
 		}
-		ret = wmm->PutWorldMap(&str1, &str2, worldmap.get());
 	}
 	if (ret < 0) {
-		Log(WARNING, "Core", "Internal error, worldmap cannot be saved: {}", folder);
+		Log(WARNING, "Core", "Internal error, worldmap cannot be saved");
 		return -1;
 	}
 	return 0;
@@ -3937,10 +4004,6 @@ int Interface::CompressSave(const path_t& folder, bool overrideRunning)
 	FileStream str;
 
 	str.Create(folder, GameNameResRef.c_str(), IE_SAV_CLASS_ID);
-	DirectoryIterator dir(config.CachePath);
-	if (!dir) {
-		return GEM_ERROR;
-	}
 	PluginHolder<ArchiveImporter> ai = MakePluginHolder<ArchiveImporter>(IE_SAV_CLASS_ID);
 	ai->CreateArchive(&str);
 
@@ -3952,33 +4015,26 @@ int Interface::CompressSave(const path_t& folder, bool overrideRunning)
 		return GEM_ERROR;
 	}
 
-	dir.SetFlags(DirectoryIterator::Files);
+	const std::vector<path_t> names = cache->List();
 	//.tot and .toh should be saved last, because they are updated when an .are is saved
-	int priority = 2;
-	while (priority) {
-		do {
-			const path_t& name = dir.GetName();
-			if (SavedExtension(name) == priority) {
-				path_t dtmp = dir.GetFullPath();
-				FileStream fs;
-				if (!fs.Open(dtmp)) {
-					Log(ERROR, "Interface", "Failed to open \"{}\".", dtmp);
-				}
+	for (int priority = 2; priority > 0; --priority) {
+		for (const path_t& name : names) {
+			if (SavedExtension(name) != priority) continue;
 
-				if (IsBlobSaveItem(dtmp)) {
-					if (overrideRunning) {
-						saveGameAREExtractor.updateSaveGame(str.GetPos());
-						ai->AddToSaveGameCompressed(&str, &fs);
-					}
-				} else {
-					ai->AddToSaveGame(&str, &fs);
-				}
+			std::unique_ptr<DataStream> fs { cache->OpenRead(name) };
+			if (!fs) {
+				Log(ERROR, "Interface", "Failed to open \"{}\".", cache->Describe(name));
+				continue;
 			}
-		} while (++dir);
-		//reopen list for the second round
-		priority--;
-		if (priority > 0) {
-			dir.Rewind();
+
+			if (IsBlobSaveItem(name)) {
+				if (overrideRunning) {
+					saveGameAREExtractor.updateSaveGame(str.GetPos());
+					ai->AddToSaveGameCompressed(&str, fs.get());
+				}
+			} else {
+				ai->AddToSaveGame(&str, fs.get());
+			}
 		}
 	}
 

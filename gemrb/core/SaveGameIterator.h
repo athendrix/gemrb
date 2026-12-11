@@ -31,6 +31,12 @@ public:
 	Holder<SaveGame> GetSaveGame(const String& slotname);
 
 	static int CanSave();
+	/**
+	 * A savegame in any folder (one with <GameName>.gam, .sav and the world map, e.g. a slot of
+	 * the original game or one GemRB saved), for loading it without the save list. The slot
+	 * number and name come from a "<number>-<name>" folder name if it has one.
+	 */
+	static Holder<SaveGame> OpenFolder(const path_t& folder);
 
 private:
 	bool RescanSaveGames();

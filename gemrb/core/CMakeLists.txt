@@ -14,6 +14,7 @@ FILE(GLOB gemrb_core_LIB_SRCS
 	Audio/MusicLoop.cpp
 	Audio/Playback.cpp
 	Audio/SpatialMonitor.cpp
+	CacheDir.cpp
 	Calendar.cpp
 	CharAnimations.cpp
 	Command.cpp

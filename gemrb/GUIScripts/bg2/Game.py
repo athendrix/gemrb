@@ -10,7 +10,6 @@ import CommonTables
 import MessageWindow
 import LUCommon
 
-from GameCheck import MAX_PARTY_SIZE
 from GUIDefines import *
 from CharGenEnd import GiveEquipment
 from ie_stats import *
@@ -18,8 +17,7 @@ from ie_stats import *
 RemoveColor = {'r' : 0xf5, 'g' : 0xf5, 'b' : 0x96, 'a' : 255}
 
 def EnterGame():
-	GemRB.GameSetPartySize(MAX_PARTY_SIZE)
-	GemRB.GameSetProtagonistMode(1)
+	# the party size and the protagonist mode are the core's (Interface::EnterGame(), gemrb.ini)
 
 	MessageWindow.OnLoad()
 

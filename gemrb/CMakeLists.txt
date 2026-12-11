@@ -223,7 +223,9 @@ IF (BUILD_TESTING)
     tests/core/Test_DetMath.cpp
     tests/core/Test_Determinism.cpp
     tests/core/Test_Game.cpp
+    tests/core/Test_GameStart.cpp
     tests/core/Test_Map.cpp
+    tests/core/Test_MemoryCache.cpp
     tests/core/Test_Movement.cpp
     tests/core/Test_Multiclass5e.cpp
     tests/core/Test_NetPlay.cpp

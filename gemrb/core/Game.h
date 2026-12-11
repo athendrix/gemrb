@@ -379,6 +379,12 @@ public:
 	/** Returns a map from area name, loads it if needed
 	 * use it for the biggest safety, change = true will change the current map */
 	Map* GetMap(const ResRef& areaName, bool change);
+	/**
+	 * Makes pc's area the current map, loading it if needed; without pc, reloads the current
+	 * one (keeping LastMasterArea, which only party travel updates). The simulation part of
+	 * GameControl::ChangeMap() and Interface::FollowParty().
+	 */
+	Map* ChangeArea(const Actor* pc);
 	/** Returns slot of the map if found */
 	int FindMap(const ResRef& resRef) const;
 	int AddMap(Map* map);

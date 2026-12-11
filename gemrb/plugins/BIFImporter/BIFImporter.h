@@ -44,8 +44,8 @@ public:
 	DataStream* GetStream(unsigned long Resource, unsigned long Type) override;
 
 private:
-	static DataStream* DecompressBIF(DataStream* compressed, const path_t& path);
-	static DataStream* DecompressBIFC(DataStream* compressed, const path_t& path);
+	static DataStream* DecompressBIF(DataStream* compressed, const path_t& cacheName);
+	static DataStream* DecompressBIFC(DataStream* compressed, const path_t& cacheName);
 	int ReadBIF();
 };
 
