@@ -25,6 +25,7 @@ IF(SIM_ONLY)
 	# the headless simulation alone (fork/ARCHITECTURE.md, S5): no game executable, GUI data or tests
 	ADD_SUBDIRECTORY( plugins )
 	ADD_SUBDIRECTORY( sim )
+	ADD_SUBDIRECTORY( client )
 	CONFIGURE_FILE(../demo/tester.cfg "${CMAKE_BINARY_DIR}")
 	RETURN()
 ENDIF()

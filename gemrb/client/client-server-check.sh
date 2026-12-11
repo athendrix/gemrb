@@ -9,9 +9,11 @@
 #     mirror with every view; the server records the command lists and its state hashes;
 #  2. the recorded lists fed straight to a server (no network, no client) must give the same
 #     state hashes tick for tick.
-# usage: client-server-check.sh SERVER CLIENT TESTER_CFG WORKDIR TICKS
+#  3. the Valhalla client's engine side (gemrb-valhalla-client-smoke) fed the direct run's views
+#     must mirror every one of them.
+# usage: client-server-check.sh SERVER CLIENT TESTER_CFG WORKDIR TICKS [VALHALLA_CLIENT_SMOKE]
 set -eu
-server=$1 client=$2 cfg=$3 work=$4 ticks=$5
+server=$1 client=$2 cfg=$3 work=$4 ticks=$5 smoke=${6:-}
 rm -rf "$work"
 mkdir -p "$work"
 
@@ -41,7 +43,7 @@ wait $pid
 trap - EXIT
 
 "$server" -c "$cfg" -s CachePath="$work/cache-replay" --combat --seats 1 --ticks "$ticks" \
-	--replay "$work/commands" --hashes "$work/hashes-direct"
+	--replay "$work/commands" --hashes "$work/hashes-direct" --dump-views "$work/views.gvd"
 
 if [ "$(wc -l < "$work/hashes-client")" -ne "$ticks" ]; then
 	echo "the served run has $(wc -l < "$work/hashes-client") ticks, not $ticks"
@@ -55,5 +57,8 @@ fi
 if [ ! -s "$work/commands" ]; then
 	echo "the client sent no commands"
 	exit 1
+fi
+if [ -n "$smoke" ]; then
+	"$smoke" -c "$cfg" -s CachePath="$work/cache-smoke" --views "$work/views.gvd" --check 2> "$work/smoke.log"
 fi
 echo "client-server check: $ticks ticks, $(wc -l < "$work/commands") command lists, identical state hashes"

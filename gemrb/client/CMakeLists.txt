@@ -23,6 +23,7 @@ FUNCTION(link_client_target target)
 	ENDIF()
 ENDFUNCTION()
 
+IF(NOT SIM_ONLY)
 # gemrb-client: GemRB showing a gemrb-server's game (the presenter and the engine's client)
 ADD_EXECUTABLE(gemrb-client GemRBClient.cpp ClientPresenter.cpp ClientPlay.cpp)
 link_client_target(gemrb-client)
@@ -39,7 +40,21 @@ INSTALL(TARGETS gemrb-client gemrb-server DESTINATION ${BIN_DIR})
 IF(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING AND UNIX)
 	ADD_TEST(NAME gemrb-client-server
 		COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/client-server-check.sh $<TARGET_FILE:gemrb-server> $<TARGET_FILE:gemrb-client>
-			${CMAKE_BINARY_DIR}/tester.cfg ${CMAKE_CURRENT_BINARY_DIR}/check 120
+			${CMAKE_BINARY_DIR}/tester.cfg ${CMAKE_CURRENT_BINARY_DIR}/check 120 $<TARGET_FILE:gemrb-valhalla-client-smoke>
 		WORKING_DIRECTORY $<TARGET_FILE_DIR:gemrb_core>
 	)
+ENDIF()
+ENDIF() # NOT SIM_ONLY
+
+# the Valhalla client module's engine side (M5) and its smoke driver, natively and for wasm
+ADD_EXECUTABLE(gemrb-valhalla-client-smoke ValhallaClientSmoke.cpp ValhallaClient.cpp ClientPresenter.cpp)
+link_client_target(gemrb-valhalla-client-smoke)
+TARGET_INCLUDE_DIRECTORIES(gemrb-valhalla-client-smoke PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../sim)
+
+IF(CMAKE_SYSTEM_NAME STREQUAL "WASI")
+	# client.wasm: no main, the Valhalla client imports stay undefined (wasm imports)
+	ADD_EXECUTABLE(gemrb-valhalla-client ValhallaClientExports.cpp ValhallaClient.cpp ClientPresenter.cpp)
+	link_client_target(gemrb-valhalla-client)
+	target_link_options(gemrb-valhalla-client PRIVATE -mexec-model=reactor
+		-Wl,--export=valhalla_init,--export=valhalla_update,--export=valhalla_render)
 ENDIF()

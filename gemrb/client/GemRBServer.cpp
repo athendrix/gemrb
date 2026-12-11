@@ -46,7 +46,8 @@ void Usage()
 		"  --combat         the golden combat scenario's setup (a rabbit next to the party)\n"
 		"  --record F       write the command lists clients sent, by tick\n"
 		"  --replay F       no network: submit a --record file directly, tick by tick\n"
-		"  --hashes F       write the state hash after every tick\n");
+		"  --hashes F       write the state hash after every tick\n"
+		"  --dump-views F   write seat 0's view and events after every tick (gemrb-valhalla-client-smoke)\n");
 }
 
 std::string Hex(const std::vector<uint8_t>& bytes)
@@ -113,6 +114,7 @@ int main(int argc, char* argv[])
 	std::string recordFile;
 	std::string replayFile;
 	std::string hashFile;
+	std::string dumpFile;
 	for (int i = 1; i < argc; ++i) {
 		const std::string arg = argv[i];
 		const bool hasValue = i + 1 < argc;
@@ -141,6 +143,8 @@ int main(int argc, char* argv[])
 				replayFile = argv[++i];
 			} else if (arg == "--hashes" && hasValue) {
 				hashFile = argv[++i];
+			} else if (arg == "--dump-views" && hasValue) {
+				dumpFile = argv[++i];
 			} else if (arg == "--lockstep") {
 				lockstep = true;
 			} else if (arg == "--any-interface") {
@@ -193,9 +197,34 @@ int main(int argc, char* argv[])
 
 		std::ofstream hashes;
 		if (!hashFile.empty()) hashes.open(hashFile);
+		std::ofstream dump;
+		if (!dumpFile.empty()) {
+			dump.open(dumpFile, std::ios::binary);
+			dump.write("GVD1", 4);
+		}
+		const auto put32 = [&dump](uint32_t v) {
+			const char b[4] = { char(v), char(v >> 8), char(v >> 16), char(v >> 24) };
+			dump.write(b, 4);
+		};
 		const auto tick = [&]() {
 			server.HostTick();
 			if (hashes.is_open()) hashes << server.SimTicks() << ' ' << std::hex << server.StateHash() << std::dec << '\n';
+			if (dump.is_open()) {
+				// a record: tick, view, then seat 0's events
+				const std::vector<uint8_t>& view = server.View(0);
+				put32(server.SimTicks());
+				put32(uint32_t(view.size()));
+				dump.write(reinterpret_cast<const char*>(view.data()), std::streamsize(view.size()));
+				std::vector<const Valhalla::OutEvent*> mine;
+				for (const Valhalla::OutEvent& event : server.Events()) {
+					if (event.seat < 0 || event.seat == 0) mine.push_back(&event);
+				}
+				put32(uint32_t(mine.size()));
+				for (const Valhalla::OutEvent* event : mine) {
+					put32(uint32_t(event->bytes.size()));
+					dump.write(reinterpret_cast<const char*>(event->bytes.data()), std::streamsize(event->bytes.size()));
+				}
+			}
 		};
 
 		if (!replayFile.empty()) {

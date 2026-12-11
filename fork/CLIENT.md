@@ -427,3 +427,50 @@ Measured before and after in Status. Targets, all equivalent in behaviour:
   and choosing the spatial/voice preset per sound (the events do not carry the channel).
   The CHR import is hardened against hostile sheets (counts fitted to the file, invalid spell pages skipped, at
   least the game's inventory slots), found by fuzzing the import (`FuzzedPartySheetsImportSafely`).
+- **M5, the WebAssembly client** (engine side done; pixels and the GUI scripts not yet).
+  - `client.wasm` (`gemrb-valhalla-client`, `client/ValhallaClientExports.cpp`): a reactor exporting
+    `valhalla_init`, `valhalla_update`, `valhalla_render` (and `memory`, `_initialize`) and importing only
+    `valhalla.{log, asset_size, asset_read, session_player, view_tick, view_read, event_recv, command_send}`
+    plus WASI. `valhalla_init` starts the engine headless from the server's file layout (`/rom/game`,
+    `/rom/gemrb`, `client/gemrb.cfg`); `valhalla_update` (60 Hz) takes the tick's events, a new view when
+    `view_tick` changed (a view longer than the buffer is never applied) and sends the mirror's queued
+    commands as one list of at most 1024 bytes (the rest waits for the next tick); `valhalla_render`
+    interpolates by host ticks since the view (4 per sim tick) and draws the map. No Asyncify, no `main`.
+  - Shared with the native build: `ValhallaClient` (engine, `ClientWorld`, `ClientPresenter`) and
+    `gemrb-valhalla-client-smoke`, which plays a recorded session (`gemrb-server --dump-views`) as the host
+    would, one view per sim tick and four renders per view, checks the mirror against every view and times
+    it. ctest `gemrb-client-server` runs it natively; under wasmtime it mirrors all 450 views of the combat
+    run exactly as natively.
+  - `platforms/wasm/build-client.sh` builds both in a `build.sh` directory (build.sh itself unchanged) and
+    runs `wasm-opt -O3`.
+  - Still to do for a playable wasm client: a framebuffer video driver over `fb_present` (GemRB's renderer is
+    SDL's; the options are Valhalla's SDL2 layer built out of tree in its callbacks mode, or a software
+    `Video` subclass), `Interface::Main` split into per-frame `RunFrame()` for `valhalla_render`, CPython for
+    WASI with the GUI scripts in the ROM, input (`input`/`pointer`/`keys`) into the engine's events, and audio
+    (`sound_load` takes WAV at init only: streaming the game's ACM/OGG needs `audio_stream_track`).
+
+### Measurements (M3–M5)
+
+Demo game, combat scenario with the client's commands, x86-64 (4 shared cores, so ±10%):
+
+| | native | wasm (wasmtime 51) | wasm after `wasm-opt -O3` |
+|---|---|---|---|
+| view update (decode, mirror, details, events), median / mean | 0.002 / 0.116 ms | 0.003 / 0.10 ms | 0.003 / 0.083 ms |
+| render without pixels (interpolation, `Map::DrawMap` through NullVideo), median / mean | 0.025 / 0.027 ms | 0.037 / 0.050 ms | 0.030 / 0.040 ms |
+| 60 Hz frame (render + a view update every 4th), mean / p95 | 0.056 / 0.040 ms | 0.074 / 0.157 ms | 0.061 / 0.137 ms |
+| module size | | 9.5 MB (3.9 MB stripped) | 3.2 MB |
+
+The means include the first view (area load) and the two party sheet imports (a few ms each, once). The native
+SDL client with the GUI (1024×768, SDL's offscreen driver on Mesa llvmpipe, uncapped) takes 13.0 ms per frame
+(median 13.0, p95 16.7); a callgrind profile puts most of it in the software OpenGL rasteriser, the rest in the
+GUI (text layout of the message window, the cursor) and blits, not in the client: the client's own work per frame
+is the 0.03–0.06 ms above. Bandwidth (lockstep run, 120 ticks, one seat): 9.5 KB of views for 103 KB raw
+(78 bytes per view, 1.2 KB/s at 15 Hz) plus 9.1 KB of events, details included; real time over 200 ticks:
+24.9 KB of views (10 key views while the client sat in the start screens and did not acknowledge) and 24.4 KB
+of events.
+
+Efficiency taken: views are deltas against the acknowledged view (M2); the mirror never ticks (no scripts,
+pathfinding or effects on the client); drawing order is the presentation queue, sorted once per frame
+(`Map::QueueForPresentation`); `wasm-opt -O3` (18% less frame time in wasm, a third of the size). Not taken:
+caching the message window's text layout and SIMD blits, which are the GUI's and the renderer's own costs and
+belong with the framebuffer driver.
