@@ -19,7 +19,7 @@
 #ifdef WIN32
 	// that's a workaround to live with `NOUSER` in `win32def.h`
 	#define LPMSG void*
-	#include <Shlwapi.h>
+	#include <shlwapi.h> // lowercase for mingw-w64 (see win32def.h)
 	// there is a macro in shlwapi.h that turns `PathAppendW` into `PathAppend`
 	#undef PathAppend
 #else
@@ -182,17 +182,14 @@ static bool DirExists(StringView path)
 	auto wideChars = reinterpret_cast<const wchar_t*>(buffer.c_str());
 
 	// `stat` does not work reliably with non-ASCII names
-	if (!PathFileExists(wideChars)) {
-		return false;
-	}
-
-	bool ret = (GetFileAttributes(wideChars) & FILE_ATTRIBUTE_DIRECTORY) > 0;
+	// (and the delimiter goes back on every path, also here: ResolveCase walks the rest of the path)
+	bool ret = PathFileExists(wideChars) && (GetFileAttributes(wideChars) & FILE_ATTRIBUTE_DIRECTORY) > 0;
 #else
 	struct stat buf;
 	buf.st_mode = 0;
 	bool ret = stat(path.c_str(), &buf) == 0 && S_ISDIR(buf.st_mode);
-	std::swap(*end, term);
 #endif
+	std::swap(*end, term);
 
 	return ret;
 }

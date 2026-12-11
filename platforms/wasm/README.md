@@ -71,7 +71,7 @@ The same configuration builds natively, for comparison:
 | | native (GCC 13, `-O2`, static) | wasm32-wasip1 under wasmtime 51 (clang 23, `-O3`) |
 |---|---|---|
 | golden checkpoints | 38/38 | 38/38 (same hashes, bit for bit) |
-| time per tick (party / combat) | ~180 / ~190 µs | ~1060 / ~1160 µs |
+| time per tick (party / combat) | ~180 / ~190 µs | ~1060 / ~1160 µs (before the fixes below: now ~1.2× native) |
 | whole run (start, 2 × 450 ticks, 38 hashes) | 0.19 s | 1.1 s |
 | memory | 14 MB peak RSS | 25 MiB linear memory (final = peak); 54 MB wasmtime RSS |
 | binary | | 9.7 MB, 4.0 MB without debug info and names (3.6 MB code, 0.34 MB data) |
@@ -84,5 +84,44 @@ WASI imports used: `args_*`, `environ_*`, `clock_time_get`, `fd_{close,fdstat_ge
 readdir,seek,write}`, `path_{create_directory,filestat_get,open,readlink,remove_directory,rename,unlink_file}`,
 `poll_oneoff`, `proc_exit`. The writes are the cache directory and `gemrb_path.txt` in the game directory.
 
-The wasm run is ~6× slower per tick than native; not investigated yet (candidates: wasi-libc's allocator,
-`-O3` without LTO, resource loading through WASI calls during ticks).
+## Performance: why the wasm build was 5–6× slower, and what fixed it
+
+Measured on the same host in one session (4 shared cores, other builds running; time per tick, ticks only:
+neither loading nor the checkpoint hashes, which gemrb-sim times separately; three runs each):
+
+| | native (GCC 13.3, `-O3`) | wasm under wasmtime 51, `RUST_BACKTRACE=1` | wasm, no backtraces |
+|---|---|---|---|
+| before (`4337bff`), party / combat | 178–192 / 199–209 µs | 1160–1240 / 1300–1310 µs | 420–475 / 445–475 µs |
+| after, party / combat | 62–69 / 63–80 µs | 79–96 / 84–94 µs | 75–89 / 78–89 µs |
+
+All 38 checkpoints match in every row. Native got ~2.8× faster (the same misses cost syscalls there), wasm ~14× (~5.5× without backtraces);
+wasm is now ~1.15–1.2× native, down from 5–6× (~2.3× without backtraces).
+
+1. **Rust backtraces for every failed WASI call** (×3). With `RUST_BACKTRACE=1` in the environment (set in many
+   CI and developer shells), wasmtime captures a host backtrace (`_Unwind_Find_FDE`, `Backtrace::create`) for
+   each WASI call that returns an error, such as the `ENOENT` of a resource probe. `run.sh` now sets
+   `RUST_LIB_BACKTRACE=0`, which wins for library backtraces and keeps them for panics. An embedder
+   (Valhalla) should make sure failed host calls stay cheap the same way.
+2. **Resource probes for files that do not exist, every tick** (half of the remaining time: ~47% of the samples
+   were in the kernel, wasmtime's WASI layer and libc). `GameData::LoadTable` cached the tables it found but not
+   the misses, and rules code asks for optional tables the demo does not have several times per actor and tick
+   (`encmod` for every encumbrance check, `dstable`, `intoxcon`); `GetFactoryResource` likewise re-probed the
+   rabbit's missing `RABBg16` animation in every combat tick. Each miss walked every uncached search path:
+   `access`, `stat` per path component, a `ResolveCase` directory scan, which under WASI are host calls
+   (`path_filestat_get`, `path_open` + `fd_readdir`). Both now remember misses. A party tick made 24–144 WASI
+   calls, now almost always none; a whole run makes 9 100 file system calls instead of 82 000 (native strace).
+3. **Fog of war helpers that could not be inlined** (~7% of the wasm samples): `Bitmap::operator[]` called libc's
+   `std::div`, and `SearchmapPoint::operator+`/`Size::Size` lived in `Region.cpp`; `Map::ExploreMapChunk` calls
+   them for every tile it looks at. Now inline.
+
+What was not the problem: Cranelift already optimises (`-O opt-level=2` is wasmtime's default), and the compiled
+module is cached (`~/.cache/wasmtime`, on by default: the first run spends ~2.7 s compiling, later runs load it in
+~0.1 s; `wasmtime compile` + `--allow-precompiled` gives the same). The module is built with `-O3`. Binaryen's
+`wasm-opt -O3` (version 125) on top made no measurable difference (72–75 vs 72–77 µs party) and is not used.
+No exceptions are thrown during ticks; the deterministic maths (`core/DetMath`) and the hashing do not show in
+profiles (the hashes are computed only at checkpoints, outside the tick timing). What remains is the simulation
+itself: `Map::ExploreMapChunk` (the fog of war, ~30% of a tick on both), then the pathfinder and scripts.
+
+How it was measured: `perf record` on native gemrb-sim and on `wasmtime run --profile=perfmap` (Ubuntu's perf 6.8
+works in this VM), `WASMTIME_LOG=wasmtime_wasi=trace` to count WASI calls between the two
+`clock_time_get` calls that bracket each tick, and `strace -f -e trace=file` natively.

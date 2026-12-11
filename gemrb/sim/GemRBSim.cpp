@@ -35,7 +35,7 @@ namespace {
 void Usage()
 {
 	fmt::print(stderr,
-		   "usage: gemrb-sim [-c FILE] [-s KEY=VALUE]... [--scenario party|combat|all] [--sections] [--verbose]\n"
+		   "usage: gemrb-sim [-c FILE] [-s KEY=VALUE]... [--scenario party|combat|all] [--sections] [--trace] [--verbose]\n"
 		   "       gemrb-sim [-c FILE] [-s KEY=VALUE]... (--load SAVEDIR | --new-game --party A,B,...)\n"
 		   "                 [--ticks N] [--hash-every N] [--master-script SCRIPT,WMP[,WMP2]] [--save NAME]\n"
 		   "  -c, --config FILE    GemRB configuration to start from (e.g. the build's tester.cfg)\n"
@@ -43,6 +43,8 @@ void Usage()
 		   "                       CacheInMemory, PlayMode, ...)\n"
 		   "  --scenario NAME      which golden scenario to run on the demo (default: all)\n"
 		   "  --sections           print the final state's per-section hashes\n"
+		   "  --trace              print the hash and per-section hashes after every tick (to find\n"
+		   "                       the first tick and section where two platforms diverge)\n"
 		   "  --verbose            log engine messages, not only errors\n"
 		   "A real game instead of the golden scenarios:\n"
 		   "  --load SAVEDIR       load the savegame in this folder (e.g. \"save/000000002-Mysave\")\n"
@@ -103,7 +105,7 @@ bool ParseRealGameOption(const std::string& arg, int argc, char* argv[], int& i,
 	return true;
 }
 
-RunResult RunScenario(const std::vector<SimHarness::Command>& commands, void (*setup)(Game*))
+RunResult RunScenario(const char* name, const std::vector<SimHarness::Command>& commands, void (*setup)(Game*), bool trace)
 {
 	RunResult result;
 	Game* game = SimHarness::LoadDemoGame();
@@ -127,6 +129,14 @@ RunResult RunScenario(const std::vector<SimHarness::Command>& commands, void (*s
 		const auto start = Clock::now();
 		SimHarness::Tick(game);
 		ticking += Clock::now() - start;
+		if (trace) {
+			std::vector<StateHashSection> sections;
+			const uint64_t hash = ComputeStateHash(*game, &sections);
+			fmt::print("trace {} tick {:3} 0x{:016X}\n", name, tick, hash);
+			for (const auto& section : sections) {
+				fmt::print("trace {} tick {:3}   {} 0x{:016X}\n", name, tick, section.name, section.hash);
+			}
+		}
 		if (tick % GoldenScenarios::CheckpointEvery == 0 || tick == GoldenScenarios::Ticks) {
 			const bool last = tick == GoldenScenarios::Ticks;
 			result.hashes.push_back(ComputeStateHash(*game, last ? &result.finalSections : nullptr));
@@ -169,6 +179,7 @@ int main(int argc, char* argv[])
 	bool sections = false;
 	bool verbose = false;
 	SimRealGame::Options realGame;
+	bool trace = false;
 	for (int i = 1; i < argc; ++i) {
 		const std::string arg = argv[i];
 		const bool hasValue = i + 1 < argc;
@@ -186,6 +197,8 @@ int main(int argc, char* argv[])
 			scenario = argv[++i];
 		} else if (arg == "--sections") {
 			sections = true;
+		} else if (arg == "--trace") {
+			trace = true;
 		} else if (arg == "--verbose") {
 			verbose = true;
 		} else if (!ParseRealGameOption(arg, argc, argv, i, realGame)) {
@@ -255,11 +268,11 @@ int main(int argc, char* argv[])
 		core->SetDeterministicMode(true, Determinism::DefaultSeed);
 
 		if (scenario == "all" || scenario == "party") {
-			const auto run = RunScenario(GoldenScenarios::PartyCommands(), nullptr);
+			const auto run = RunScenario("party", GoldenScenarios::PartyCommands(), nullptr, trace);
 			ok &= Report("party", run, GoldenScenarios::PartyGolden(), sections);
 		}
 		if (scenario == "all" || scenario == "combat") {
-			const auto run = RunScenario(GoldenScenarios::CombatCommands(), GoldenScenarios::CombatSetup);
+			const auto run = RunScenario("combat", GoldenScenarios::CombatCommands(), GoldenScenarios::CombatSetup, trace);
 			ok &= Report("combat", run, GoldenScenarios::CombatGolden(), sections);
 		}
 	} catch (const CoreInitializationException& cie) {

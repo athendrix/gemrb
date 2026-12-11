@@ -108,11 +108,14 @@ IF(NOT STATIC_LINK)
 	LIST(REMOVE_ITEM CMAKE_FIND_LIBRARY_SUFFIXES ".a")
 ENDIF()
 
+# the platform directories are lowercase (platforms/windows): CMAKE_SYSTEM_NAME is not, which only
+# case-insensitive file systems forgive (cross-compiling for Windows from Linux does not)
+STRING(TOLOWER "${CMAKE_SYSTEM_NAME}" PLATFORM_DIR_NAME)
 INCLUDE_DIRECTORIES(
 	${CMAKE_CURRENT_BINARY_DIR}
 	gemrb/includes
 	gemrb/core
-	platforms/${CMAKE_SYSTEM_NAME}
+	platforms/${PLATFORM_DIR_NAME}
 )
 
 CONFIGURE_LINKING()

@@ -32,6 +32,9 @@
 #include "Scriptable/Actor.h"
 #include "Streams/FileStream.h"
 
+#include <algorithm>
+#include <iterator>
+
 namespace GemRB {
 
 GEM_EXPORT std::unique_ptr<GameData> gamedata;
@@ -108,11 +111,27 @@ int GameData::AddCreature(Actor* actor, unsigned int PartySlot, CREVersion versi
 	}
 }
 
+// misses are only good for the search path they were looked up in: one added later may have them
+void GameData::ForgetStaleMisses()
+{
+	if (missesGeneration == SearchPathGeneration()) return;
+	missesGeneration = SearchPathGeneration();
+	for (auto it = tables.begin(); it != tables.end();) {
+		it = it->second ? std::next(it) : tables.erase(it);
+	}
+	missingFactoryResources.clear();
+}
+
 /** Loads a 2DA Table, returns -1 on error or the Table Index on success */
 AutoTable GameData::LoadTable(const ResRef& tableRef, bool silent)
 {
-	if (tables.count(tableRef)) {
-		return tables.at(tableRef);
+	ForgetStaleMisses();
+	const auto cached = tables.find(tableRef);
+	if (cached != tables.end()) {
+		if (!cached->second && !silent) {
+			Log(ERROR, "ResourceManager", "Couldn't find '{}.2da'.", tableRef);
+		}
+		return cached->second;
 	}
 
 	PluginHolder<TableMgr> tm = MakePluginHolder<TableMgr>(IE_2DA_CLASS_ID);
@@ -122,6 +141,11 @@ AutoTable GameData::LoadTable(const ResRef& tableRef, bool silent)
 
 	DataStream* str = GetResourceStream(tableRef, IE_2DA_CLASS_ID, silent);
 	if (!str) {
+		// remember the miss too (as GetPalette does): rules code asks for optional tables the game
+		// does not have every tick (encmod for every encumbrance check, dstable, intoxcon), and
+		// each miss probed every uncached search path on disk again, which under WASI costs a
+		// host call per path component and a directory scan (fork/VALHALLA.md, wasm timings)
+		tables[tableRef] = nullptr;
 		return nullptr;
 	}
 
@@ -319,6 +343,22 @@ Factory::object_t GameData::GetFactoryResource(const ResRef& resName, SClass_ID 
 	int objectIndex = factory.IsLoaded(resName, type);
 	if (objectIndex != -1) return factory.GetFactoryObject(objectIndex);
 
+	// or known to be missing? Like LoadTable: an actor whose animation lacks a stance asks for
+	// it every frame (the demo's rabbit: RABBg16 in every combat tick), and every miss probed the
+	// uncached search paths on disk again
+	ForgetStaleMisses();
+	auto missing = missingFactoryResources.find(resName);
+	if (missing != missingFactoryResources.end() && std::find(missing->second.begin(), missing->second.end(), type) != missing->second.end()) {
+		if (!silent) {
+			Log(ERROR, "ResourceManager", "Couldn't find '{}.{}'.", resName, TypeExt(type));
+		}
+		return nullptr;
+	}
+	const auto rememberMissing = [this, &resName, type]() {
+		missingFactoryResources[resName].push_back(type);
+		return nullptr;
+	};
+
 	switch (type) {
 		case IE_BAM_CLASS_ID:
 			{
@@ -333,7 +373,7 @@ Factory::object_t GameData::GetFactoryResource(const ResRef& resName, SClass_ID 
 					factory.AddFactoryObject(af);
 					return af;
 				}
-				return NULL;
+				return rememberMissing();
 			}
 		case IE_BMP_CLASS_ID:
 			{
@@ -344,7 +384,7 @@ Factory::object_t GameData::GetFactoryResource(const ResRef& resName, SClass_ID 
 					return fact;
 				}
 
-				return NULL;
+				return rememberMissing();
 			}
 		default:
 			Log(MESSAGE, "KEYImporter", "{} files are not supported!", TypeExt(type));

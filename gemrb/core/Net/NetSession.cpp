@@ -60,6 +60,11 @@ uint64_t GameSimulation::StateHash(std::vector<StateHashSection>* sections) cons
 
 // --- session -------------------------------------------------------------------------------
 
+// C++14: std::min/max take references, which odr-use these, so they need a definition (an
+// unoptimised build fails to link without one)
+constexpr unsigned int NetSession::MaxInputDelay;
+constexpr unsigned int NetSession::MaxHashEvery;
+
 NetSession::NetSession(const NetSessionConfig& config, bool host)
 	: isHost(host),
 	  seat(host ? HostSeat : NetAnySeat),

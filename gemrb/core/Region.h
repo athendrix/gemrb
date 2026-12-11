@@ -99,7 +99,11 @@ public:
 		y = p.y / SEARCHMAP_TILE_HEIGHT;
 	}
 
-	SearchmapPoint operator+(const SearchmapPoint& p) const noexcept;
+	// inline: the fog of war adds one per explored tile and tick (Map::ExploreMapChunk)
+	SearchmapPoint operator+(const SearchmapPoint& p) const noexcept
+	{
+		return SearchmapPoint(x + p.x, y + p.y);
+	}
 	SearchmapPoint operator*(int n) const noexcept;
 
 	/** The navmap pixel at the tile's top left corner. */
@@ -121,7 +125,8 @@ public:
 	int w = 0;
 	int h = 0;
 	Size() noexcept = default;
-	Size(int, int) noexcept;
+	Size(int w, int h) noexcept
+		: w(w), h(h) {}
 
 	inline void reset() noexcept
 	{

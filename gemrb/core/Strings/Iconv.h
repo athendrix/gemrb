@@ -22,6 +22,11 @@
 #if (defined(__NetBSD__) && !NETBSD_POSIX_ICONV) || defined(__sun)
 	#define ICONV_CONST_INBUF 1
 #endif
+// win-iconv (mingw-w64's iconv, e.g. Debian's win-iconv-mingw-w64-dev) takes WINICONV_CONST char**,
+// const unless configured otherwise
+#if defined(WINICONV_CONST) && !defined(ICONV_CONST_INBUF)
+	#define ICONV_CONST_INBUF 1
+#endif
 
 namespace GemRB {
 

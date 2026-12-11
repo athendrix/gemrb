@@ -217,10 +217,19 @@ directory would escape them. Saves (multi-file folders) would go the same way an
 The server module imports exactly the `valhalla` functions above and exports `memory`, `_initialize`,
 `valhalla_server_init`, `valhalla_server_tick`. It has not run inside Valhalla itself yet (no `/rom`, below).
 
-WASI imports the server module uses: `environ`, `clock_time_get`, `fd_*` (read, write, seek, readdir,
-prestat), `path_*` (open, filestat, create/remove directory, rename, unlink, readlink), `poll_oneoff`,
-`proc_exit`: the file calls are what §19.2's planned `/rom` and an in-memory cache have to answer. Details of
-the wasm build: `platforms/wasm/README.md`.
+**gemrb-sim (simulation only):** The wasm build reproduces all 38 golden checkpoints bit for bit (also after `bg5e`'s regenerated goldens), and so
+do Windows builds (mingw-w64 GCC x86_64 and i686, clang x86_64; under wine; `platforms/windows`). About 80 µs per 15 Hz tick for two actors
+fighting a rabbit, ~1.2× native (0.065 ms, itself down from ~0.2 ms); it was 1.1–1.3 ms (5–6×) until three fixes: wasmtime captured a
+Rust backtrace for every failed WASI call when `RUST_BACKTRACE` was set (×3), the engine re-probed the file
+system every tick for tables and animations the demo does not have (half of the rest: dozens of failing WASI
+`path_*` calls per tick, now none), and the fog of war called helpers that could not be inlined. Lessons for the
+server: failed host calls must stay cheap, and the simulation must not touch files during ticks (an in-memory
+`/rom` makes misses cheap, but the cache of misses is what removes them). Details and the table:
+`platforms/wasm/README.md`. 25 MiB of linear memory (the snapshot size rollback would copy, before
+incremental snapshots), a 4 MB module without debug info. WASI imports used: args/environ, `clock_time_get`,
+`fd_*` (read, write, seek, readdir, prestat), `path_*` (open, filestat, create/remove directory, rename,
+unlink, readlink), `poll_oneoff`, `proc_exit`: the file calls are what §19.2's planned `/rom` and in-memory
+cache have to answer. Details: `platforms/wasm/README.md`.
 
 ## Missing on the Valhalla side
 

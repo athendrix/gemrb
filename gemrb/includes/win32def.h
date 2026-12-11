@@ -22,10 +22,13 @@
 	#include <crtdbg.h>
 #endif
 
-#include <Windows.h>
+// lowercase, as mingw-w64 spells the SDK headers: a case-sensitive file system (cross-compiling)
+// finds them only so, Windows either way
+#include <windows.h>
+// (after windows.h, as before)
 #include <ntverp.h>
 #if defined(VER_PRODUCTBUILD) && VER_PRODUCTBUILD >= 8100
-	#include <VersionHelpers.h>
+	#include <versionhelpers.h>
 #endif
 
 #endif //! WIN32DEF_H
