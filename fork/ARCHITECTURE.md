@@ -79,7 +79,7 @@ From an audit of master `56871aa` (paths relative to `gemrb/`):
 |---|---|---|
 | S1 Foundations | `SimRNG`/`CosmeticRNG` split; synchronous pathfinding forced in deterministic mode; stable actor ordering; state hash; headless determinism harness and test | The harness runs the demo game twice with the same commands and gets equal hashes — **done** (see S1 notes) |
 | S2 Clock | Rule-relevant animation timing, projectiles, visual-effect lifetimes, fades and waits moved onto ticks; local options that change rules moved into game state | The hash is equal at different render frame rates (including no rendering) — **done** (see S2 notes; the camera-dependent script ticking moves to S3) |
-| S3 Commands | Command type; GameControl and dialogue produce commands; Python mutators routed through commands | No game state changes outside command application in a test run — **done** for the GUI click paths, dialogue, pause and the in-game action-bar/quick-slot mutators (enforced by a test); inventory, store, spellbook and chargen mutators remain (see S3 notes) |
+| S3 Commands | Command type; GameControl and dialogue produce commands; Python mutators routed through commands | No game state changes outside command application in a test run — **done** for the GUI click paths, dialogue, pause, action bar, inventory/containers, spellbook, stores, rest, world-map travel, map notes, variables, console/cheat functions and level-up stats (enforced by tests); peer allowlist; screen-reading script actions on simulation state; pending commands saved. Chargen stays local by design; a few mutators remain (see S3 notes) |
 | S4 Math | Deterministic replacements for hypot/trig in simulation code | Hash equal across Linux/glibc and Windows builds — **done** on Linux (GCC and Clang give the golden hashes, see S4 notes); a Windows/wasm run of the golden-hash test is what remains |
 | S5 Split | Simulation compiled and runnable without SDL video/audio/Python; presentation as a separate layer | A headless simulation binary steps the demo game |
 
@@ -272,39 +272,101 @@ Done (branch `s3-commands`):
   outside a tick and no change between ticks, the recorded commands sent through their binary form replay on a fresh
   load to the same hash at every tick, and moving the camera does not change the run (it did: the demo's riddler).
 
+Done (branch `s3-finish`):
+
+- **New verbs** (appended, numbers 17–32; the wire format and the existing API are unchanged, the queue's API only
+  grew): `PickUpItem`, `DropItem`, `ContainerItem`, `MemorizeSpell`, `UnmemorizeSpell`, `LearnSpell`, `RemoveSpell`,
+  `Rest`, `StoreItem`, `PartyGold`, `Travel`, `MapNote`, `SetVariable`, `Script` (with `ScriptOp`), `SetStat`,
+  `Batch`. `ApplyCommand()` gained an optional result out-parameter; new: `PredictCommand()`, `CheckPeerCommand()`,
+  `IsPeerAllowedAction()`, `CommandQueue::AppliesAtOnce/ApplyNow/FlushDue/StampApplied/NextSequence/Sequences/
+  Restore`, members `networked` and `hostSeat`, `Game::RunCommand/GetHeldItem/SetHeldItem/GetHeldItems`.
+  Later: `TakeClassLevel` (33, 5e per-class levels, `GemRB.TakeClassLevel5e`, in the level-up `Batch`).
+- **Drag state**: the item between drag and drop is simulation state, a per-seat *held item* owned by `Game`
+  (hashed in `game/runtime`, saved in the sidecar `HAND` chunk). `PickUpItem` moves it from a slot or the pile at
+  the actor's feet into the seat's hand (gold goes to the party at once), `DropItem` places it (swapping puts the
+  displaced item in the hand, as before). The GUI's `Interface::DraggedItem` only shows the local seat's held item
+  (it no longer owns or deletes it). Chosen over "the drop names source and destination" because the GUI really
+  does hold the item in between (swaps, splitting stacks, dropping on portraits, closing the inventory) and every
+  seat has its own hand. The drag/drop/container/store logic moved from GUIScript to `core/CommandItems.cpp`.
+- **Immediate or queued** (`CommandQueue::AppliesAtOnce()`): GUI-synchronous verbs (inventory, spellbook, stores,
+  rest, stats; `GemRB.*` functions that return a result or whose result the GUI reads at once) run through
+  `Game::RunCommand()`. In a **local session** (`!networked && inputDelay == 0`), paused or not, they apply at once
+  between ticks: stamped for the coming tick like `Submit()`, after applying the commands already due by then, and
+  recorded; since nothing else changes the state before that tick starts (commands apply first in the tick), a
+  replay applying them at the tick's start reaches the same state (tested: the local run, the same scenario queued
+  and the recorded replay give equal hashes at every tick). In a **networked session** they are queued like every
+  command; the GUI gets `PredictCommand()`'s answer (the applier's own checks where cheap: spell slots, known
+  spells, held item, slot contents) and refreshes on `EF_COMMANDS` (`GUICommonWindows.CommandsApplied`). Not
+  restricted to pauses: applying between ticks is replay-equivalent either way. Without a running game (chargen)
+  they apply at once, unrecorded, as before.
+- **Batches**: `GemRB.BeginCommandBatch()`/`EndCommandBatch()` collect the commands in between into `Batch`
+  commands (≤ 4 KiB each, split if longer); locally the parts apply one by one (the GUI reads back between them) and
+  the batch is recorded as applied; networked it is queued. `LevelUp.py` (bg2/bg1/iwd level-up) uses it. Chargen of
+  a new character stays local: there is no running game, and the finished character enters the game with the party
+  (a "join with this character" command for netplay is future work).
+- **Peer safety** (`core/CommandPeer.cpp`): commands of any seat but `hostSeat` pass `CheckPeerCommand()` when
+  applied, on every machine alike (reads only game state). `Action`: an allowlist of the script actions the GUI
+  generates (`MoveToPoint`, `RunToPoint`, `AddWayPoint`, `NIDSpecial1-9`, `BashDoor`, `PickPockets`, `PickLock`,
+  `RemoveTraps`, `UseContainer`, `Spell(Point)(NoDec)`, `UseItem(Point)`, `Attack`, `Interact`, `Dialogue`,
+  `LeaveParty`, `EquipWeapon`, `EquipMostDamagingMelee`, `EquipRanged`, `NoAction`, `Wait`, `ProtectPoint`, `Hide`),
+  one well-formed call ≤ 512 bytes, no object references but the target by ID (so no `ActionOverride`, no
+  `NearestEnemyOf`), actors under the party's control, target in the actor's area, points inside the area, spells the
+  actor has, items in the slot used. `Script` only RevealArea and allowlisted actions; `SetVariable` only
+  `APPEARANCE`, `TutorialLesson`, `partyScriptsActive`, `Specialist`; `PartyGold` within ±1,000,000; `SetStat` real
+  stats; `TakeClassLevel` single classes of commandable actors (the level-up rules check the rest when
+  applied); `Batch` part by part. The appliers bound-check their own arguments (spell types/levels, slots). Rejections
+  are logged with the reason. Tests feed ~25 malicious commands and check nothing changes.
+- **Screen-reading actions/triggers** (`PartyViewport()` in `GSUtils`): `OnScreen`, `MoveToCenterOfScreen`,
+  `RandomTurn`, `FindOffScreenPoint` and `FindEscapePosition` use the original 640×480 view centred on the integer
+  mean of the party members' positions in the area, not the camera.
+- **Saves**: queued commands are saved (`CMDQ` chunk: sequence counters and the command list in wire form), not
+  dropped, so a lockstep save keeps what peers agreed on; held items in `HAND`. Restored by `Apply()` in
+  deterministic mode (past-tick commands dropped).
+- **Harness**: checkpoints are taken right after the tick, before the player's input (an at-once command belongs
+  to the coming tick); `InsertNow` uses the seat's next sequence number.
+
+Remaining (S3 finish):
+
+- The *todo* mutators below; `GameControl::OnCheatKeyRelease()` debug keys still act directly (wrap them as host-only
+  `Script` operations); `LeaveContainer` still cleans up empty piles outside a tick.
+- Seat→actor ownership is not checked (any seat may command any party member); a level-up `Batch` from a peer is
+  not validated against the rules (stat values are free); store gold is a separate `PartyGold` change (move the
+  price into `StoreItem`).
+- GUI scripts that the simulation itself triggers (PST maze generation, `Game.py` hooks, dream scripts asking for
+  rest) would submit commands on every machine in lockstep: such GUI-from-rules paths need to run on one seat.
+- Networked inventory GUIs that drag and drop in one handler (quiver selection, dual-class unequip) see predictions
+  until the commands apply; the GUI is eventually consistent, not speculative.
+- A held item is restored from a save only in deterministic mode (the GUI drops it into the inventory on closing,
+  so saves normally have none).
+
 Python `GemRB.*` mutator inventory (the rest of the 284 functions read state or are GUI/presentation: tables,
 views, controls, windows, sprites, sounds, music, tooltips, video options, save-game listing, getters):
 
 | Group | Function → status |
 |---|---|
 | Actions / action bar | `ActOnPC` → *command* (`GameControl::PerformActionOn`); `ClearActions` → *command* `Stop`; `SetModalState` → *command* `SetModal`; `SetupQuickSlot`, `SetupQuickSpell`, `SetupQuickItemSlot`, `SetEquippedQuickSlot` → *command* (same names); `SpellCast` → *command* (targeted via `TryToCast` → `Action`, untargeted → `ApplySpell`; type −1/−3 only reset the GUI spell-info cache); `UseItem` → *command* (targeted → `Action`, untargeted → `UseItem`); `SetDefaultActions` (iwd2 button defaults), `GameControlSetTargetMode`, `GameControlToggleAlwaysRun`, `SetRadialMenu*` → presentation/seat |
-| Party | `GameSwapPCs` → *command* `SwapPCs`; `GameSetFormation` → *command* `SetFormation`; `GamePause` → *command* `Pause`; `GameSelectPC`, `GameSelectPCSingle` → seat state; `LeaveParty` → todo (`Action` "LeaveParty()"); `GameSetPartyGold`, `GameSetReputation`, `IncreaseReputation`, `GameSetPartySize`, `GameSetProtagonistMode`, `GameSetExpansion` → todo (`Game` verbs) |
-| Inventory | `DragItem`, `DropDraggedItem` → todo (`MoveItem`; the item in hand becomes seat state, the drop result codes need a prediction); `ChangeContainerItem`, `LeaveContainer` → todo (`MoveItem`/container verb); `ChangeItemFlag` (identify), `RemoveItem`, `CreateItem`, `ConsolidateLoot` → todo |
-| Stores | `EnterStore`, `LeaveStore`, `ChangeStoreItem` (buy/sell/steal/identify/rent), `SetPurchasedAmount`, `StealFailed`, `LoadRighthandStore`, `CloseRighthandStore` → todo (`Store` verb) |
-| Spellbook | `MemorizeSpell`, `UnmemorizeSpell` → todo (verbs drafted and dropped: the GUI needs the success result at once, so a prediction is needed); `LearnSpell`, `RemoveSpell`, `ChargeSpells`, `SetMemorizableSpellsCount`, `PrepareSpontaneousCast` → todo |
-| Effects / stats (mostly chargen, level-up, record screen) | `SetPlayerStat`, `ApplySpell`, `ApplyEffect`, `DispelEffect`, `RemoveEffects`, `ModifyEffect`, `SetFeat`, `CreatePlayer`, `FillPlayerInfo`, `SetPlayerName`, `SetPlayerString`, `SetPlayerSound`, `SetPlayerScript`, `SetPlayerDialog` → follow-up (apply at once outside a running game; in-game level-up and customisation need commands) |
-| Rest / time | `RestParty`, `RunRestScripts` → todo (`RestParty`: the GUI reads whether resting started a cutscene); `SetTimedEvent`, `SetTimer` → todo |
-| World / travel | `CreateMovement` (world-map travel), `MoveToArea`, `UpdateWorldMap`, `AddNewArea` → todo (`Travel` verb); `SetMapnote` → todo (player map notes); `SetMapDoor`, `SetMapExit`, `SetMapRegion`, `SetMapAnimation`, `RevealArea`, `ExploreArea`, `CreateCreature` → cheats/console, todo (`Cheat` verb) |
-| Scripts / variables | `ExecuteString` (arbitrary action, console and some GUIs) → todo (`Script` verb behind a cheat/allowlist); `SetGlobal`, `SetJournalEntry` → todo; `SetVar` → config, but `UpdateActorConfig()` copies rule options into `Game::ruleOptions` (S2): needs an option command; `GetRumour`, `Roll` → draw from the simulation RNG (chargen rolls, rumours): todo |
-| Maze, cutscenes, session | `SetupMaze`, `SetMazeEntry`, `SetMazeData` (PST maze) → todo; `EndCutSceneMode`, `GameSetScreenFlags`, `GameControlSetScreenFlags` → todo (cutscene/screen flags); `LoadGame`, `EnterGame`, `QuitGame`, `SaveGame`, `SaveCharacter`, `SetFeature` → session/engine operations, not commands |
+| Party | `GameSwapPCs` → *command* `SwapPCs`; `GameSetFormation` → *command* `SetFormation`; `GamePause` → *command* `Pause`; `GameSelectPC`, `GameSelectPCSingle` → seat state; `GameSetPartyGold` → *command* `PartyGold` (a change, not a total); `LeaveParty`, `GameSetReputation`, `IncreaseReputation`, `GameSetPartySize`, `GameSetProtagonistMode`, `GameSetExpansion` → todo (`LeaveParty` is on the peer allowlist as an action already) |
+| Inventory | `DragItem` → *sync command* `PickUpItem`; `DropDraggedItem` → *sync command* `DropItem`; `ChangeContainerItem` → *sync command* `ContainerItem`; `IsDraggingItem`, `GetSlotItem(0)` read the local seat's held item; `LeaveContainer` → presentation (closes the GUI's container; empty piles are cleaned up there: todo); `ChangeItemFlag` (identify), `RemoveItem` (scroll copying), `CreateItem` (chargen, cheats), `ConsolidateLoot` → todo |
+| Stores | `ChangeStoreItem` (buy/sell/steal/identify/select), `SetPurchasedAmount`, `StealFailed` → *sync command* `StoreItem` (store and right-hand store by resref); `EnterStore`, `LeaveStore`, `LoadRighthandStore`, `CloseRighthandStore` → presentation (open/cache the store object; selection flags live in it) |
+| Spellbook | `MemorizeSpell`, `UnmemorizeSpell`, `LearnSpell`, `RemoveSpell` → *sync command* (same names); `ChargeSpells`, `SetMemorizableSpellsCount`, `PrepareSpontaneousCast` → todo |
+| Effects / stats (mostly chargen, level-up, record screen) | `SetPlayerStat` → *sync command* `SetStat` (level-up: one `Batch`); `ApplySpell`, `ApplyEffect`, `DispelEffect`, `RemoveEffects`, `ModifyEffect`, `SetFeat`, `CreatePlayer`, `FillPlayerInfo`, `SetPlayerName`, `SetPlayerString`, `SetPlayerSound`, `SetPlayerScript`, `SetPlayerDialog` → chargen: local (no running game, applied at once); in-game uses todo (`Batch` takes any verb, so each needs only its own verb) |
+| Rest / time | `RestParty` → *sync command* `Rest` (the GUI runs the same `CanPartyRest` check for the error text); `RunRestScripts` → *sync command* `Rest` (ints[3] = 1); `SetTimedEvent` → GUI timer (presentation); `SetTimer` → todo |
+| World / travel | `CreateMovement` → *command* `Travel` (with the journey's `AdvanceTime` seconds, no separate `ExecuteString`); `SetMapnote` → *command* `MapNote`; `RevealArea` → *command* `Script`/RevealArea (peers allowed: Farsight); `SetMapDoor`, `SetMapExit`, `SetMapRegion`, `SetMapAnimation` (PST maze), `ExploreArea`, `CreateCreature` → *host-only command* `Script`; `MoveToArea`, `UpdateWorldMap`, `AddNewArea` → todo |
+| Scripts / variables | `ExecuteString` → *command* `Script`/ExecuteString (host only, except allowlisted actions such as `EquipWeapon`); `SetGlobal` → *command* `SetVariable` (peers: allowlisted names only); `SetJournalEntry` → todo; `SetVar` → config, but `UpdateActorConfig()` copies rule options into `Game::ruleOptions` (S2): needs an option command; `GetRumour`, `Roll` → draw from the simulation RNG (chargen rolls, rumours): todo |
+| Maze, cutscenes, session | `SetupMaze`, `SetMazeEntry`, `SetMazeData` (PST maze) → todo; `EndCutSceneMode`, `GameSetScreenFlags`, `GameControlSetScreenFlags` → todo (cutscene/screen flags); `LoadGame`, `EnterGame`, `QuitGame`, `SaveGame`, `SaveCharacter`, `SetFeature` → session/engine operations, not commands; `BeginCommandBatch`, `EndCommandBatch` → new (batches) |
+
+*sync command*: GUI-synchronous, run with `Game::RunCommand()` (see "Immediate or queued" below).
 
 Remaining / found on the way:
 
-- The todo mutators above; the debug cheat keys in `GameControl::OnCheatKeyRelease()` (kill, join/leave, teleport,
-  resurrect, time skip, detect...) still act directly (a `Cheat` verb would make them replayable).
-- Trust: the `Action` verb carries any script action text; a server accepting peers' commands needs an allowlist of
-  the actions the GUI produces (`MoveToPoint`, `RunToPoint`, `AddWayPoint`, `NIDSpecial1-9`, `BashDoor`,
-  `PickPockets`, `PickLock`, `RemoveTraps`, `SpellPoint(NoDec)`, `UseItemPoint`, `UseContainer`) and seat→actor
-  ownership checks.
-- Pending commands are not saved (they live at most `inputDelay + 1` ticks); a lockstep save needs them.
+- (s3-finish took the todo mutators, the trust allowlist and pending commands in saves; see above.)
 - Dialogue state (speaker, state, choice serial) lives in `GameControl`'s `DialogHandler`, and `Interface`'s current
   container is read by `UseContainer`; both should move into `Game`. Applying a command also plays the local
   command/selection sounds for every seat's actors.
 - Rules that read the selection: the current area follows the first selected PC (`Interface::GameLoop()`), the talk
   initiator and `Game::OnlyNPCsSelected()`; `Scriptable::Update()` reselects party members (writes it).
-- Script actions/triggers still reading the local viewport: `OnScreen`, `MoveToCenterOfScreen`, `RandomTurn`,
-  `FindOffScreenPoint` (`GSUtils.cpp`), `FindEscapePosition`. `Map::IsVisible()` also honours the local
-  `DEBUG_SHOW_FOG_INVISIBLE` flag.
+- `Map::IsVisible()` honours the local `DEBUG_SHOW_FOG_INVISIBLE` flag (the viewport-reading script actions moved to
+  `PartyViewport()` in s3-finish).
 - The demo game cannot exercise the GUI under the tests' headless `Interface`; the windowed game starts under xvfb
   but clicks were not driven (no input injection tool).
 

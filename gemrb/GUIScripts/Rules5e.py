@@ -54,6 +54,27 @@ def CharacterLevelCap ():
 def XPPerLevelAbove20 ():
 	"""XP_PER_LEVEL_ABOVE_20: the XP of each character level above 20; 0 for X(20) - X(19)."""
 	return max(0, SwitchValue ("XP_PER_LEVEL_ABOVE_20", 0))
+def MulticlassTogether ():
+	"""Engine multiclasses level all their classes together (Multiclass5e.py)."""
+	return Switch ("MULTICLASS_TOGETHER") != 0
+
+def MulticlassXPPercent ():
+	"""The share (percent) of a character level's XP a MULTICLASS_TOGETHER level-up costs."""
+	value = SwitchValue ("MULTICLASS_XP_PERCENT", 75)
+	return value if value > 0 else 75
+
+def DualClass5e ():
+	"""Dual-classing takes levels in a new class: no lockout, thresholds of the total level."""
+	return Switch ("DUALCLASS_5E") != 0
+
+def LevelRules ():
+	"""The level switches as a Multiclass5e.LevelRules: XP thresholds and level caps of 5e
+	multi- and dual-classes (MULTICLASS_XP_PERCENT, CHARACTER_LEVEL_CAP, MULTICLASS_TRIPLE_CAP,
+	XP_PER_LEVEL_ABOVE_20)."""
+
+	import Multiclass5e
+	return Multiclass5e.LevelRules (MulticlassXPPercent (), CharacterLevelCap (), \
+		max(0, SwitchValue ("MULTICLASS_TRIPLE_CAP", 7)), XPPerLevelAbove20 ())
 
 def XPTable (className):
 	"""X(n) for character levels n = 1, 2, ...: the XPLEVEL.2DA row of a class (CLASS.IDS name)."""

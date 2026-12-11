@@ -212,6 +212,7 @@ IF (BUILD_TESTING)
     tests/core/Test_Game.cpp
     tests/core/Test_Map.cpp
     tests/core/Test_Movement.cpp
+    tests/core/Test_Multiclass5e.cpp
     tests/core/Test_NetPlay.cpp
     tests/core/Test_MurmurHash.cpp
     tests/core/Test_Orient.cpp

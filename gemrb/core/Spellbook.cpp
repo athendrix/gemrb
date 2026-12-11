@@ -743,15 +743,23 @@ int Spellbook::GetMemorizableSpellsCount(int type, unsigned int level, bool bonu
 	return sm->SlotCount;
 }
 
-bool Spellbook::MemorizeSpell(Holder<CREKnownSpell> spell, bool usable)
+bool Spellbook::CanMemorize(const CREKnownSpell& spell) const
 {
-	ieWord spellType = spell->Type;
-	CRESpellMemorization* sm = spells[spellType][spell->Level].get();
+	ieWord spellType = spell.Type;
+	if (spellType >= spells.size() || spell.Level >= spells[spellType].size()) return false;
+	const CRESpellMemorization* sm = spells[spellType][spell.Level].get();
 	if (sm->SlotCountWithBonus <= sm->memorizedSpells.size() && !(innate & (1 << spellType))) {
 		//it is possible to have sorcerer type spellbooks for any spellbook type
 		if (!(sorcerer & (1 << spellType)))
 			return false;
 	}
+	return true;
+}
+
+bool Spellbook::MemorizeSpell(Holder<CREKnownSpell> spell, bool usable)
+{
+	if (!CanMemorize(*spell)) return false;
+	CRESpellMemorization* sm = spells[spell->Type][spell->Level].get();
 
 	auto memSpl = MakeHolder<CREMemorizedSpell>();
 	memSpl->SpellResRef = spell->SpellResRef;

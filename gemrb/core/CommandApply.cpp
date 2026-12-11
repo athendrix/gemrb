@@ -9,12 +9,15 @@
 
 #include "ie_stats.h"
 
-#include "Command.h"
+#include "CommandVerbs.h"
 #include "DialogHandler.h"
 #include "DisplayMessage.h"
 #include "Game.h"
 #include "Interface.h"
 #include "Map.h"
+#include "Rules5e.h"
+#include "Spellbook.h"
+#include "TileMap.h"
 
 #include "GUI/GameControl.h"
 #include "GameScript/GSUtils.h"
@@ -22,11 +25,13 @@
 #include "Logging/Logging.h"
 #include "Scriptable/Actor.h"
 #include "Scriptable/Container.h"
+#include "Scriptable/Door.h"
 #include "Scriptable/InfoPoint.h"
+#include "Strings/StringConversion.h"
 
 namespace GemRB {
 
-namespace {
+namespace CommandDetail {
 
 	Scriptable* FindScriptable(const Game& game, ieDword globalID)
 	{
@@ -48,6 +53,18 @@ namespace {
 		Log(WARNING, "Command", "{} is not under the players' control", fmt::WideToChar { actor->GetName() });
 		return nullptr;
 	}
+
+	bool IsLocal(const Game& game, const Command& cmd)
+	{
+		return cmd.seat == game.GetCommandQueue().localSeat;
+	}
+
+}
+
+namespace {
+
+	using CommandDetail::FindCommandable;
+	using CommandDetail::FindScriptable;
 
 	Actor* FirstActor(const Game& game, const Command& cmd)
 	{
@@ -212,122 +229,555 @@ namespace {
 		return true;
 	}
 
+
+	bool ValidBookType(const Spellbook& book, int type)
+	{
+		return type >= 0 && type < book.GetTypes();
+	}
+
+	bool InnateBook(int type)
+	{
+		if (core->HasFeature(GFFlags::HAS_SPELLLIST)) return type == IE_IWD2_SPELL_INNATE;
+		return type == IE_SPELL_TYPE_INNATE;
+	}
+
+	// the spellbook verbs; the prediction (applying == false) runs the same checks
+	int SpellbookCommand(const Game& game, const Command& cmd, bool apply, bool& applied)
+	{
+		Actor* actor = apply ? FirstActor(game, cmd) : (cmd.actors.empty() ? nullptr : game.GetActorByGlobalID(cmd.actors[0]));
+		if (!actor) return 0;
+		Spellbook& book = actor->spellbook;
+		const auto& ints = cmd.ints;
+		switch (cmd.verb) {
+			case CommandVerb::MemorizeSpell:
+				{
+					if (!ValidBookType(book, ints[0]) || ints[1] < 0 || ints[2] < 0) return 0;
+					auto ks = book.GetKnownSpell(ints[0], unsigned(ints[1]), unsigned(ints[2]));
+					if (!ks || !book.CanMemorize(*ks)) return 0;
+					if (!apply) return 1;
+					// auto-refresh innates (memorisation defaults to depleted)
+					bool enabled = ints[3] || InnateBook(ints[0]);
+					applied = book.MemorizeSpell(std::move(ks), enabled);
+					return applied;
+				}
+			case CommandVerb::UnmemorizeSpell:
+				{
+					if (!ValidBookType(book, ints[0]) || ints[1] < 0 || ints[2] < 0 || ints[3] < 0 || ints[3] > 2) return 0;
+					const CREMemorizedSpell* ms = book.GetMemorizedSpell(ints[0], unsigned(ints[1]), unsigned(ints[2]));
+					if (!ms) return 0;
+					if (!apply) return 1;
+					applied = ints[3] ? book.UnmemorizeSpell(ms->SpellResRef, false, uint8_t(ints[3])) : book.UnmemorizeSpell(ms);
+					return applied;
+				}
+			case CommandVerb::LearnSpell:
+				{
+					if (cmd.resref.IsEmpty() || (ints[1] != -1 && !ValidBookType(book, ints[1]))) return LSR_INVALID;
+					if (!apply) {
+						// Actor::LearnSpell's checks, but the chance roll (it draws from the RNG)
+						if (!(ints[0] & LS_MEMO) && book.HaveSpell(cmd.resref, 0)) return LSR_KNOWN;
+						if (book.KnowSpell(cmd.resref) || !gamedata->Exists(cmd.resref, IE_SPL_CLASS_ID, true)) return LSR_INVALID;
+						return LSR_OK;
+					}
+					int bookMask = ints[1] == -1 ? -1 : 1 << ints[1];
+					int ret = actor->LearnSpell(cmd.resref, ieDword(ints[0]), bookMask, ints[2]); // 0 on success
+					if (!ret) core->SetEventFlag(EF_ACTION);
+					applied = ret == LSR_OK;
+					return ret;
+				}
+			case CommandVerb::RemoveSpell:
+				if (ints[3]) {
+					if (!ValidBookType(book, ints[0]) || ints[1] < 0 || ints[2] < 0) return 0;
+					auto ks = book.GetKnownSpell(ints[0], unsigned(ints[1]), unsigned(ints[2]));
+					if (!ks) return 0;
+					if (!apply) return 1;
+					applied = book.RemoveSpell(ks.get());
+					return applied;
+				} else {
+					if (cmd.resref.IsEmpty()) return 0;
+					int known = book.KnowSpell(cmd.resref);
+					if (!apply) return known;
+					book.RemoveSpell(cmd.resref);
+					applied = true;
+					return known;
+				}
+			default:
+				return 0;
+		}
+	}
+
+	// dream scripts of party members (GemRB.RunRestScripts); true if one ran
+	bool RunRestScripts(Game& game)
+	{
+		static int dreamer = -2;
+		if (dreamer == -2) {
+			AutoTable pdtable = gamedata->LoadTable("pdialog");
+			dreamer = pdtable ? pdtable->GetColumnIndex("DREAM_SCRIPT_FILE") : -1;
+		}
+		if (dreamer < 0) return false;
+
+		AutoTable pdtable = gamedata->LoadTable("pdialog");
+		if (!pdtable) return false;
+		bool dreamed = false;
+		int ii = game.GetPartySize(true); // party size, only alive
+		bool bg2expansion = game.Expansion == GAME_TOB;
+		while (ii--) {
+			Actor* tar = game.GetPC(ii, true);
+			const ieVariable& scriptname = tar->GetScriptName();
+			if (pdtable->GetRowIndex(scriptname) == TableMgr::npos) continue;
+			ResRef resRef = bg2expansion ? ResRef(pdtable->QueryField(scriptname, "25DREAM_SCRIPT_FILE")) : ResRef(pdtable->QueryField(scriptname, "DREAM_SCRIPT_FILE"));
+			auto restscript = MakeHolder<GameScript>(resRef, tar, 0, false);
+			if (restscript->Update()) {
+				// there could be several steps involved, so we can't reliably check tar->Timers.lastRested
+				dreamed = true;
+			}
+		}
+		return dreamed;
+	}
+
+	// the area a Script/MapNote/Travel command acts in, and its script context
+	Scriptable* CommandContext(const Game& game, const Command& cmd, Map*& map)
+	{
+		Scriptable* context = FindScriptable(game, cmd.target);
+		if (!context && !cmd.actors.empty()) context = FindCommandable(game, cmd.actors[0]);
+		map = context ? context->GetCurrentArea() : game.GetCurrentArea();
+		if (!context) context = map;
+		return context;
+	}
+
+	bool ApplyScript(Game& game, const Command& cmd)
+	{
+		Map* map = nullptr;
+		Scriptable* context = CommandContext(game, cmd, map);
+		if (!map || !context) return false;
+		const auto& ints = cmd.ints;
+		switch (static_cast<ScriptOp>(ints[0])) {
+			case ScriptOp::ExecuteString:
+				if (cmd.text.empty()) return false;
+				GameScript::ExecuteString(context, cmd.text);
+				return true;
+			case ScriptOp::CreateCreature:
+				{
+					if (cmd.resref.IsEmpty()) return false;
+					if (ints[1]) {
+						map->SpawnCreature(cmd.point, cmd.resref);
+					} else {
+						const Actor* actor = cmd.actors.empty() ? nullptr : FindCommandable(game, cmd.actors[0]);
+						if (!actor) return false;
+						map->SpawnCreature(actor->Pos, cmd.resref, Size(10, 10));
+					}
+					return true;
+				}
+			case ScriptOp::RevealArea:
+				map->ExploreMapChunk(SearchmapPoint(cmd.point), ints[1], ints[2]);
+				return true;
+			case ScriptOp::ExploreArea:
+				map->FillExplored(ints[1] != 0);
+				return true;
+			case ScriptOp::SetMapDoor:
+				{
+					Door* door = map->TMap->GetDoor(ieVariable(cmd.text));
+					if (!door) return false;
+					door->SetDoorOpen(ints[1], 0, 0);
+					return true;
+				}
+			case ScriptOp::SetMapExit:
+				{
+					size_t split = cmd.text.find('\n');
+					InfoPoint* ip = map->TMap->GetInfoPoint(ieVariable(cmd.text.substr(0, split)));
+					if (!ip || ip->Type != ST_TRAVEL) return false;
+					if (cmd.resref.IsEmpty()) {
+						//disable entrance
+						ip->Flags |= TRAP_DEACTIVATED;
+					} else {
+						//activate entrance, set the destination, change the entrance only if supplied
+						ip->Flags &= ~TRAP_DEACTIVATED;
+						ip->Destination = cmd.resref;
+						if (split != std::string::npos) ip->EntranceName = ieVariable(cmd.text.substr(split + 1));
+					}
+					return true;
+				}
+			case ScriptOp::SetMapRegion:
+				{
+					InfoPoint* ip = map->TMap->GetInfoPoint(ieVariable(cmd.text));
+					if (!ip) return false;
+					if (!cmd.resref.IsEmpty()) {
+						ip->Flags &= ~TRAP_DEACTIVATED;
+						ip->SetScript(cmd.resref, 0);
+					} else {
+						ip->Flags |= TRAP_DEACTIVATED;
+					}
+					return true;
+				}
+			case ScriptOp::SetMapAnimation:
+				{
+					if (cmd.resref.IsEmpty()) return false;
+					AreaAnimation anim;
+					anim.Pos = cmd.point;
+					anim.appearance = 0xffffffff; //scheduled for every hour
+					anim.Name = cmd.resref;
+					anim.BAM = cmd.resref;
+					anim.flags = AreaAnimation::Flags(ints[1]);
+					anim.sequence = static_cast<AreaAnimation::index_t>(ints[2]);
+					anim.height = static_cast<ieWordSigned>(ints[3]);
+					map->AddAnimation(anim);
+					return true;
+				}
+			case ScriptOp::Count:
+				break;
+		}
+		return false;
+	}
+
+	bool ApplySetVariable(const Game& game, const Command& cmd)
+	{
+		size_t colon = cmd.text.find(':');
+		if (colon == std::string::npos || colon == 0 || colon + 1 >= cmd.text.size() || colon > 8) return false;
+		ResRef context(cmd.text.substr(0, colon).c_str());
+		std::string name = cmd.text.substr(colon + 1);
+		Scriptable* sender = nullptr;
+		if (context == "MYAREA" || context == "LOCALS") {
+			Map* map = nullptr;
+			sender = CommandContext(game, cmd, map);
+			if (!sender) return false;
+		}
+		SetVariable(sender, StringParam(name), ieDword(cmd.ints[0]), context);
+		return true;
+	}
+
 }
 
-bool ApplyCommand(Game& game, const Command& cmd)
+namespace CommandDetail {
+
+	int SetCreatureStat(Actor* actor, unsigned int statID, ieDword value, bool pcf)
+	{
+		// special AC handling
+		if (statID == IE_ARMORCLASS) {
+			actor->AC.SetNatural(value);
+			return 1;
+		} else if (statID == IE_TOHIT) {
+			actor->ToHit.SetBase(value);
+			return 1;
+		}
+		//this is a hack, if more PCStats fields are needed, improve it
+		if (statID & ExtraSettingsStat) {
+			const auto& ps = actor->PCStats;
+			if (!ps) return 0;
+			statID &= 15;
+			ps->ExtraSettings[statID] = value;
+			actor->ApplyExtraSettings();
+			return 1;
+		}
+		if (statID >= MAX_STATS) return 0;
+
+		// handle pst's weird visual range
+		if (statID == IE_LEVELFIGHTER && core->HasFeature(GFFlags::PST_STATE_FLAGS) && actor->GetStat(IE_SPECIFIC) == 2) {
+			Scriptable::VOODOO_VISUAL_RANGE = (14 + value) * 2;
+		}
+
+		if (pcf) {
+			actor->SetBase(statID, value);
+		} else {
+			actor->SetBaseNoPCF(statID, value);
+		}
+		actor->CreateDerivedStats();
+		return 1;
+	}
+
+}
+
+namespace {
+
+	bool ApplyVerb(Game& game, const Command& cmd, int& value);
+
+	bool ApplyBatch(Game& game, const Command& cmd, int& value)
+	{
+		std::vector<uint8_t> bytes(cmd.text.begin(), cmd.text.end());
+		std::vector<Command> parts;
+		if (!DeserializeCommands(bytes, parts)) {
+			Log(ERROR, "Command", "Malformed batch: {}", cmd.dump());
+			return false;
+		}
+		bool applied = false;
+		for (Command& part : parts) {
+			if (part.verb == CommandVerb::Batch) return false;
+			// the batch's stamp and seat: a part cannot claim another seat
+			part.tick = cmd.tick;
+			part.seat = cmd.seat;
+			part.sequence = cmd.sequence;
+			int partValue = 0;
+			applied = ApplyVerb(game, part, partValue) || applied;
+			value = partValue;
+		}
+		RefreshGUI();
+		return applied;
+	}
+
+	bool ApplyVerb(Game& game, const Command& cmd, int& value)
+	{
+		switch (cmd.verb) {
+			case CommandVerb::Action:
+				return ApplyAction(game, cmd);
+			case CommandVerb::UseExit:
+				{
+					bool applied = false;
+					for (ieDword id : cmd.actors) {
+						Actor* actor = FindCommandable(game, id);
+						if (!actor) continue;
+						actor->UseExit(cmd.target);
+						applied = true;
+					}
+					return applied;
+				}
+			case CommandVerb::ClickTravel:
+				{
+					Actor* actor = FirstActor(game, cmd);
+					InfoPoint* trap = Scriptable::As<InfoPoint>(FindScriptable(game, cmd.target));
+					if (!actor || !trap) return false;
+					trap->AddTrigger(TriggerEntry(trigger_clicked, actor->GetGlobalID()));
+					actor->objects.LastMarked = trap->GetGlobalID();
+					//clear the go closer flag
+					trap->GetCurrentArea()->LastGoCloser = 0;
+					return true;
+				}
+			case CommandVerb::ClickTrigger:
+				return ApplyClickTrigger(game, cmd);
+			case CommandVerb::DialogChoose:
+				return core->ApplyDialogChoice(cmd.ints[0], unsigned(cmd.ints[1]), cmd.ints[2] != 0);
+			case CommandVerb::Pause:
+				return core->SetPause(cmd.ints[0] ? PauseState::On : PauseState::Off, cmd.ints[1]);
+			case CommandVerb::SetModal:
+				{
+					if (cmd.ints[0] < 0 || cmd.ints[0] >= int(Modal::count)) return false;
+					bool applied = false;
+					for (ieDword id : cmd.actors) {
+						Actor* actor = FindCommandable(game, id);
+						if (!actor) continue;
+						actor->SetModal(Modal(cmd.ints[0]), cmd.ints[1] != 0);
+						actor->SetModalSpell(Modal(cmd.ints[0]), cmd.resref);
+						if (actor->ModalSpellSkillCheck()) {
+							actor->ApplyModal(actor->Modal.Spell); // force immediate effect
+						}
+						applied = true;
+					}
+					RefreshGUI();
+					return applied;
+				}
+			case CommandVerb::Stop:
+				{
+					Actor* actor = FirstActor(game, cmd);
+					if (!actor) return false;
+					if (cmd.ints[1]) {
+						// only a breakable action (GemRB.ClearActions)
+						if (actor->GetInternalFlag() & IF_NOINT) {
+							Log(MESSAGE, "Command", "Cannot break action!");
+							return false;
+						}
+						// the movement state, not path emptiness: an actor awaiting a path holds none
+						// yet and would otherwise look idle here. See Scriptable::InMove.
+						if (!actor->HasMovementInProgress() && !actor->Modal.State && !actor->objects.LastTarget && actor->objects.LastTargetPos.IsInvalid() && !actor->objects.LastSpellTarget) {
+							Log(MESSAGE, "Command", "No breakable action!");
+							return false;
+						}
+					}
+					actor->Stop();
+					if (cmd.ints[0]) actor->SetModal(Modal::None);
+					RefreshGUI();
+					return true;
+				}
+			case CommandVerb::SetupQuickSlot:
+			case CommandVerb::SetupQuickSpell:
+			case CommandVerb::SetupQuickItemSlot:
+			case CommandVerb::SetEquippedQuickSlot:
+				return ApplyQuickSlot(game, cmd);
+			case CommandVerb::SwapPCs:
+				if (cmd.ints[0] < 1 || cmd.ints[1] < 1) return false;
+				game.SwapPCs(unsigned(cmd.ints[0]), unsigned(cmd.ints[1]));
+				RefreshGUI();
+				return true;
+			case CommandVerb::SetFormation:
+				if (cmd.ints[0] < 0) {
+					game.WhichFormation = ieWord(cmd.ints[1]);
+				} else if (cmd.ints[0] <= 4) {
+					game.Formations[cmd.ints[0]] = ieWord(cmd.ints[1]);
+				} else {
+					return false;
+				}
+				return true;
+			case CommandVerb::UseItem:
+				{
+					Actor* actor = FirstActor(game, cmd);
+					if (!actor || cmd.ints[0] < 0) return false;
+					bool used = actor->UseItem(ieDword(cmd.ints[0]), cmd.ints[1], nullptr, ieDword(cmd.ints[2]));
+					RefreshGUI();
+					return used;
+				}
+			case CommandVerb::ApplySpell:
+				{
+					Actor* actor = FirstActor(game, cmd);
+					if (!actor || cmd.resref.IsEmpty()) return false;
+					core->ApplySpell(cmd.resref, actor, actor, 0);
+					RefreshGUI();
+					return true;
+				}
+			case CommandVerb::PickUpItem:
+			case CommandVerb::DropItem:
+			case CommandVerb::ContainerItem:
+			case CommandVerb::StoreItem:
+				{
+					bool applied = false;
+					if (cmd.verb == CommandVerb::PickUpItem) {
+						value = CommandDetail::ApplyPickUpItem(game, cmd, applied);
+					} else if (cmd.verb == CommandVerb::DropItem) {
+						value = CommandDetail::ApplyDropItem(game, cmd, applied);
+					} else if (cmd.verb == CommandVerb::ContainerItem) {
+						value = CommandDetail::ApplyContainerItem(game, cmd, applied);
+					} else {
+						value = CommandDetail::ApplyStoreItem(game, cmd, applied);
+					}
+					RefreshGUI();
+					return applied;
+				}
+			case CommandVerb::MemorizeSpell:
+			case CommandVerb::UnmemorizeSpell:
+			case CommandVerb::LearnSpell:
+			case CommandVerb::RemoveSpell:
+				{
+					bool applied = false;
+					value = SpellbookCommand(game, cmd, true, applied);
+					RefreshGUI();
+					return applied;
+				}
+			case CommandVerb::Rest:
+				if (cmd.ints[3]) {
+					value = RunRestScripts(game);
+					return true;
+				}
+				if (!game.CanPartyRest(static_cast<RestChecks>(cmd.ints[0]))) {
+					value = -1;
+					return false;
+				}
+				{
+					// all is well, so do the actual resting
+					RestChecks remaining = static_cast<RestChecks>(cmd.ints[0] & (RestChecks::Area | RestChecks::NoRepeats));
+					value = game.RestParty(remaining, cmd.ints[1], cmd.ints[2]);
+				}
+				RefreshGUI();
+				return true;
+			case CommandVerb::PartyGold:
+				if (!cmd.ints[0]) return false;
+				if (cmd.ints[1]) {
+					game.AddGold(cmd.ints[0]); // with feedback
+				} else {
+					game.PartyGold = ieDword(std::max<int64_t>(0, int64_t(game.PartyGold) + cmd.ints[0]));
+				}
+				return true;
+			case CommandVerb::Travel:
+				{
+					Map* map = nullptr;
+					CommandContext(game, cmd, map);
+					if (!map || cmd.resref.IsEmpty() || cmd.ints[0] < 0) return false;
+					int everyone = core->HasFeature(GFFlags::TEAM_MOVEMENT) ? CT_WHOLE : CT_GO_CLOSER;
+					map->MoveToNewArea(cmd.resref, ieVariable(cmd.text), unsigned(cmd.ints[0]), everyone, nullptr);
+					if (cmd.ints[1] > 0) {
+						// the journey's duration, in seconds (AdvanceTime)
+						GameScript::ExecuteString(map, fmt::format("AdvanceTime({})", cmd.ints[1]));
+					}
+					return true;
+				}
+			case CommandVerb::MapNote:
+				{
+					Map* map = nullptr;
+					CommandContext(game, cmd, map);
+					if (!map) return false;
+					if (cmd.text.empty()) {
+						map->RemoveMapNote(cmd.point);
+					} else {
+						std::array<ieDword, 5> unknowns {};
+						map->AddMapNote(cmd.point, MapNote(StringFromUtf8(cmd.text.c_str()), ieWord(cmd.ints[0]), false, unknowns));
+					}
+					return true;
+				}
+			case CommandVerb::SetVariable:
+				return ApplySetVariable(game, cmd);
+			case CommandVerb::Script:
+				return ApplyScript(game, cmd);
+			case CommandVerb::SetStat:
+				{
+					Actor* actor = FirstActor(game, cmd);
+					if (!actor || cmd.ints[0] < 0) return false;
+					value = CommandDetail::SetCreatureStat(actor, unsigned(cmd.ints[0]), Actor::stat_t(cmd.ints[1]), cmd.ints[2] == 0);
+					RefreshGUI();
+					return value != 0;
+				}
+			case CommandVerb::Batch:
+				return ApplyBatch(game, cmd, value);
+			case CommandVerb::TakeClassLevel:
+				{
+					Actor* actor = FirstActor(game, cmd);
+					if (!actor || cmd.ints[0] <= 0) {
+						value = int(FifthEditionRules::ClassLevelUp::NotAClass);
+						return false;
+					}
+					value = int(actor->TakeClassLevel5e(ieDword(cmd.ints[0])));
+					RefreshGUI();
+					return value == int(FifthEditionRules::ClassLevelUp::Ok);
+				}
+			case CommandVerb::None:
+			case CommandVerb::Count:
+				break;
+		}
+		Log(ERROR, "Command", "Unknown command verb: {}", cmd.dump());
+		return false;
+	}
+
+}
+
+bool ApplyCommand(Game& game, const Command& cmd, int* value)
 {
 	SimulationWriteGuard::Scope window;
-	switch (cmd.verb) {
-		case CommandVerb::Action:
-			return ApplyAction(game, cmd);
-		case CommandVerb::UseExit:
-			{
-				bool applied = false;
-				for (ieDword id : cmd.actors) {
-					Actor* actor = FindCommandable(game, id);
-					if (!actor) continue;
-					actor->UseExit(cmd.target);
-					applied = true;
-				}
-				return applied;
-			}
-		case CommandVerb::ClickTravel:
-			{
-				Actor* actor = FirstActor(game, cmd);
-				InfoPoint* trap = Scriptable::As<InfoPoint>(FindScriptable(game, cmd.target));
-				if (!actor || !trap) return false;
-				trap->AddTrigger(TriggerEntry(trigger_clicked, actor->GetGlobalID()));
-				actor->objects.LastMarked = trap->GetGlobalID();
-				//clear the go closer flag
-				trap->GetCurrentArea()->LastGoCloser = 0;
-				return true;
-			}
-		case CommandVerb::ClickTrigger:
-			return ApplyClickTrigger(game, cmd);
-		case CommandVerb::DialogChoose:
-			return core->ApplyDialogChoice(cmd.ints[0], unsigned(cmd.ints[1]), cmd.ints[2] != 0);
-		case CommandVerb::Pause:
-			return core->SetPause(cmd.ints[0] ? PauseState::On : PauseState::Off, cmd.ints[1]);
-		case CommandVerb::SetModal:
-			{
-				if (cmd.ints[0] < 0 || cmd.ints[0] >= int(Modal::count)) return false;
-				bool applied = false;
-				for (ieDword id : cmd.actors) {
-					Actor* actor = FindCommandable(game, id);
-					if (!actor) continue;
-					actor->SetModal(Modal(cmd.ints[0]), cmd.ints[1] != 0);
-					actor->SetModalSpell(Modal(cmd.ints[0]), cmd.resref);
-					if (actor->ModalSpellSkillCheck()) {
-						actor->ApplyModal(actor->Modal.Spell); // force immediate effect
-					}
-					applied = true;
-				}
-				RefreshGUI();
-				return applied;
-			}
-		case CommandVerb::Stop:
-			{
-				Actor* actor = FirstActor(game, cmd);
-				if (!actor) return false;
-				if (cmd.ints[1]) {
-					// only a breakable action (GemRB.ClearActions)
-					if (actor->GetInternalFlag() & IF_NOINT) {
-						Log(MESSAGE, "Command", "Cannot break action!");
-						return false;
-					}
-					// the movement state, not path emptiness: an actor awaiting a path holds none
-					// yet and would otherwise look idle here. See Scriptable::InMove.
-					if (!actor->HasMovementInProgress() && !actor->Modal.State && !actor->objects.LastTarget && actor->objects.LastTargetPos.IsInvalid() && !actor->objects.LastSpellTarget) {
-						Log(MESSAGE, "Command", "No breakable action!");
-						return false;
-					}
-				}
-				actor->Stop();
-				if (cmd.ints[0]) actor->SetModal(Modal::None);
-				RefreshGUI();
-				return true;
-			}
-		case CommandVerb::SetupQuickSlot:
-		case CommandVerb::SetupQuickSpell:
-		case CommandVerb::SetupQuickItemSlot:
-		case CommandVerb::SetEquippedQuickSlot:
-			return ApplyQuickSlot(game, cmd);
-		case CommandVerb::SwapPCs:
-			if (cmd.ints[0] < 1 || cmd.ints[1] < 1) return false;
-			game.SwapPCs(unsigned(cmd.ints[0]), unsigned(cmd.ints[1]));
-			RefreshGUI();
-			return true;
-		case CommandVerb::SetFormation:
-			if (cmd.ints[0] < 0) {
-				game.WhichFormation = ieWord(cmd.ints[1]);
-			} else if (cmd.ints[0] <= 4) {
-				game.Formations[cmd.ints[0]] = ieWord(cmd.ints[1]);
-			} else {
-				return false;
-			}
-			return true;
-		case CommandVerb::UseItem:
-			{
-				Actor* actor = FirstActor(game, cmd);
-				if (!actor || cmd.ints[0] < 0) return false;
-				bool used = actor->UseItem(ieDword(cmd.ints[0]), cmd.ints[1], nullptr, ieDword(cmd.ints[2]));
-				RefreshGUI();
-				return used;
-			}
-		case CommandVerb::ApplySpell:
-			{
-				Actor* actor = FirstActor(game, cmd);
-				if (!actor || cmd.resref.IsEmpty()) return false;
-				core->ApplySpell(cmd.resref, actor, actor, 0);
-				RefreshGUI();
-				return true;
-			}
-		case CommandVerb::None:
-		case CommandVerb::Count:
-			break;
+	int result = 0;
+	if (cmd.seat != game.GetCommandQueue().hostSeat) {
+		std::string reason;
+		if (!CheckPeerCommand(game, cmd, &reason)) {
+			Log(WARNING, "Command", "Refused a command of seat {}: {}: {}", cmd.seat, reason, cmd.dump());
+			if (value) *value = 0;
+			return false;
+		}
 	}
-	Log(ERROR, "Command", "Unknown command verb: {}", cmd.dump());
-	return false;
+	bool applied = ApplyVerb(game, cmd, result);
+	if (value) *value = result;
+	return applied;
 }
 
+int PredictCommand(const Game& game, const Command& cmd)
+{
+	switch (cmd.verb) {
+		case CommandVerb::PickUpItem:
+		case CommandVerb::DropItem:
+		case CommandVerb::ContainerItem:
+		case CommandVerb::StoreItem:
+			return CommandDetail::PredictItemCommand(game, cmd);
+		case CommandVerb::MemorizeSpell:
+		case CommandVerb::UnmemorizeSpell:
+		case CommandVerb::LearnSpell:
+		case CommandVerb::RemoveSpell:
+			{
+				bool applied = false;
+				return SpellbookCommand(game, cmd, false, applied);
+			}
+		case CommandVerb::Rest:
+			if (cmd.ints[3]) return 0;
+			return game.CanPartyRest(static_cast<RestChecks>(cmd.ints[0])) ? 0 : -1;
+		case CommandVerb::SetStat:
+			return 1;
+		case CommandVerb::TakeClassLevel:
+			{
+				const Actor* actor = cmd.actors.empty() ? nullptr : CommandDetail::FindCommandable(game, cmd.actors[0]);
+				if (!actor || cmd.ints[0] <= 0) return int(FifthEditionRules::ClassLevelUp::NotAClass);
+				return int(actor->CheckClassLevelUp5e(ieDword(cmd.ints[0])));
+			}
+		default:
+			return 0;
+	}
+}
 }

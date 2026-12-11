@@ -196,6 +196,8 @@ public:
 	int GetMemorizableSpellsCount(int type, unsigned int level, bool bonus) const;
 	void SetMemorizableSpellsCount(int Value, int type, unsigned int level, bool bonus);
 
+	/** Whether MemorizeSpell() would find a slot for spell (the check it runs). */
+	bool CanMemorize(const CREKnownSpell& spell) const;
 	/** Adds spell from known to memorized */
 	bool MemorizeSpell(Holder<CREKnownSpell> spl, bool usable);
 

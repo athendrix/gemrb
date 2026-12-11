@@ -367,8 +367,8 @@ def GetLevelUpNews():
 
 	News = GemRB.GetString (5259) + '\n\n'
 
-	# display if our class has been reactivated
-	if IsDual:
+	# display if our class has been reactivated (never inactive with 5erules.2da DUALCLASS_5E)
+	if IsDual and not Rules5e.DualClass5e ():
 		if (Level[0] - LevelDiff[0]) <= Level[1] and Level[0] > Level[1]:
 			News = GemRB.GetString (5261) + '\n\n'
 
@@ -509,6 +509,9 @@ def LevelUpDonePress():
 	import PortraitWindow
 	import GUIREC
 
+	# all the changes are one player command (fork/ARCHITECTURE.md, S3)
+	GemRB.BeginCommandBatch ()
+
 	# proficiencies
 	LUProfsSelection.ProfsSave (pc)
 
@@ -538,11 +541,14 @@ def LevelUpDonePress():
 	# level, xp and other stuff by the core?
 
 	# 5261 - Regained abilities from inactive class
-	if IsDual: # we're dual classed
+	# (5erules.2da DUALCLASS_5E: the old class was never locked out)
+	if IsDual and not Rules5e.DualClass5e (): # we're dual classed
 		print("activation?")
 		if (Level[0] - LevelDiff[0]) <= Level[1] and Level[0] > Level[1]: # our new classes now surpasses our old class
 			print("reactivating base class")
 			ReactivateBaseClass ()
+
+	GemRB.EndCommandBatch ()
 
 	if LevelUpWindow:
 		LevelUpWindow.Close()

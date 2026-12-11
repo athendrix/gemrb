@@ -93,8 +93,16 @@ struct GEM_EXPORT FifthEditionRules {
 	bool spontaneousScrolls = false;
 	// PER_CLASS_LEVELS: single-classed characters choose the class of each level-up (5e multiclassing)
 	bool perClassLevels = false;
-	// CHARACTER_LEVEL_CAP: the highest character level (the sum of the class levels); 0 uncapped (20 per class)
+	// MULTICLASS_TOGETHER: engine multiclasses level all their classes together (thresholds in the GUI scripts)
+	bool multiclassTogether = false;
+	// MULTICLASS_XP_PERCENT: the share of a character level's XP a multiclass level-up costs
+	int multiclassXPPercent = 75;
+	// DUALCLASS_5E: dual-classing takes levels in a new class; the old class stays active
+	bool dualClass5e = false;
+	// CHARACTER_LEVEL_CAP: the highest character level of 5e multi-, dual- and per-class characters; 0 uncapped (20 per class)
 	int characterLevelCap = 20;
+	// MULTICLASS_TRIPLE_CAP: the class level cap of three-class multiclasses (7/7/7); 0 derives it from the character level cap
+	int multiclassTripleCap = 7;
 	// XP_PER_LEVEL_ABOVE_20: the XP of each character level above 20; 0 for X(20) - X(19)
 	int xpPerLevelAbove20 = 0;
 
@@ -134,6 +142,12 @@ struct GEM_EXPORT FifthEditionRules {
 		int rolls = 0;
 		int bonus = 0;
 	};
+	/** The hit points of a class's levels from one level to another (rows of its hit point table). */
+	struct ClassLevelGain {
+		const std::vector<HitDie>* table = nullptr; // row 0 is class level 1
+		int fromLevel = 0;
+		int toLevel = 0;
+	};
 
 	/**
 	 * The XP for character level n, X(n), from an XPLEVEL.2DA row: xpTable[n - 1] up to level 20; above
@@ -143,13 +157,61 @@ struct GEM_EXPORT FifthEditionRules {
 	int CharacterLevelXP(const std::vector<int>& xpTable, int characterLevel) const;
 	/** Whether CHARACTER_LEVEL_CAP allows this character level (the sum of the class levels). */
 	bool CharacterLevelAllowed(int characterLevel) const;
+	/**
+	 * The highest level of each class of a character with classCount classes: CHARACTER_LEVEL_CAP / classCount
+	 * (10/10), MULTICLASS_TRIPLE_CAP for three classes (7/7/7), never above MaxClassLevel (all of it when uncapped).
+	 */
+	int MaxClassLevelOf(int classCount) const;
 	/** The total XP for reaching a character level by single level-ups: X(level); -1 above CHARACTER_LEVEL_CAP. */
 	int LevelUpXP(const std::vector<int>& xpTable, int characterLevel) const;
-	/** The XPLEVEL.2DA row of a class (CLASS.IDS name) as X(n) values; empty without the table or row. */
-	static std::vector<int> LoadXPTable(const std::string& className);
+	/**
+	 * MULTICLASS_TOGETHER: the total XP a multiclass of classCount classes needs to have every class at
+	 * classLevel: ceil(MULTICLASS_XP_PERCENT / 100 * X(classCount * classLevel)), and 0 for the first level.
+	 * -1 above MaxClassLevelOf(classCount) or the table.
+	 */
+	int MulticlassXP(const std::vector<int>& xpTable, int classCount, int classLevel) const;
+	/** The highest class level all classes reach with this much XP (at least 1). */
+	int MulticlassLevelForXP(const std::vector<int>& xpTable, int classCount, int xp) const;
+	/**
+	 * DUALCLASS_5E: the total XP for level newLevel of the new class after dual-classing at oldLevel:
+	 * X(oldLevel + newLevel). -1 above the caps or the table.
+	 */
+	int DualClassXP(const std::vector<int>& xpTable, int oldLevel, int newLevel) const;
+	/** The highest new class level this much XP gives, but never less than currentLevel. */
+	int DualClassLevelForXP(const std::vector<int>& xpTable, int oldLevel, int currentLevel, int xp) const;
+	/** CHARACTER_LEVEL_CAP 0 (uncapped) also lifts XPCAP.2DA, which would stop such characters early. */
+	bool IgnoresXPCap() const;
 
 	/** A level's hit points without rolling: the maximum, or the 5e average (die / 2 + 1 per die). */
 	static int LevelHitPoints(const HitDie& die, bool maximum);
+	/**
+	 * 5e multiclass hit points gained (without constitution): the average of each class level gained,
+	 * except the very first character level (when every class starts at 0), which is the maximum of the
+	 * first class; the other classes' first levels use their table's level 2 row (the average).
+	 */
+	static int MulticlassHitPoints(const std::vector<ClassLevelGain>& classes);
+
+	/** The levels of one class with a constitution hit point bonus: every class level up to the cap. */
+	static int ConBonusLevels(int classLevel, int cap);
+	/**
+	 * Whether the old class of a dual-class is locked out: while its level is at least the average of
+	 * both levels (Actor::GetXPLevel), i.e. until the new class passes it; never with DUALCLASS_5E.
+	 */
+	bool DualClassInactive(int oldLevel, int averageLevel) const;
+
+	/** The XPLEVEL.2DA row of a class (CLASS.IDS name) as X(n) values; empty without the table or row. */
+	static std::vector<int> LoadXPTable(const std::string& className);
+
+	/**
+	 * The 5e character level of a multiclass (MULTICLASS_TOGETHER) or dual-class (DUALCLASS_5E)
+	 * character: the sum of its class levels. 0 for everyone else (switches off, single classes).
+	 */
+	int CharacterLevel(const Actor& actor) const;
+	/** The level proficiency follows: the character level of multi- and dual-classes, else the highest class level. */
+	int ProficiencyLevel(const Actor& actor) const;
+	/** The class whose 5eclass.2da row gives the save proficiencies: the old class of a DUALCLASS_5E character. */
+	ieDword SaveClass(const Actor& actor) const;
+
 	/** The hit point table (rows of HPCLASS.2DA's TABLE) of a class or kit row name; empty without one. */
 	static std::vector<HitDie> LoadHitDice(const std::string& rowName);
 

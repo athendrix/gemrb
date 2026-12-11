@@ -1564,7 +1564,7 @@ void GameScript::MoveToCenterOfScreen(Scriptable* Sender, Holder<Action> /*param
 		Sender->ReleaseCurrentAction();
 		return;
 	}
-	Region vp = core->GetGameControl()->Viewport();
+	Region vp = PartyViewport(actor->GetCurrentArea());
 	Point p = vp.Center();
 	if (!actor->InMove() || actor->Destination != p) {
 		actor->WalkTo(p, IF_NOINT);
@@ -6103,7 +6103,7 @@ void GameScript::RandomTurn(Scriptable* Sender, Holder<Action> parameters)
 	actor->SetOrientation(RandomOrientation(), true);
 	// the original waited more if the actor was offscreen, perhaps as an optimization
 	int diceSides = 40;
-	Region vp = core->GetGameControl()->Viewport();
+	Region vp = PartyViewport(actor->GetCurrentArea());
 	if (vp.PointInside(actor->Pos)) diceSides = 10;
 	actor->SetWait(core->Time.defaultTicksPerSec * core->Roll(1, diceSides, 0));
 }
@@ -6219,7 +6219,7 @@ static bool FindEscapePosition(Point& pos, const Scriptable* escapee)
 	}
 
 	const auto found = map->TMap->AdjustNearestTravel(pos);
-	Region vp = core->GetGameControl()->Viewport();
+	Region vp = PartyViewport(map);
 	if (!found && vp.PointInside(pos)) {
 		// no travel region found, so look for alternative
 		// we don't need to bother if the actor isn't visible — immediate selfdestruction is fine

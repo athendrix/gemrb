@@ -66,32 +66,13 @@ GUIScript* GemRB::gs = nullptr;
 		#name, GemRB_##name, args, GemRB_##name##__doc \
 	}
 
-//Check removal/equip/swap of item based on item name and actor's scriptname
-enum class CRI {
-	Remove = 0,
-	Equip = 1,
-	Swap = 2,
-	RemoveForSwap = 3,
-};
-
 //bit used in SetCreatureStat to access some fields
 #define EXTRASETTINGS 0x1000
 
-struct UsedItemType {
-	ResRef itemname;
-	ieVariable username; //death variable
-	std::vector<ieStrRef> feedback;
-	int flags;
-	ieStrRef GetFeedback() const { return feedback[CosmeticRAND<size_t>(0, feedback.size() - 1)]; }
-};
-
 using stat_t = Actor::stat_t;
-#define IS_DROP        0
-#define IS_GET         1
 #define IS_SWINGOFFSET 2 // offset to the swing sound columns
 
 static std::vector<SpellDescType> SpecialItems;
-static std::vector<UsedItemType> UsedItems;
 
 //4 action button indices are packed on a single ieDword, there are 32 actions max.
 //there are additional fake action buttons
@@ -223,55 +204,56 @@ static int64_t GetCreatureStat(const Actor* actor, unsigned int StatID, int Mod)
 	return actor->GetBase(StatID);
 }
 
-static int SetCreatureStat(Actor* actor, unsigned int StatID, stat_t StatValue, bool pcf)
-{
-	// special AC handling
-	if (StatID == IE_ARMORCLASS) {
-		actor->AC.SetNatural(StatValue);
-		return 1;
-	} else if (StatID == IE_TOHIT) {
-		actor->ToHit.SetBase(StatValue);
-		return 1;
-	}
-	//this is a hack, if more PCStats fields are needed, improve it
-	if (StatID & EXTRASETTINGS) {
-		const auto& ps = actor->PCStats;
-		if (!ps) {
-			return 0;
-		}
-		StatID &= 15;
-		ps->ExtraSettings[StatID] = StatValue;
-		actor->ApplyExtraSettings();
-		return 1;
-	}
-
-	// handle pst's weird visual range
-	if (StatID == IE_LEVELFIGHTER && core->HasFeature(GFFlags::PST_STATE_FLAGS) && actor->GetStat(IE_SPECIFIC) == 2) {
-		Scriptable::VOODOO_VISUAL_RANGE = (14 + StatValue) * 2;
-	}
-
-	if (pcf) {
-		actor->SetBase(StatID, StatValue);
-	} else {
-		actor->SetBaseNoPCF(StatID, StatValue);
-	}
-	actor->CreateDerivedStats();
-	return 1;
-}
-
 // Player changes of the game are commands, applied at the start of the next simulation tick
 // (fork/ARCHITECTURE.md, S3); the GUI refreshes when they have applied (EF_COMMANDS). Without
 // a running game (character generation before the game starts) no tick would apply them, so
 // they apply at once.
+// A command batch (GemRB.BeginCommandBatch/EndCommandBatch): the player commands in between
+// become one Batch command (level-up). Locally they apply one by one at once, so the GUI reads
+// their results, and the batch is recorded as applied; networked, the batch is queued.
+static bool commandBatchOpen = false;
+static std::vector<Command> commandBatch;
+static int RunPlayerCommand(Command cmd);
+
 static void SubmitPlayerCommand(Command cmd)
 {
 	Game* game = core->GetGame();
 	if (!game) return;
-	if (!core->GetGameControl()) {
-		ApplyCommand(*game, cmd);
+	if (!core->GetGameControl() || commandBatchOpen) {
+		RunPlayerCommand(std::move(cmd));
 		return;
 	}
 	game->SubmitCommand(std::move(cmd));
+}
+
+// GUI-synchronous player commands (inventory, spellbook, stores, stats): the GUI reads their
+// result at once. They apply at once in a local session and are queued in a networked one,
+// where the result is a prediction and the GUI refreshes on EF_COMMANDS (Game::RunCommand,
+// CommandQueue::AppliesAtOnce, fork/ARCHITECTURE.md S3). Without a running game (character
+// generation) they apply at once, as no tick would.
+static int RunPlayerCommand(Command cmd)
+{
+	Game* game = core->GetGame();
+	if (!game) return 0;
+	CommandQueue& queue = game->GetCommandQueue();
+	int value = 0;
+	if (!core->GetGameControl()) {
+		cmd.seat = queue.localSeat;
+		ApplyCommand(*game, cmd, &value);
+		return value;
+	}
+	if (commandBatchOpen) {
+		commandBatch.push_back(cmd);
+		if (queue.AppliesAtOnce()) {
+			cmd.seat = queue.localSeat;
+			cmd.tick = game->RealTime;
+			ApplyCommand(*game, cmd, &value);
+		} else {
+			value = PredictCommand(*game, cmd);
+		}
+		return value;
+	}
+	return game->RunCommand(std::move(cmd));
 }
 
 static Command ActorCommand(CommandVerb verb, const Actor* actor, int32_t i0 = 0, int32_t i1 = 0, int32_t i2 = 0, int32_t i3 = 0)
@@ -280,6 +262,83 @@ static Command ActorCommand(CommandVerb verb, const Actor* actor, int32_t i0 = 0
 	cmd.actors.push_back(actor->GetGlobalID());
 	cmd.ints = { i0, i1, i2, i3 };
 	return cmd;
+}
+
+PyDoc_STRVAR(GemRB_BeginCommandBatch__doc,
+	     "===== BeginCommandBatch =====\n\
+\n\
+**Prototype:** GemRB.BeginCommandBatch ()\n\
+\n\
+**Description:** Starts collecting the player commands of the following GemRB \n\
+calls (SetPlayerStat, LearnSpell, ...) into one composite command, which \n\
+EndCommandBatch submits (level-up). In a local game they still apply at once.\n\
+\n\
+**Return value:** N/A\n\
+\n\
+**See also:** [EndCommandBatch](EndCommandBatch.md)");
+
+static PyObject* GemRB_BeginCommandBatch(PyObject* /*self*/, PyObject* /*args*/)
+{
+	GET_GAME();
+	if (commandBatchOpen) {
+		return RuntimeError("A command batch is already open!");
+	}
+	// the commands due by now apply before the batch's parts, as they will on a replay
+	if (core->GetGameControl() && game->GetCommandQueue().AppliesAtOnce()) {
+		game->GetCommandQueue().FlushDue(*game, game->RealTime);
+	}
+	commandBatchOpen = true;
+	commandBatch.clear();
+	Py_RETURN_NONE;
+}
+
+PyDoc_STRVAR(GemRB_EndCommandBatch__doc,
+	     "===== EndCommandBatch =====\n\
+\n\
+**Prototype:** GemRB.EndCommandBatch ()\n\
+\n\
+**Description:** Ends a command batch (see BeginCommandBatch) and submits it \n\
+as one composite command.\n\
+\n\
+**Return value:** N/A\n\
+\n\
+**See also:** [BeginCommandBatch](BeginCommandBatch.md)");
+
+static PyObject* GemRB_EndCommandBatch(PyObject* /*self*/, PyObject* /*args*/)
+{
+	commandBatchOpen = false;
+	std::vector<Command> parts = std::move(commandBatch);
+	commandBatch.clear();
+	Game* game = core->GetGame();
+	if (!game || parts.empty()) {
+		Py_RETURN_NONE;
+	}
+	if (!core->GetGameControl()) {
+		Py_RETURN_NONE; // applied at once, no tick to record them for
+	}
+	// a batch's text is limited (4 KiB): split long ones
+	CommandQueue& queue = game->GetCommandQueue();
+	size_t first = 0;
+	while (first < parts.size()) {
+		size_t last = first + 1;
+		std::vector<uint8_t> bytes = SerializeCommands({ parts.begin() + first, parts.begin() + last });
+		while (last < parts.size()) {
+			std::vector<uint8_t> more = SerializeCommands({ parts.begin() + first, parts.begin() + last + 1 });
+			if (more.size() > 4000) break;
+			bytes = std::move(more);
+			++last;
+		}
+		Command batch(CommandVerb::Batch);
+		batch.actors = parts[first].actors;
+		batch.text.assign(bytes.begin(), bytes.end());
+		if (queue.AppliesAtOnce()) {
+			queue.StampApplied(std::move(batch), game->RealTime);
+		} else {
+			game->SubmitCommand(std::move(batch));
+		}
+		first = last;
+	}
+	Py_RETURN_NONE;
 }
 
 PyDoc_STRVAR(GemRB_GetGameString__doc,
@@ -2782,7 +2841,7 @@ static PyObject* GemRB_AddNewArea(PyObject* /*self*/, PyObject* args)
 PyDoc_STRVAR(GemRB_CreateMovement__doc,
 	     "===== CreateMovement =====\n\
 \n\
-**Prototype:** GemRB.CreateMovement (Area, Entrance[, Direction])\n\
+**Prototype:** GemRB.CreateMovement (Area, Entrance[, Direction, Seconds])\n\
 \n\
 **Description:** Moves some or all actors of the current area to the destination area.\n\
 \n\
@@ -2790,6 +2849,7 @@ PyDoc_STRVAR(GemRB_CreateMovement__doc,
   * Area - The area resource reference where the player(s) should arrive.\n\
   * Entrance - The area entrance in the destination area.\n\
   * Direction - The direction flag (from WMP) to use if the entrance doesn't exist.\n\
+  * Seconds - the journey's game time (AdvanceTime), in seconds\n\
 \n\
 **Return value:** N/A\n\
 \n\
@@ -2798,21 +2858,23 @@ PyDoc_STRVAR(GemRB_CreateMovement__doc,
 
 static PyObject* GemRB_CreateMovement(PyObject* /*self*/, PyObject* args)
 {
-	int everyone;
 	PyObject* area = nullptr;
 	char* entrance;
 	int direction = 0;
-	PARSE_ARGS(args, "Os|i", &area, &entrance, &direction);
-	if (core->HasFeature(GFFlags::TEAM_MOVEMENT)) {
-		everyone = CT_WHOLE;
-	} else {
-		everyone = CT_GO_CLOSER;
-	}
+	int seconds = 0;
+	PARSE_ARGS(args, "Os|ii", &area, &entrance, &direction, &seconds);
 	GET_GAME();
-
 	GET_MAP();
 
-	map->MoveToNewArea(ResRefFromPy(area), ieVariable(entrance), (unsigned int) direction, everyone, nullptr);
+	// world-map travel: the area the party travels from is the first selected PC's
+	Command cmd(CommandVerb::Travel);
+	const Actor* pc = core->GetFirstSelectedPC(false);
+	if (pc) cmd.actors.push_back(pc->GetGlobalID());
+	cmd.resref = ResRefFromPy(area);
+	cmd.text = entrance;
+	cmd.ints[0] = direction;
+	cmd.ints[1] = seconds;
+	SubmitPlayerCommand(std::move(cmd));
 	Py_RETURN_NONE;
 }
 
@@ -4157,25 +4219,27 @@ static PyObject* GemRB_SetGlobal(PyObject* /*self*/, PyObject* args)
 	int Value;
 	PARSE_ARGS(args, "sOi", &Variable, &pyctx, &Value);
 
-	Scriptable* Sender = nullptr;
-
 	GET_GAME();
 
 	ResRef context = ResRefFromPy(pyctx);
+	Command cmd(CommandVerb::SetVariable);
 	if (context == "MYAREA" || context == "LOCALS") {
 		GET_GAMECONTROL();
 
-		Sender = (Scriptable*) gc->GetLastActor();
-		if (!Sender) {
-			Sender = (Scriptable*) game->GetCurrentArea();
+		const Scriptable* sender = gc->GetLastActor();
+		if (!sender) {
+			sender = game->GetCurrentArea();
 		}
-		if (!Sender) {
+		if (!sender) {
 			Log(ERROR, "GUIScript", "No Sender!");
 			return nullptr;
 		}
+		cmd.target = sender->GetGlobalID();
 	} // else GLOBAL, area name or KAPUTZ
 
-	SetVariable(Sender, StringParam(Variable), Value, context);
+	cmd.text = fmt::format("{}:{}", context, Variable);
+	cmd.ints[0] = Value;
+	RunPlayerCommand(std::move(cmd));
 	Py_RETURN_NONE;
 }
 
@@ -4943,11 +5007,11 @@ static PyObject* GemRB_GameSetPartyGold(PyObject* /*self*/, PyObject* args)
 	PARSE_ARGS(args, "i|i", &Gold, &flag);
 	GET_GAME();
 
-	if (flag) {
-		game->AddGold(Gold);
-	} else {
-		game->PartyGold = Gold;
-	}
+	// a change, not a new total: it composes with other seats' changes
+	Command cmd(CommandVerb::PartyGold);
+	cmd.ints[0] = flag ? Gold : Gold - int(game->PartyGold);
+	cmd.ints[1] = flag;
+	if (cmd.ints[0]) RunPlayerCommand(std::move(cmd));
 
 	Py_RETURN_NONE;
 }
@@ -6260,7 +6324,8 @@ PyDoc_STRVAR(GemRB_TakeClassLevel5e__doc,
 raises the class level (a new class starts at 1), IE_LEVEL to the character \n\
 level (the sum of the class levels), adds the class's average hit points and \n\
 grants its class abilities. Proficiencies, skills, spells, THAC0 and lore stay \n\
-with the level-up window.\n\
+with the level-up window. A player command (in LevelUpDonePress's batch); in a \n\
+networked game the result is a prediction (the rules check).\n\
 \n\
 **Parameters:**\n\
   * globalID - party ID or global ID of the actor to use\n\
@@ -6278,7 +6343,8 @@ static PyObject* GemRB_TakeClassLevel5e(PyObject* /*self*/, PyObject* args)
 	GET_GAME();
 	GET_ACTOR_GLOBAL();
 
-	return PyLong_FromLong(long(actor->TakeClassLevel5e(ieDword(classID))));
+	// a player command (CommandVerb::TakeClassLevel), part of the level-up's batch
+	return PyLong_FromLong(long(RunPlayerCommand(ActorCommand(CommandVerb::TakeClassLevel, actor, classID))));
 }
 
 PyDoc_STRVAR(GemRB_SetPlayerStat__doc,
@@ -6316,8 +6382,8 @@ static PyObject* GemRB_SetPlayerStat(PyObject* /*self*/, PyObject* args)
 	GET_GAME();
 	GET_ACTOR_GLOBAL();
 
-	//Setting the creature's base stat
-	SetCreatureStat(actor, StatID, static_cast<stat_t>(StatValue), pcf);
+	//Setting the creature's base stat (a command; level-up batches them)
+	RunPlayerCommand(ActorCommand(CommandVerb::SetStat, actor, int32_t(StatID), int32_t(StatValue), pcf ? 0 : 1));
 	Py_RETURN_NONE;
 }
 
@@ -6999,26 +7065,6 @@ static PyObject* GemRB_GetContainerItem(PyObject* /*self*/, PyObject* args)
 	return dict;
 }
 
-static void OverrideSound(const ResRef& itemRef, ResRef& soundRef, ieDword col)
-{
-	const Item* item = gamedata->GetItem(itemRef);
-	if (!item) return;
-
-	ResRef candidate;
-	if (col == IS_DROP) {
-		candidate = item->ReplacementItem;
-	} else { // IS_GET
-		candidate = item->DescriptionIcon;
-	}
-
-	if (core->HasFeature(GFFlags::HAS_PICK_SOUND) && !candidate.IsEmpty()) {
-		soundRef = candidate;
-	} else {
-		gamedata->GetItemSound(soundRef, item->ItemType, item->AnimationType, col);
-	}
-	gamedata->FreeItem(item, itemRef, false);
-}
-
 PyDoc_STRVAR(GemRB_ChangeContainerItem__doc,
 	     "===== ChangeContainerItem =====\n\
 \n\
@@ -7048,101 +7094,25 @@ static PyObject* GemRB_ChangeContainerItem(PyObject* /*self*/, PyObject* args)
 	PARSE_ARGS(args, "iii", &globalID, &Slot, &action);
 	GET_GAME();
 
-	Container* container;
-	Actor* actor = nullptr;
-
+	Command cmd(CommandVerb::ContainerItem);
+	const Actor* actor;
 	if (globalID) {
-		if (globalID > 1000) {
-			actor = game->GetActorByGlobalID(globalID);
-		} else {
-			actor = game->FindPC(globalID);
-		}
-		if (!actor) {
-			return RuntimeError("Actor not found!\n");
-		}
-		const Map* map = actor->GetCurrentArea();
-		if (!map) {
-			return RuntimeError("No current area!");
-		}
-		container = map->TMap->GetContainer(actor->Pos, IE_CONTAINER_PILE);
+		actor = globalID > 1000 ? game->GetActorByGlobalID(globalID) : game->FindPC(globalID);
+		// the pile at its feet: target 0
 	} else {
 		actor = core->GetFirstSelectedPC(false);
-		container = core->GetCurrentContainer();
+		const Container* container = core->GetCurrentContainer();
+		if (!container) {
+			return RuntimeError("No current container!");
+		}
+		cmd.target = container->GetGlobalID();
 	}
 	if (!actor) {
 		return RuntimeError("Actor not found!\n");
 	}
-	if (!container) {
-		return RuntimeError("No current container!");
-	}
-
-	ResRef Sound;
-	CREItem* si;
-	int res;
-
-	if (action) { //get stuff from container
-		if (Slot < 0 || Slot >= container->inventory.GetSlotCount()) {
-			return RuntimeError("Invalid Container slot!");
-		}
-
-		si = container->inventory.GetSlotItem(Slot);
-		res = core->CanMoveItem(si);
-		if (!res) { //cannot move
-			Log(MESSAGE, "GUIScript", "Cannot move item, it is undroppable!");
-			Py_RETURN_NONE;
-		}
-
-		// check for full inventory up front to prevent unnecessary shuffling of container
-		// items; note that shuffling will still occur when picking up stacked items where
-		// not the entire stack fits
-		if (res == -1) { // not gold
-			if (actor->inventory.FindCandidateSlot(SLOT_INVENTORY, 0, si->ItemResRef) == -1) {
-				Py_RETURN_NONE;
-			}
-		}
-
-		//this will update the container
-		si = container->RemoveItem(Slot, 0);
-		if (!si) {
-			Log(WARNING, "GUIScript", "Cannot move item, there is something weird!");
-			Py_RETURN_NONE;
-		}
-		OverrideSound(si->ItemResRef, Sound, IS_DROP);
-		if (res != -1) { //it is gold!
-			game->PartyGold += res;
-			delete si;
-		} else {
-			res = actor->inventory.AddSlotItem(si, SLOT_ONLYINVENTORY);
-			if (res != ASI_SUCCESS) { //putting it back
-				container->AddItem(si);
-			}
-		}
-	} else { //put stuff in container, simple!
-		res = core->CanMoveItem(actor->inventory.GetSlotItem(core->QuerySlot(Slot)));
-		if (!res) { //cannot move
-			Log(MESSAGE, "GUIScript", "Cannot move item, it is undroppable!");
-			Py_RETURN_NONE;
-		}
-
-		si = actor->inventory.RemoveItem(core->QuerySlot(Slot));
-		if (!si) {
-			Log(WARNING, "GUIScript", "Cannot move item, there is something weird!");
-			Py_RETURN_NONE;
-		}
-		OverrideSound(si->ItemResRef, Sound, IS_GET);
-		actor->ReinitQuickSlots();
-
-		if (res != -1) { //it is gold!
-			game->PartyGold += res;
-			delete si;
-		} else {
-			container->AddItem(si);
-		}
-	}
-
-	if (Sound && Sound[0]) {
-		core->GetAudioPlayback().Play(Sound, AudioPreset::ScreenAction, SFXChannel::GUI);
-	}
+	cmd.actors.push_back(actor->GetGlobalID());
+	cmd.ints = { Slot, action ? 1 : 0, 0, 0 };
+	RunPlayerCommand(std::move(cmd));
 	Py_RETURN_NONE;
 }
 
@@ -7486,69 +7456,27 @@ works only with an active store.\n\
 static PyObject* GemRB_SetPurchasedAmount(PyObject* /*self*/, PyObject* args)
 {
 	int Slot, tmp;
-	ieDword amount;
 	int type = 0;
 
 	if (!PyArg_ParseTuple(args, "ii|i", &Slot, &tmp, &type)) {
 		return AttributeError(GemRB_SetPurchasedAmount__doc);
 	}
-	amount = (ieDword) tmp;
-	const Store* store;
-	if (type) {
-		store = rhstore;
-	} else {
-		store = core->GetCurrentStore();
-	}
-	if (!store) {
+	const Store* store = core->GetCurrentStore();
+	if (!store || (type && !rhstore)) {
 		return RuntimeError("No current store!");
 	}
-	STOItem* si = store->GetItem(Slot, true);
-	if (!si) {
+	if (!(type ? rhstore : store)->GetItem(Slot, true)) {
 		return RuntimeError("Store item not found!");
 	}
-
-	if (si->InfiniteSupply != -1) {
-		if (si->AmountInStock < amount) {
-			amount = si->AmountInStock;
-		}
-	}
-	si->PurchasedAmount = static_cast<ieWord>(amount);
-	if (amount) {
-		si->Flags |= IE_INV_ITEM_SELECTED;
-	} else {
-		si->Flags &= ~IE_INV_ITEM_SELECTED;
-	}
-
+	Command cmd(CommandVerb::StoreItem);
+	cmd.resref = store->Name;
+	if (rhstore) cmd.text = rhstore->Name.c_str();
+	cmd.ints = { Slot, tmp, type ? 1 : 0, 1 };
+	RunPlayerCommand(std::move(cmd));
 	Py_RETURN_NONE;
 }
 
 // a bunch of duplicated code moved from GemRB_ChangeStoreItem()
-static int SellBetweenStores(STOItem* si, StoreActionFlags action, Store* store)
-{
-	CREItem ci(si);
-	ci.Flags &= ~IE_INV_ITEM_SELECTED;
-	if (action == StoreActionFlags::Steal) {
-		ci.Flags |= IE_INV_ITEM_STOLEN;
-	}
-
-	while (si->PurchasedAmount) {
-		//store/bag is at full capacity
-		if (store->Capacity && (store->Capacity <= store->GetRealStockSize())) {
-			Log(MESSAGE, "GUIScript", "Store is full.");
-			return ASI_FAILED;
-		}
-		if (si->InfiniteSupply != -1) {
-			if (!si->AmountInStock) {
-				break;
-			}
-			si->AmountInStock--;
-		}
-		si->PurchasedAmount--;
-		store->AddItem(&ci);
-	}
-	return ASI_SUCCESS;
-}
-
 PyDoc_STRVAR(GemRB_ChangeStoreItem__doc,
 	     "===== ChangeStoreItem =====\n\
 \n\
@@ -7576,170 +7504,6 @@ the PC's inventory.\n\
 **See also:** [EnterStore](EnterStore.md), [GetSlotItem](GetSlotItem.md), [GetStoreItem](GetStoreItem.md), [IsValidStoreItem](IsValidStoreItem.md)\n\
 ");
 
-static PyObject* ChangeSelectedStoreItem(Store* store, int slot, Actor* actor, StoreActionFlags action)
-{
-	int res = ASI_FAILED;
-
-	switch (action) {
-		case StoreActionFlags::Buy:
-		case StoreActionFlags::Steal:
-			{
-				STOItem* si = store->GetItem(slot, true);
-				if (!si) {
-					return RuntimeError("Store item not found!");
-				}
-				si->Flags ^= IE_INV_ITEM_SELECTED;
-				if (si->Flags & IE_INV_ITEM_SELECTED) {
-					si->PurchasedAmount = 1;
-				} else {
-					si->PurchasedAmount = 0;
-				}
-				res = ASI_SUCCESS;
-				break;
-			}
-		case StoreActionFlags::Sell:
-		case StoreActionFlags::ID:
-			{
-				if (!rhstore) {
-					//this is not removeitem, because the item is just marked
-					CREItem* si = actor->inventory.GetSlotItem(core->QuerySlot(slot));
-					if (!si) {
-						return RuntimeError("Item not found!");
-					}
-					si->Flags ^= IE_INV_ITEM_SELECTED;
-				} else {
-					STOItem* si = rhstore->GetItem(slot, true);
-					if (!si) {
-						return RuntimeError("Bag item not found!");
-					}
-					si->Flags ^= IE_INV_ITEM_SELECTED;
-					if (si->Flags & IE_INV_ITEM_SELECTED) {
-						si->PurchasedAmount = 1;
-					} else {
-						si->PurchasedAmount = 0;
-					}
-				}
-				res = ASI_SUCCESS;
-				break;
-			}
-		default:
-			break;
-	}
-	return PyLong_FromLong(res);
-}
-
-static PyObject* ChangeStoreItem(Store* store, int slot, Actor* actor, StoreActionFlags action)
-{
-	int res = ASI_FAILED;
-
-	switch (action) {
-		case StoreActionFlags::Steal:
-		case StoreActionFlags::Buy:
-			{
-				STOItem* si = store->GetItem(slot, true);
-				if (!si) {
-					return RuntimeError("Store item not found!");
-				}
-				//always stealing only one item
-				if (action == StoreActionFlags::Steal) {
-					si->PurchasedAmount = 1;
-				}
-				if (!rhstore) {
-					//the amount of items is stored in si->PurchasedAmount
-					//it will adjust AmountInStock/PurchasedAmount
-					actor->inventory.AddStoreItem(si, action == StoreActionFlags::Steal ? StoreActionType::Steal : StoreActionType::BuySell);
-				} else {
-					SellBetweenStores(si, action, rhstore);
-				}
-				if (si->PurchasedAmount) {
-					//was not able to buy it due to lack of space
-					res = ASI_FAILED;
-					break;
-				}
-				// save the resref, since the pointer may get freed
-				ResRef itemResRef = si->ItemResRef;
-				//if no item remained, remove it
-				if (si->AmountInStock) {
-					si->Flags &= ~IE_INV_ITEM_SELECTED;
-				} else {
-					store->RemoveItem(si);
-					delete si;
-				}
-
-				// play the item's inventory sound
-				ResRef SoundItem;
-				OverrideSound(itemResRef, SoundItem, IS_DROP);
-				if (!SoundItem.IsEmpty()) {
-					// speech means we'll only play the last sound if multiple items were bought
-					core->GetAudioPlayback().PlaySpeech(SoundItem, core->GetAudioSettings().ConfigPresetScreenAction(SFXChannel::GUI));
-				}
-				res = ASI_SUCCESS;
-				break;
-			}
-		case StoreActionFlags::ID:
-			{
-				if (!rhstore) {
-					CREItem* si = actor->inventory.GetSlotItem(core->QuerySlot(slot));
-					if (!si) {
-						return RuntimeError("Item not found!");
-					}
-					si->Flags |= IE_INV_ITEM_IDENTIFIED;
-				} else {
-					STOItem* si = rhstore->GetItem(slot, true);
-					if (!si) {
-						return RuntimeError("Bag item not found!");
-					}
-					si->Flags |= IE_INV_ITEM_IDENTIFIED;
-				}
-				res = ASI_SUCCESS;
-				break;
-			}
-		case StoreActionFlags::Sell:
-			{
-				//store/bag is at full capacity
-				if (store->Capacity && (store->Capacity <= store->GetRealStockSize())) {
-					Log(MESSAGE, "GUIScript", "Store is full.");
-					res = ASI_FAILED;
-					break;
-				}
-
-				if (rhstore) {
-					STOItem* si = rhstore->GetItem(slot, true);
-					if (!si) {
-						return RuntimeError("Bag item not found!");
-					}
-					res = SellBetweenStores(si, action, store);
-
-					//if no item remained, remove it
-					if (si->AmountInStock) {
-						si->Flags &= ~IE_INV_ITEM_SELECTED;
-					} else {
-						rhstore->RemoveItem(si);
-						delete si;
-					}
-				} else {
-					//this is removeitem, because the item leaves our inventory
-					CREItem* si = actor->inventory.RemoveItem(core->QuerySlot(slot));
-					if (!si) {
-						return RuntimeError("Item not found!");
-					}
-					//well, it shouldn't be sold at all, but if it is here
-					//it will vanish!!!
-					if (!si->Expired && (si->Flags & IE_INV_ITEM_RESELLABLE)) {
-						si->Flags &= ~IE_INV_ITEM_SELECTED;
-						store->AddItem(si);
-					}
-					delete si;
-					res = ASI_SUCCESS;
-				}
-				break;
-			}
-		default:
-			break;
-	}
-	return PyLong_FromLong(res);
-}
-
 static PyObject* GemRB_ChangeStoreItem(PyObject* /*self*/, PyObject* args)
 {
 	int globalID;
@@ -7749,17 +7513,15 @@ static PyObject* GemRB_ChangeStoreItem(PyObject* /*self*/, PyObject* args)
 	GET_GAME();
 	GET_ACTOR_GLOBAL();
 
-	Store* store = core->GetCurrentStore();
+	const Store* store = core->GetCurrentStore();
 	if (!store) {
 		return RuntimeError("No current store!");
 	}
 
-	StoreActionFlags action = static_cast<StoreActionFlags>(actint);
-	if (bool(action & StoreActionFlags::Select)) {
-		return ChangeSelectedStoreItem(store, slot, actor, action ^ StoreActionFlags::Select);
-	}
-
-	return ChangeStoreItem(store, slot, actor, action);
+	Command cmd = ActorCommand(CommandVerb::StoreItem, actor, slot, actint, 0, 0);
+	cmd.resref = store->Name;
+	if (rhstore) cmd.text = rhstore->Name.c_str();
+	return PyLong_FromLong(RunPlayerCommand(std::move(cmd)));
 }
 
 PyDoc_STRVAR(GemRB_GetStoreItem__doc,
@@ -7893,34 +7655,6 @@ static PyObject* GemRB_GetStoreDrink(PyObject* /*self*/, PyObject* args)
 	return Py_BuildValue("{s:i,s:i,s:i}", "DrinkName", (signed) drink->DrinkName, "Price", drink->Price, "Strength", drink->Strength);
 }
 
-static void ReadUsedItems()
-{
-	AutoTable table = gamedata->LoadTable("item_use", true);
-	if (table) {
-		TableMgr::index_t UsedItemsCount = table->GetRowCount();
-		UsedItems.resize(UsedItemsCount);
-		for (TableMgr::index_t i = 0; i < UsedItemsCount; i++) {
-			UsedItems[i].itemname = table->GetRowName(i);
-			UsedItems[i].username = table->QueryField(i, 0);
-			if (IsStar(UsedItems[i].username)) {
-				UsedItems[i].username.Reset();
-			}
-			// this is an strref, potentially more than one
-			auto refs = Explode<StringView, std::string>(table->QueryField(i, 1));
-			for (const auto& ref : refs) {
-				ieStrRef complaint = static_cast<ieStrRef>(strtounsigned<ieDword>(ref.c_str()));
-				UsedItems[i].feedback.push_back(complaint);
-			}
-			//1 - named actor cannot remove it
-			//2 - anyone else cannot equip it
-			//4 - can only swap it for something else
-			//8 - (pst) can only be equipped in eye slots
-			//16 - (pst) can only be equipped in ear slots
-			UsedItems[i].flags = table->QueryFieldSigned<int>(i, 2);
-		}
-	}
-}
-
 static void ReadSpecialItems()
 {
 	AutoTable tab = gamedata->LoadTable("itemspec");
@@ -8025,7 +7759,7 @@ static PyObject* GemRB_ExecuteString(PyObject* /*self*/, PyObject* args)
 	GET_GAMECONTROL()
 	GET_MAP()
 
-	Scriptable* scriptable = nullptr;
+	const Scriptable* scriptable = nullptr;
 
 	if (Slot != 0) {
 		scriptable = Slot > 1000 ? game->GetActorByGlobalID(Slot) : game->FindPC(Slot);
@@ -8039,7 +7773,13 @@ static PyObject* GemRB_ExecuteString(PyObject* /*self*/, PyObject* args)
 		}
 	}
 
-	GameScript::ExecuteString(scriptable, String);
+	// a command (host only, except the actions a peer may send, see CheckPeerCommand)
+	Command cmd(CommandVerb::Script);
+	cmd.ints[0] = int32_t(ScriptOp::ExecuteString);
+	cmd.target = scriptable->GetGlobalID();
+	if (scriptable->Type == ST_ACTOR) cmd.actors.push_back(scriptable->GetGlobalID());
+	cmd.text = String;
+	RunPlayerCommand(std::move(cmd));
 	Py_RETURN_NONE;
 }
 
@@ -8658,11 +8398,9 @@ static PyObject* GemRB_LearnSpell(PyObject* /*self*/, PyObject* args)
 	GET_GAME();
 	GET_ACTOR_GLOBAL();
 
-	if (Booktype != -1) Booktype = 1 << Booktype;
-
-	int ret = actor->LearnSpell(ResRefFromPy(Spell), Flags, Booktype, Level); // returns 0 on success
-	if (!ret) core->SetEventFlag(EF_ACTION);
-	return PyLong_FromLong(ret);
+	Command cmd = ActorCommand(CommandVerb::LearnSpell, actor, Flags, Booktype, Level);
+	cmd.resref = ResRefFromPy(Spell);
+	return PyLong_FromLong(RunPlayerCommand(std::move(cmd))); // 0 on success
 }
 
 PyDoc_STRVAR(GemRB_DispelEffect__doc,
@@ -8757,21 +8495,18 @@ static PyObject* GemRB_RemoveSpell(PyObject* /*self*/, PyObject* args)
 
 	if (PyArg_ParseTuple(args, "iO", &globalID, &cstr)) {
 		GET_ACTOR_GLOBAL();
-		ResRef SpellResRef = ResRefFromPy(cstr);
-		int ret = actor->spellbook.KnowSpell(SpellResRef);
-		actor->spellbook.RemoveSpell(SpellResRef);
-		return PyLong_FromLong(ret);
+		Command cmd = ActorCommand(CommandVerb::RemoveSpell, actor);
+		cmd.resref = ResRefFromPy(cstr);
+		return PyLong_FromLong(RunPlayerCommand(std::move(cmd)));
 	}
 	PyErr_Clear(); //clear the type exception from above
 	PARSE_ARGS(args, "iiii", &globalID, &SpellType, &Level, &Index);
 
 	GET_ACTOR_GLOBAL();
-	auto ks = actor->spellbook.GetKnownSpell(SpellType, Level, Index);
-	if (!ks) {
+	if (!actor->spellbook.GetKnownSpell(SpellType, Level, Index)) {
 		return RuntimeError("Spell not known!");
 	}
-
-	return PyLong_FromLong(actor->spellbook.RemoveSpell(ks.get()));
+	return PyLong_FromLong(RunPlayerCommand(ActorCommand(CommandVerb::RemoveSpell, actor, SpellType, Level, Index, 1)));
 }
 
 PyDoc_STRVAR(GemRB_RemoveItem__doc,
@@ -8840,19 +8575,10 @@ static PyObject* GemRB_MemorizeSpell(PyObject* /*self*/, PyObject* args)
 	GET_GAME();
 	GET_ACTOR_GLOBAL();
 
-	auto ks = actor->spellbook.GetKnownSpell(SpellType, Level, Index);
-	if (!ks) {
+	if (!actor->spellbook.GetKnownSpell(SpellType, Level, Index)) {
 		return RuntimeError("Spell not found!");
 	}
-
-	// auto-refresh innates (memorisation defaults to depleted)
-	if (core->HasFeature(GFFlags::HAS_SPELLLIST)) {
-		if (SpellType == IE_IWD2_SPELL_INNATE) enabled = 1;
-	} else {
-		if (SpellType == IE_SPELL_TYPE_INNATE) enabled = 1;
-	}
-
-	return PyLong_FromLong(actor->spellbook.MemorizeSpell(std::move(ks), enabled));
+	return PyLong_FromLong(RunPlayerCommand(ActorCommand(CommandVerb::MemorizeSpell, actor, SpellType, Level, Index, enabled)));
 }
 
 
@@ -8884,14 +8610,10 @@ static PyObject* GemRB_UnmemorizeSpell(PyObject* /*self*/, PyObject* args)
 	GET_GAME();
 	GET_ACTOR_GLOBAL();
 
-	const CREMemorizedSpell* ms = actor->spellbook.GetMemorizedSpell(SpellType, Level, Index);
-	if (!ms) {
+	if (!actor->spellbook.GetMemorizedSpell(SpellType, Level, Index)) {
 		return RuntimeError("Spell not found!\n");
 	}
-	if (onlyDepleted)
-		return PyLong_FromLong(actor->spellbook.UnmemorizeSpell(ms->SpellResRef, false, onlyDepleted));
-	else
-		return PyLong_FromLong(actor->spellbook.UnmemorizeSpell(ms));
+	return PyLong_FromLong(RunPlayerCommand(ActorCommand(CommandVerb::UnmemorizeSpell, actor, SpellType, Level, Index, onlyDepleted)));
 }
 
 PyDoc_STRVAR(GemRB_GetInventoryInfo__doc,
@@ -9342,130 +9064,8 @@ not_a_scroll:
 	return dict;
 }
 
-static void DragItem(CREItem* si)
-{
-	if (!si) {
-		return;
-	}
-	const Item* item = gamedata->GetItem(si->ItemResRef);
-	if (!item) {
-		return;
-	}
-	core->DragItem(si, item->ItemIcon);
-	gamedata->FreeItem(item, si->ItemResRef, false);
-}
-
-static int CheckRemoveItem(const Actor* actor, const CREItem* si, CRI action)
-{
-	///check if item is undroppable because the actor likes it
-	if (UsedItems.empty()) {
-		ReadUsedItems();
-	}
-
-	for (const auto& usedItem : UsedItems) {
-		if (usedItem.itemname.IsEmpty() || usedItem.itemname != si->ItemResRef) {
-			continue;
-		}
-		//true if names don't match
-		int nomatch = usedItem.username[0] && usedItem.username != actor->GetScriptName();
-
-		switch (action) {
-			//the named actor cannot remove it
-			case CRI::Remove:
-				if (usedItem.flags & 1) {
-					if (nomatch) continue;
-				} else
-					continue;
-				break;
-			//the named actor can equip it
-			case CRI::Equip:
-				if (usedItem.flags & 2) {
-					if (!nomatch) continue;
-				} else
-					continue;
-				break;
-			//the named actor can swap it
-			case CRI::Swap:
-				if (usedItem.flags & 4) {
-					if (!nomatch) continue;
-				} else
-					continue;
-				break;
-			//the named actor cannot remove it except when initiating a swap (used for plain inventory slots)
-			// and make sure not to treat earrings improperly
-			case CRI::RemoveForSwap:
-				if (!(usedItem.flags & 1) || usedItem.flags & 4) {
-					continue;
-				}
-				break;
-			default:
-				break;
-		}
-
-		displaymsg->DisplayString(usedItem.GetFeedback(), GUIColors::WHITE, STRING_FLAGS::SOUND);
-		return 1;
-	}
-	return 0;
-}
-
 // TNO has an ear and an eye slot that share the same slot type, so normal checks fail
 // return false if we're trying to stick an earing into our eye socket or vice versa
-static bool CheckEyeEarMatch(CREItem* NewItem, int Slot)
-{
-	if (UsedItems.empty()) {
-		ReadUsedItems();
-	}
-
-	for (const auto& usedItem : UsedItems) {
-		if (!usedItem.itemname.IsEmpty() && usedItem.itemname != NewItem->ItemResRef) {
-			continue;
-		}
-
-		//8 - (pst) can only be equipped in eye slots
-		//16 - (pst) can only be equipped in ear slots
-		if (usedItem.flags & 8) {
-			return Slot == 1; // eye/left ear/helmet
-		} else if (usedItem.flags & 16) {
-			return Slot == 7; //right ear/caleidoscope
-		}
-
-		return true;
-	}
-	return true;
-}
-
-static CREItem* TryToUnequip(Actor* actor, unsigned int Slot, unsigned int Count)
-{
-	//we should use getslotitem, because
-	//getitem would remove the item from the inventory!
-	CREItem* si = actor->inventory.GetSlotItem(Slot);
-	if (!si) return nullptr;
-
-	//it is always possible to put these items into the inventory
-	// however in pst, we need to ensure immovable swappables are swappable
-	bool isdragging = core->GetDraggedItem() != nullptr;
-	if (core->QuerySlotType(Slot) & SLOT_INVENTORY) {
-		if (CheckRemoveItem(actor, si, CRI::RemoveForSwap)) {
-			return nullptr;
-		}
-	} else {
-		if (CheckRemoveItem(actor, si, isdragging ? CRI::Swap : CRI::Remove)) {
-			return nullptr;
-		}
-	}
-	if (!actor->inventory.UnEquipItem(Slot, false)) {
-		// Item is currently undroppable/cursed
-		if (si->Flags & IE_INV_ITEM_CURSED) {
-			displaymsg->DisplayConstantString(HCStrings::Cursed, GUIColors::WHITE);
-		} else {
-			displaymsg->DisplayConstantString(HCStrings::CantDropItem, GUIColors::WHITE);
-		}
-		return nullptr;
-	}
-	si = actor->inventory.RemoveItem(Slot, Count);
-	return si;
-}
-
 PyDoc_STRVAR(GemRB_DragItem__doc,
 	     "===== DragItem =====\n\
 \n\
@@ -9488,7 +9088,6 @@ anything. If Slot is negative, drag the actor's party portrait instead.\n\
 
 static PyObject* GemRB_DragItem(PyObject* /*self*/, PyObject* args)
 {
-	ResRef Sound;
 	int globalID, Slot, Count = 0, Type = 0;
 	PyObject* resref = nullptr;
 	PARSE_ARGS(args, "iiO|ii", &globalID, &Slot, &resref, &Count, &Type);
@@ -9501,55 +9100,15 @@ static PyObject* GemRB_DragItem(PyObject* /*self*/, PyObject* args)
 	}
 
 	GET_GAME();
-	Actor* actor;
-	if (globalID > 1000) {
-		actor = game->GetActorByGlobalID(globalID);
-	} else {
-		actor = game->FindPC(globalID);
-	}
-
+	Actor* actor = globalID > 1000 ? game->GetActorByGlobalID(globalID) : game->FindPC(globalID);
 	if (!actor) {
 		return RuntimeError("Actor not found!\n");
 	}
-
-	CREItem* si;
-	if (Type) {
-		Map* map = actor->GetCurrentArea();
-		if (!map) {
-			return RuntimeError("No current area!");
-		}
-		Container* cc = map->GetPile(actor->Pos);
-		if (!cc) {
-			return RuntimeError("No current container!");
-		}
-		si = cc->RemoveItem(Slot, Count);
-	} else {
-		if ((unsigned int) Slot > core->GetInventorySize()) {
-			return AttributeError("Invalid slot");
-		}
-		si = TryToUnequip(actor, core->QuerySlot(Slot), Count);
-		actor->RefreshEffects();
-		actor->ReinitQuickSlots();
-		core->SetEventFlag(EF_SELECTION);
+	if (!Type && (unsigned int) Slot > core->GetInventorySize()) {
+		return AttributeError("Invalid slot");
 	}
-	if (!si) {
-		Py_RETURN_NONE;
-	}
-
-	OverrideSound(si->ItemResRef, Sound, IS_GET);
-	if (!Sound.IsEmpty()) {
-		core->GetAudioPlayback().Play(Sound, AudioPreset::ScreenAction, SFXChannel::GUI);
-	}
-
-	//if res is positive, it is gold!
-	int res = core->CanMoveItem(si);
-	if (res > 0) {
-		game->AddGold(res);
-		delete si;
-		Py_RETURN_NONE;
-	}
-
-	core->DragItem(si, ResRefFromPy(resref));
+	// the item goes into the seat's hand (Game::GetHeldItem); the cursor shows it
+	RunPlayerCommand(ActorCommand(CommandVerb::PickUpItem, actor, Slot, Count, Type ? 1 : 0));
 	Py_RETURN_NONE;
 }
 
@@ -9580,7 +9139,6 @@ slot fitting for the item.\n\
 
 static PyObject* GemRB_DropDraggedItem(PyObject* /*self*/, PyObject* args)
 {
-	ResRef Sound;
 	int globalID, Slot;
 	PARSE_ARGS(args, "ii", &globalID, &Slot);
 
@@ -9598,156 +9156,11 @@ static PyObject* GemRB_DropDraggedItem(PyObject* /*self*/, PyObject* args)
 	GET_GAME();
 	GET_ACTOR_GLOBAL();
 
-	if (Slot == -2) {
-		Map* map = actor->GetCurrentArea();
-		if (!map) {
-			return RuntimeError("No current area!");
-		}
-		Container* cc = map->GetPile(actor->Pos);
-		if (!cc) {
-			return RuntimeError("No current container!");
-		}
-		CREItem* si = core->GetDraggedItem()->item;
-		int res = cc->AddItem(si);
-		OverrideSound(si->ItemResRef, Sound, IS_DROP);
-		if (!Sound.IsEmpty()) {
-			core->GetAudioPlayback().Play(Sound, AudioPreset::ScreenAction, SFXChannel::GUI);
-		}
-		if (res == ASI_SUCCESS) {
-			// Whole amount was placed
-			core->ReleaseDraggedItem();
-		}
-		return PyLong_FromLong(res);
-	}
-
-	int Slottype, Effect;
-	switch (Slot) {
-		case -1:
-			//anything but inventory
-			Slottype = ~SLOT_INVENTORY;
-			Effect = 1;
-			break;
-		case -3:
-			//only inventory
-			Slottype = -1;
-			Effect = 0;
-			break;
-		default:
-			Slot = core->QuerySlot(Slot);
-			Slottype = core->QuerySlotType(Slot);
-			Effect = core->QuerySlotEffects(Slot);
-	}
-
-	// too far away?
-	unsigned int maxPassingDistance = gamedata->GetMiscRule("MAX_DRAGGING_DISTANCE");
+	Command cmd = ActorCommand(CommandVerb::DropItem, actor, Slot);
+	// the selected character hands it over (too far away?)
 	const Actor* current = game->FindPC(game->GetSelectedPCSingle());
-	if (current && current != actor &&
-	    (actor->GetCurrentArea() != current->GetCurrentArea() ||
-	     SquaredPersonalDistance(actor, current) > maxPassingDistance * maxPassingDistance)) {
-		displaymsg->DisplayConstantString(HCStrings::TooFarAway, GUIColors::WHITE);
-		return PyLong_FromLong(ASI_FAILED);
-	}
-
-	CREItem* slotitem = core->GetDraggedItem()->item;
-	const Item* item = gamedata->GetItem(slotitem->ItemResRef);
-	if (!item) {
-		return PyLong_FromLong(ASI_FAILED);
-	}
-	bool ranged = item->GetWeaponHeader(true) != nullptr;
-
-	// can't equip item because of similar already equipped
-	if (Effect) {
-		if (item->ItemExcl & actor->inventory.GetEquipExclusion(Slot)) {
-			displaymsg->DisplayConstantString(HCStrings::ItemExclusion, GUIColors::WHITE);
-			//freeing the item before returning
-			gamedata->FreeItem(item, slotitem->ItemResRef, false);
-			return PyLong_FromLong(ASI_FAILED);
-		}
-	}
-
-	if ((Slottype != -1) && (Slottype & SLOT_WEAPON)) {
-		const CREItem* weapon = actor->inventory.GetUsedWeapon(false, Effect);
-		if (weapon && (weapon->Flags & IE_INV_ITEM_CURSED)) {
-			displaymsg->DisplayConstantString(HCStrings::Cursed, GUIColors::WHITE);
-			gamedata->FreeItem(item, slotitem->ItemResRef, false);
-			return PyLong_FromLong(ASI_FAILED);
-		}
-	}
-
-	// can't equip item because it is not identified
-	if ((Slottype == SLOT_ITEM) && !(slotitem->Flags & IE_INV_ITEM_IDENTIFIED)) {
-		const ITMExtHeader* eh = item->GetExtHeader(0);
-		if (eh && eh->IDReq) {
-			displaymsg->DisplayConstantString(HCStrings::ItemNeedsId, GUIColors::WHITE);
-			gamedata->FreeItem(item, slotitem->ItemResRef, false);
-			return PyLong_FromLong(ASI_FAILED);
-		}
-	}
-
-	//it is always possible to put these items into the inventory
-	if (!(Slottype & SLOT_INVENTORY)) {
-		if (CheckRemoveItem(actor, slotitem, CRI::Equip)) {
-			gamedata->FreeItem(item, slotitem->ItemResRef, false);
-			return PyLong_FromLong(ASI_FAILED);
-		}
-	}
-
-	//CanUseItemType will check actor's class bits too
-	Slottype = core->CanUseItemType(Slottype, item, actor, true) & SLOT_UMD_MASK;
-	//resolve the equipping sound, it needs to be resolved before
-	OverrideSound(slotitem->ItemResRef, Sound, IS_DROP);
-
-	//freeing the item before returning
-	gamedata->FreeItem(item, slotitem->ItemResRef, false);
-	if (!Slottype) {
-		return PyLong_FromLong(ASI_FAILED);
-	}
-	int res = actor->inventory.AddSlotItem(slotitem, Slot, Slottype, ranged);
-	if (res) {
-		//release it only when fully placed
-		if (res == ASI_SUCCESS) {
-			core->ReleaseDraggedItem();
-		}
-		// res == ASI_PARTIAL
-		//EquipItem (in AddSlotItem) already called RefreshEffects
-		actor->ReinitQuickSlots();
-		//couldn't place item there, try swapping (only if slot is explicit)
-	} else if (Slot >= 0) {
-		//swapping won't cure this
-		HCStrings msg = actor->inventory.WhyCantEquip(Slot, slotitem->Flags & IE_INV_ITEM_TWOHANDED, ranged);
-		if (msg != HCStrings::count) {
-			displaymsg->DisplayConstantString(msg, GUIColors::WHITE);
-			return PyLong_FromLong(ASI_FAILED);
-		}
-		// pst: also check TNO earing/eye silliness: both share the same slot type
-		if (Slottype == 1 && !CheckEyeEarMatch(slotitem, Slot)) {
-			displaymsg->DisplayConstantString(HCStrings::WrongItemType, GUIColors::WHITE);
-			return PyLong_FromLong(ASI_FAILED);
-		}
-		CREItem* tmp = TryToUnequip(actor, Slot, 0);
-		if (tmp) {
-			//this addslotitem MUST succeed because the slot was
-			//just emptied (canuseitemtype already confirmed too)
-			actor->inventory.AddSlotItem(slotitem, Slot, Slottype);
-			core->ReleaseDraggedItem();
-			DragItem(tmp);
-			// switched items, not returned by normal AddSlotItem
-			res = ASI_SWAPPED;
-			//EquipItem (in AddSlotItem) already called RefreshEffects
-			actor->RefreshEffects();
-			actor->ReinitQuickSlots();
-			core->SetEventFlag(EF_SELECTION);
-		} else {
-			res = ASI_FAILED;
-		}
-	} else {
-		displaymsg->DisplayConstantString(HCStrings::InventoryFull, GUIColors::WHITE);
-	}
-
-	if (Sound && Sound[0]) {
-		core->GetAudioPlayback().Play(Sound, AudioPreset::ScreenAction, SFXChannel::GUI);
-	}
-	return PyLong_FromLong(res);
+	cmd.target = current ? current->GetGlobalID() : 0;
+	return PyLong_FromLong(RunPlayerCommand(std::move(cmd)));
 }
 
 PyDoc_STRVAR(GemRB_IsDraggingItem__doc,
@@ -9940,23 +9353,21 @@ static PyObject* GemRB_SetMapAnimation(PyObject* /*self*/, PyObject* args)
 	int Cycle = 0;
 	int Flags = 0x19;
 	ieWordSigned Height = 0x1e;
-	//the animation is cloned by AddAnimation, so we can keep the original on
-	//the stack
-	AreaAnimation anim;
-	PARSE_ARGS(args, "iiO|iih", &anim.Pos.x, &anim.Pos.y, &pyRef, &Flags, &Cycle, &Height);
+	Point pos;
+	PARSE_ARGS(args, "iiO|iih", &pos.x, &pos.y, &pyRef, &Flags, &Cycle, &Height);
 
 	GET_GAME();
-
 	GET_MAP();
 
-	ResRef resref = ResRefFromPy(pyRef);
-	anim.appearance = 0xffffffff; //scheduled for every hour
-	anim.Name = resref;
-	anim.BAM = resref;
-	anim.flags = AreaAnimation::Flags(Flags);
-	anim.sequence = static_cast<AreaAnimation::index_t>(Cycle);
-	anim.height = Height;
-	map->AddAnimation(anim);
+	Command cmd(CommandVerb::Script);
+	cmd.ints[0] = int32_t(ScriptOp::SetMapAnimation);
+	cmd.target = map->GetGlobalID();
+	cmd.resref = ResRefFromPy(pyRef);
+	cmd.point = pos;
+	cmd.ints[1] = Flags;
+	cmd.ints[2] = Cycle;
+	cmd.ints[3] = Height;
+	RunPlayerCommand(std::move(cmd));
 	Py_RETURN_NONE;
 }
 
@@ -9992,12 +9403,13 @@ static PyObject* GemRB_SetMapnote(PyObject* /*self*/, PyObject* args)
 		text = PyString_AsStringObj(textObject);
 	}
 
-	if (text.length() > 0) {
-		std::array<ieDword, 5> garbage {};
-		map->AddMapNote(point, MapNote(std::move(text), color, false, garbage));
-	} else {
-		map->RemoveMapNote(point);
-	}
+	Command cmd(CommandVerb::MapNote);
+	const Actor* pc = core->GetFirstSelectedPC(false);
+	if (pc && pc->GetCurrentArea() == map) cmd.actors.push_back(pc->GetGlobalID());
+	cmd.point = point;
+	cmd.ints[0] = color;
+	cmd.text = RecodedStringFromWideStringBytes(text.c_str(), text.length() * sizeof(char16_t), "UTF-8");
+	SubmitPlayerCommand(std::move(cmd));
 	Py_RETURN_NONE;
 }
 
@@ -10025,15 +9437,17 @@ static PyObject* GemRB_SetMapDoor(PyObject* /*self*/, PyObject* args)
 	}
 
 	GET_GAME();
-
 	GET_MAP();
 
-	Door* door = map->TMap->GetDoor(ieVariable(DoorName));
-	if (!door) {
+	if (!map->TMap->GetDoor(ieVariable(DoorName))) {
 		return RuntimeError("No such door!");
 	}
-
-	door->SetDoorOpen(State, 0, 0);
+	Command cmd(CommandVerb::Script);
+	cmd.ints[0] = int32_t(ScriptOp::SetMapDoor);
+	cmd.target = map->GetGlobalID();
+	cmd.text = DoorName;
+	cmd.ints[1] = State;
+	RunPlayerCommand(std::move(cmd));
 	Py_RETURN_NONE;
 }
 
@@ -10060,28 +9474,21 @@ static PyObject* GemRB_SetMapExit(PyObject* /*self*/, PyObject* args)
 	PARSE_ARGS(args, "s|Os", &ExitName, &NewArea, &NewEntrance);
 
 	GET_GAME();
-
 	GET_MAP();
 
-	InfoPoint* ip = map->TMap->GetInfoPoint(ieVariable(ExitName));
+	const InfoPoint* ip = map->TMap->GetInfoPoint(ieVariable(ExitName));
 	if (!ip || ip->Type != ST_TRAVEL) {
 		return RuntimeError("No such exit!");
 	}
-
-	if (!NewArea) {
-		//disable entrance
-		ip->Flags |= TRAP_DEACTIVATED;
-	} else {
-		//activate entrance
-		ip->Flags &= ~TRAP_DEACTIVATED;
-		//set destination area
-		ip->Destination = ResRefFromPy(NewArea);
-		//change entrance only if supplied
-		if (NewEntrance) {
-			ip->EntranceName = ieVariable(NewEntrance);
-		}
+	Command cmd(CommandVerb::Script);
+	cmd.ints[0] = int32_t(ScriptOp::SetMapExit);
+	cmd.target = map->GetGlobalID();
+	cmd.text = ExitName;
+	if (NewArea) {
+		cmd.resref = ResRefFromPy(NewArea);
+		if (NewEntrance) cmd.text += std::string("\n") + NewEntrance;
 	}
-
+	RunPlayerCommand(std::move(cmd));
 	Py_RETURN_NONE;
 }
 
@@ -10108,16 +9515,12 @@ static PyObject* GemRB_SetMapRegion(PyObject* /*self*/, PyObject* args)
 	GET_GAME();
 	GET_MAP();
 
-	InfoPoint* ip = map->TMap->GetInfoPoint(ieVariable(Name));
-	if (ip) {
-		if (TrapScript) {
-			ip->Flags &= ~TRAP_DEACTIVATED;
-			ip->SetScript(ResRefFromPy(TrapScript), 0);
-		} else {
-			ip->Flags |= TRAP_DEACTIVATED;
-		}
-	}
-
+	Command cmd(CommandVerb::Script);
+	cmd.ints[0] = int32_t(ScriptOp::SetMapRegion);
+	cmd.target = map->GetGlobalID();
+	cmd.text = Name;
+	if (TrapScript) cmd.resref = ResRefFromPy(TrapScript);
+	RunPlayerCommand(std::move(cmd));
 	Py_RETURN_NONE;
 }
 
@@ -10149,15 +9552,21 @@ static PyObject* GemRB_CreateCreature(PyObject* /*self*/, PyObject* args)
 	GET_GAME();
 	GET_MAP();
 
-	ResRef CreResRef = ResRefFromPy(cstr);
-	ScriptID gid;
+	Command cmd(CommandVerb::Script);
+	cmd.ints[0] = int32_t(ScriptOp::CreateCreature);
+	cmd.target = map->GetGlobalID();
+	cmd.resref = ResRefFromPy(cstr);
 	if (PosX != -1 && PosY != -1) {
-		gid = map->SpawnCreature(Point(PosX, PosY), CreResRef);
+		cmd.point = Point(PosX, PosY);
+		cmd.ints[1] = 1;
 	} else {
 		GET_ACTOR_GLOBAL();
-		gid = map->SpawnCreature(actor->Pos, CreResRef, Size(10, 10));
+		cmd.actors.push_back(actor->GetGlobalID());
+		cmd.target = 0;
 	}
-	return PyLong_FromLong(gid);
+	// host only; the spawned creature's ID is not known before the command applies
+	RunPlayerCommand(std::move(cmd));
+	return PyLong_FromLong(0);
 }
 
 PyDoc_STRVAR(GemRB_RevealArea__doc,
@@ -10184,11 +9593,15 @@ static PyObject* GemRB_RevealArea(PyObject* /*self*/, PyObject* args)
 	int Value;
 	PARSE_ARGS(args, "iiii", &x, &y, &radius, &Value);
 
-	Point p(x, y);
 	GET_GAME();
 	GET_MAP();
-	map->ExploreMapChunk(SearchmapPoint(p), radius, Value);
-
+	Command cmd(CommandVerb::Script);
+	cmd.ints[0] = int32_t(ScriptOp::RevealArea);
+	cmd.target = map->GetGlobalID();
+	cmd.point = Point(x, y);
+	cmd.ints[1] = radius;
+	cmd.ints[2] = Value;
+	RunPlayerCommand(std::move(cmd));
 	Py_RETURN_NONE;
 }
 
@@ -10214,11 +9627,13 @@ static PyObject* GemRB_ExploreArea(PyObject* /*self*/, PyObject* args)
 	PyObject* explored = nullptr;
 	PARSE_ARGS(args, "|O", &explored);
 	GET_GAME();
-
 	GET_MAP();
 
-	map->FillExplored(explored ? PyObject_IsTrue(explored) : false);
-
+	Command cmd(CommandVerb::Script);
+	cmd.ints[0] = int32_t(ScriptOp::ExploreArea);
+	cmd.target = map->GetGlobalID();
+	cmd.ints[1] = explored ? PyObject_IsTrue(explored) : 0;
+	RunPlayerCommand(std::move(cmd));
 	Py_RETURN_NONE;
 }
 
@@ -11787,43 +11202,10 @@ PyDoc_STRVAR(GemRB_RunRestScripts__doc,
 
 static PyObject* GemRB_RunRestScripts(PyObject* /*self*/, PyObject* /*args*/)
 {
-	int dreamed = 0;
 	GET_GAME();
-
-	// check if anyone wants to banter first (bg2)
-	static int dreamer = -2;
-	if (dreamer == -2) {
-		AutoTable pdtable = gamedata->LoadTable("pdialog");
-		assert(pdtable);
-		dreamer = pdtable->GetColumnIndex("DREAM_SCRIPT_FILE");
-	}
-	if (dreamer < 0) {
-		return PyLong_FromLong(dreamed);
-	}
-
-	AutoTable pdtable = gamedata->LoadTable("pdialog");
-	assert(pdtable);
-	int ii = game->GetPartySize(true); // party size, only alive
-	bool bg2expansion = core->GetGame()->Expansion == GAME_TOB;
-	while (ii--) {
-		Actor* tar = game->GetPC(ii, true);
-		const ieVariable& scriptname = tar->GetScriptName();
-		if (pdtable->GetRowIndex(scriptname) != TableMgr::npos) {
-			ResRef resRef;
-			if (bg2expansion) {
-				resRef = pdtable->QueryField(scriptname, "25DREAM_SCRIPT_FILE");
-			} else {
-				resRef = pdtable->QueryField(scriptname, "DREAM_SCRIPT_FILE");
-			}
-			auto restscript = MakeHolder<GameScript>(resRef, tar, 0, false);
-			if (restscript->Update()) {
-				// there could be several steps involved, so we can't reliably check tar->Timers.lastRested
-				dreamed = 1;
-			}
-		}
-	}
-
-	return PyLong_FromLong(dreamed);
+	Command cmd(CommandVerb::Rest);
+	cmd.ints[3] = 1; // the dream scripts
+	return PyLong_FromLong(RunPlayerCommand(std::move(cmd)));
 }
 
 PyDoc_STRVAR(GemRB_RestParty__doc,
@@ -11859,6 +11241,7 @@ static PyObject* GemRB_RestParty(PyObject* /*self*/, PyObject* args)
 	// - resting in inns: popup a GUISTORE error window with the reason
 	PyObject* dict = PyDict_New();
 	ieStrRef err = ieStrRef::INVALID;
+	// the same check the command runs: the reason is only shown here
 	bool cannotRest = !game->CanPartyRest((RestChecks) flags, &err);
 	// fall back to the generic: you may not rest at this time
 	if (err == ieStrRef::INVALID) {
@@ -11874,9 +11257,12 @@ static PyObject* GemRB_RestParty(PyObject* /*self*/, PyObject* args)
 		PyDict_SetItemString(dict, "Cutscene", DecRef(PyBool_FromLong, 0));
 	} else {
 		PyDict_SetItemString(dict, "ErrorMsg", DecRef(PyLong_FromLong, -1));
-		// all is well, so do the actual resting
-		RestChecks remainingFlags = static_cast<RestChecks>(flags & (RestChecks::Area | RestChecks::NoRepeats));
-		PyDict_SetItemString(dict, "Cutscene", DecRef(PyBool_FromLong, game->RestParty(remainingFlags, dream, hp)));
+		// all is well, so do the actual resting (a command; queued in a networked game,
+		// where the cutscene starts when it applies)
+		Command cmd(CommandVerb::Rest);
+		cmd.ints = { flags, dream, hp, 0 };
+		int cutscene = RunPlayerCommand(std::move(cmd));
+		PyDict_SetItemString(dict, "Cutscene", DecRef(PyBool_FromLong, cutscene > 0));
 	}
 
 	return dict;
@@ -12253,32 +11639,14 @@ static PyObject* GemRB_StealFailed(PyObject* /*self*/, PyObject* /*args*/)
 	if (!store) {
 		return RuntimeError("No store loaded!");
 	}
-	GET_MAP();
-
-	Actor* owner = map->GetActorByGlobalID(store->GetOwnerID());
-	if (!owner) owner = game->GetActorByGlobalID(store->GetOwnerID());
-	if (!owner) {
-		Log(WARNING, "GUIScript", "No owner found!");
-		Py_RETURN_NONE;
-	}
 	const Actor* attacker = game->FindPC(game->GetSelectedPCSingle());
 	if (!attacker) {
 		Log(WARNING, "GUIScript", "No thief found!");
 		Py_RETURN_NONE;
 	}
-
-	// apply the reputation penalty
-	int repmod = gamedata->GetReputationMod(2);
-	if (repmod) {
-		game->SetReputation(game->Reputation + repmod);
-	}
-
-	//not sure if this is ok
-	//owner->LastDisarmFailed = attacker->GetGlobalID();
-	if (core->HasFeature(GFFlags::STEAL_IS_ATTACK)) {
-		owner->AttackedBy(attacker);
-	}
-	owner->AddTrigger(TriggerEntry(trigger_stealfailed, attacker->GetGlobalID()));
+	Command cmd = ActorCommand(CommandVerb::StoreItem, attacker, 0, 0, 0, 2);
+	cmd.resref = store->Name;
+	RunPlayerCommand(std::move(cmd));
 	Py_RETURN_NONE;
 }
 
@@ -13090,7 +12458,9 @@ static PyMethodDef GemRBMethods[] = {
 	METHOD(DispelEffect, METH_VARARGS),
 	METHOD(DisplayString, METH_VARARGS),
 	METHOD(DragItem, METH_VARARGS),
+	METHOD(BeginCommandBatch, METH_NOARGS),
 	METHOD(DropDraggedItem, METH_VARARGS),
+	METHOD(EndCommandBatch, METH_NOARGS),
 	METHOD(DumpActor, METH_VARARGS),
 	METHOD(EnableCheatKeys, METH_VARARGS),
 	METHOD(EndCutSceneMode, METH_NOARGS),

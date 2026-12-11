@@ -13,8 +13,10 @@
 # druid, ranger, sorcerer, monk, shaman; the others are multiclasses (barbarian is a fighter kit)
 SINGLE_CLASSES = (1, 2, 3, 4, 5, 6, 11, 12, 19, 20, 21)
 
+import Multiclass5e
+
 # the highest class level, and the last level of XPLEVEL.2DA
-MAX_CLASS_LEVEL = 20
+MAX_CLASS_LEVEL = Multiclass5e.MAX_CLASS_LEVEL
 
 # CheckClassLevelUp results, as FifthEditionRules::ClassLevelUp (and GemRB.CheckClassLevel5e)
 OK, SWITCH_OFF, NOT_A_CLASS, MULTI_OR_DUAL, PREREQUISITES, CLASS_CAP, CHARACTER_CAP, NOT_ENOUGH_XP = range (8)
@@ -52,24 +54,14 @@ def CharacterLevel (levels):
 	return sum (level for level in levels.values () if level > 0)
 
 def CharacterLevelXP (xpTable, level, above20 = 0):
-	"""X(n): the XP of character level n from an XPLEVEL.2DA row (xpTable[n-1]) up to 20, then
-	XP_PER_LEVEL_ABOVE_20 per level (0: X(20) - X(19)). 0 up to level 1; -1 for a short row."""
+	"""X(n): Multiclass5e.LevelRules.CharacterLevelXP (XP_PER_LEVEL_ABOVE_20 above20)."""
 
-	if level <= 1:
-		return 0
-	if level <= MAX_CLASS_LEVEL:
-		return xpTable[level - 1] if level <= len(xpTable) else -1
-	if len(xpTable) < MAX_CLASS_LEVEL:
-		return -1
-	step = above20 if above20 > 0 else xpTable[MAX_CLASS_LEVEL - 1] - xpTable[MAX_CLASS_LEVEL - 2]
-	return min(xpTable[MAX_CLASS_LEVEL - 1] + max(step, 0) * (level - MAX_CLASS_LEVEL), 2**31 - 1)
+	return Multiclass5e.LevelRules (above20 = above20).CharacterLevelXP (xpTable, level)
 
 def LevelUpXP (xpTable, level, cap = 20, above20 = 0):
-	"""The total XP of character level `level`; -1 above CHARACTER_LEVEL_CAP (0 uncapped)."""
+	"""The total XP of character level `level`; -1 above CHARACTER_LEVEL_CAP cap (0 uncapped)."""
 
-	if cap > 0 and level > cap:
-		return -1
-	return CharacterLevelXP (xpTable, level, above20)
+	return Multiclass5e.LevelRules (cap = cap, above20 = above20).LevelUpXP (xpTable, level)
 
 def CheckClassLevelUp (levels, classID, prerequisites, scores, xp, xpTable, cap = 20, above20 = 0):
 	"""Whether a character with these class levels (dict class ID -> level) can take a level in
@@ -109,14 +101,9 @@ def CanLevelUp (levels, prerequisites, scores, xp, xpTable, cap = 20, above20 = 
 		for cls in SINGLE_CLASSES)
 
 def LevelHitPoints (die, maximum = False):
-	"""A hit point table row (sides, rolls, bonus) without rolling: the maximum or the 5e average."""
+	"""A hit point table row (sides, rolls, bonus) without rolling (Multiclass5e.LevelHitPoints)."""
 
-	sides, rolls, bonus = die
-	if rolls <= 0 or sides <= 0:
-		return bonus
-	if maximum:
-		return rolls * sides + bonus
-	return rolls * (sides // 2 + 1) + bonus
+	return Multiclass5e.LevelHitPoints (die, maximum)
 
 def ClassLevelHitPoints (table, classLevel):
 	"""The hit points of reaching classLevel at a level-up (FifthEditionRules::ClassLevelHitPoints):

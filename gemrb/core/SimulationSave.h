@@ -52,6 +52,15 @@ class Game;
  *         script timers (count, then ID and expiry); restored on Commit() by global ID where
  *         the name matches. Action queues, current actions, pending triggers and stances
  *         are not kept, so a loaded game still continues differently after a few ticks.
+ *   CMDQ  (S3) the player commands queued but not yet applied: the seats' next sequence
+ *         numbers (count, then seat and number), then the byte length and the command list
+ *         (SerializeCommands). Saved rather than dropped: a lockstep save must hold the
+ *         commands all peers already agreed on, or a reload would diverge from the peers'
+ *         games. Restored by Apply(); commands for ticks before the save's are dropped.
+ *   HAND  (S3) the items the seats hold between picking up and dropping (Game::GetHeldItem):
+ *         count, then seat, item resref (as a name), expiry, the three usages and the flags.
+ *         The GUI drops a held item into the inventory when the inventory closes, so this
+ *         is normally empty; outside deterministic mode it is not applied (the item is lost).
  *
  *   CLSL  (only when some character has them) 5e per-class levels (Actor::classLevels5e) of the party
  *         and the global NPCs: count, then per actor its list (0 party, 1 NPCs), index, scripting

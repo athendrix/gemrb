@@ -153,6 +153,9 @@ Game::~Game(void)
 	for (auto map : Maps) {
 		delete map;
 	}
+	for (const auto& held : heldItems) {
+		delete held.second;
+	}
 	for (const auto& pc : PCs) {
 		delete pc;
 	}
@@ -1726,6 +1729,33 @@ void Game::UpdateScripts()
 			core->GetGUIScriptEngine()->RunFunction("PartyReform", "OpenReformPartyWindow");
 		}
 		return;
+	}
+}
+
+int Game::RunCommand(Command cmd)
+{
+	if (commands.AppliesAtOnce()) {
+		int value = 0;
+		commands.ApplyNow(*this, std::move(cmd), RealTime, &value);
+		return value;
+	}
+	int predicted = PredictCommand(*this, cmd);
+	commands.Submit(std::move(cmd), RealTime);
+	return predicted;
+}
+
+CREItem* Game::GetHeldItem(uint8_t seat) const
+{
+	auto it = heldItems.find(seat);
+	return it == heldItems.end() ? nullptr : it->second;
+}
+
+void Game::SetHeldItem(uint8_t seat, CREItem* item)
+{
+	if (item) {
+		heldItems[seat] = item;
+	} else {
+		heldItems.erase(seat);
 	}
 }
 

@@ -18,6 +18,8 @@ FILE(GLOB gemrb_core_LIB_SRCS
 	CharAnimations.cpp
 	Command.cpp
 	CommandApply.cpp
+	CommandItems.cpp
+	CommandPeer.cpp
 	Core.cpp
 	Debug.cpp
 	DetMath.cpp

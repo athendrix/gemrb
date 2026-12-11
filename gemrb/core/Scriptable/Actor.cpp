@@ -2984,10 +2984,31 @@ void Actor::RefreshHP()
 	// 5erules.2da CON_BONUS_LEVEL can replace the CONBONLVL of classes.2da
 	// (iwd2 has no such table and ignores the cap)
 	const int tableBonusLevel = bonindex < maxLevelForHpRoll.size() ? maxLevelForHpRoll[bonindex] : 0;
-	const int maxBonusLevel = FifthEditionRules::Active().ConBonusLevelCap(tableBonusLevel);
+	const FifthEditionRules& rules5e = FifthEditionRules::Active();
+	const int maxBonusLevel = rules5e.ConBonusLevelCap(tableBonusLevel);
+
+	// 5e multi- and dual-classes get the bonus for every class level, each class up to the cap
+	const bool dual5e = rules5e.dualClass5e && IsDualClassed();
+	const bool multi5e = rules5e.multiclassTogether && IsMultiClassed();
+	if (multi5e) {
+		static const std::array<unsigned int, 3> levelStats = { IE_LEVEL, IE_LEVEL2, IE_LEVEL3 };
+		size_t classes = std::min<size_t>(CountBits(multiclass), levelStats.size());
+		bonlevel = 0;
+		for (size_t i = 0; i < classes; ++i) {
+			bonlevel += FifthEditionRules::ConBonusLevels(int(BaseStats[levelStats[i]]), maxBonusLevel);
+		}
+	}
+	// 5e per-class levels (PER_CLASS_LEVELS) likewise: every class level, each class up to the cap
+	const bool perClass5e = !classLevels5e.Empty() && !third;
+	if (perClass5e) {
+		bonlevel = 0;
+		for (const auto& taken : classLevels5e.Taken()) {
+			bonlevel += FifthEditionRules::ConBonusLevels(taken.second, maxBonusLevel);
+		}
+	}
 
 	//we must limit the levels to the max allowable
-	if (!third && bonlevel > maxBonusLevel) {
+	if (!third && !multi5e && !perClass5e && bonlevel > maxBonusLevel) {
 		bonlevel = maxBonusLevel;
 	}
 	if (IsDualClassed()) {
@@ -2999,7 +3020,10 @@ void Actor::RefreshHP()
 		oldlevel = (oldlevel > maxBonusLevel) ? maxBonusLevel : oldlevel;
 		// give the bonus only for the levels where there were actually rolls
 		// if we wanted to be really strict, the old bonindex and max roll level would need to be looked up
-		if (oldlevel == maxBonusLevel) {
+		if (dual5e) {
+			// every new class level rolls (no inactive levels), up to the cap
+			bonlevel = FifthEditionRules::ConBonusLevels(bonlevel, maxBonusLevel);
+		} else if (oldlevel == maxBonusLevel) {
 			bonlevel = 0;
 		} else {
 			bonlevel -= oldlevel; // the actual number of "rolling" levels for the new bonus
@@ -8343,7 +8367,8 @@ void Actor::AddExperience(int exp, int combat)
 	exp = ((exp * (100 + bonus)) / 100) + BaseStats[xpStat];
 	int classID = GetActiveClass() - 1;
 	if (classID < classcount) {
-		if (xpCap[classID] > 0 && exp > xpCap[classID]) {
+		// (5erules.2da CHARACTER_LEVEL_CAP 0, uncapped levels, lifts the cap too)
+		if (xpCap[classID] > 0 && exp > xpCap[classID] && !FifthEditionRules::Active().IgnoresXPCap()) {
 			exp = xpCap[classID];
 		}
 	}
@@ -11058,7 +11083,18 @@ bool Actor::IsDualInactive() const
 
 	//since GetXPLevel returns the average of the 2 levels, oldclasslevel will
 	//only be less than GetXPLevel when the new class surpasses it
-	return oldlevel >= GetXPLevel(false);
+	// (5erules.2da DUALCLASS_5E: dual-classing takes levels in a new class, the old one stays active)
+	return FifthEditionRules::Active().DualClassInactive(int(oldlevel), int(GetXPLevel(false)));
+}
+
+ieDword Actor::GetDualClassOldClass() const
+{
+	if (!IsDualClassed()) return 0;
+	int mcwas = Modified[IE_MC_FLAGS] & MC_WAS_ANY;
+	for (int isClass = 0; isClass < ISCLASSES; isClass++) {
+		if (mcwas == mcwasflags[isClass]) return classesiwd2[isClass];
+	}
+	return 0;
 }
 
 bool Actor::IsDualSwap() const

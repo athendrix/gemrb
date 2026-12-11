@@ -25,11 +25,13 @@
 
 #include <array>
 #include <atomic>
+#include <map>
 #include <vector>
 
 namespace GemRB {
 
 class Actor;
+class CREItem;
 class Map;
 class Particles;
 enum BlitFlags : uint32_t;
@@ -264,6 +266,9 @@ private:
 	bool restingUntilHealed = false;
 	// player commands waiting for their tick (fork/ARCHITECTURE.md, S3)
 	CommandQueue commands;
+	// the item each seat holds between picking it up and dropping it (S3): in nobody's
+	// inventory, owned here; the GUI's dragged item shows the local seat's
+	std::map<uint8_t, CREItem*> heldItems;
 
 public:
 	std::vector<Actor*> selected;
@@ -499,6 +504,17 @@ public:
 	 * of RealTime when that tick starts.
 	 */
 	const Command& SubmitCommand(Command cmd) { return commands.Submit(std::move(cmd), RealTime); }
+	/**
+	 * Runs a GUI-synchronous player command (inventory, spellbook, store, level-up): applied
+	 * at once in a local session, queued in a networked one (CommandQueue::AppliesAtOnce());
+	 * returns the result value, a prediction (PredictCommand) when queued.
+	 */
+	int RunCommand(Command cmd);
+	/** The item seat holds (picked up, not yet dropped), or nullptr. */
+	CREItem* GetHeldItem(uint8_t seat) const;
+	/** Seat now holds item (owned by the game; nullptr: holds nothing, the item is not deleted). */
+	void SetHeldItem(uint8_t seat, CREItem* item);
+	const std::map<uint8_t, CREItem*>& GetHeldItems() const noexcept { return heldItems; }
 	CommandQueue& GetCommandQueue() noexcept { return commands; }
 	const CommandQueue& GetCommandQueue() const noexcept { return commands; }
 	bool IsPaused() const noexcept { return paused; }

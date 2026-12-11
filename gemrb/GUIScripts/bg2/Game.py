@@ -62,7 +62,8 @@ def FixProtagonist( idx):
 	XP = GemRB.GetPlayerStat (idx, IE_XP)
 	XP2 = CommonTables.ClassSkills.GetValue (ClassName, "STARTXP2", GTV_INT)
 	Dual = GUICommon.IsDualClassedDetailed (idx)
-	if Dual[0] > 0:
+	# (5erules.2da DUALCLASS_5E keeps the XP when dual-classing: nothing to add)
+	if Dual[0] > 0 and not LUCommon.DualClass5eLevels (idx):
 		OldLevel = GemRB.GetPlayerStat (idx, IE_LEVEL)
 		if GUICommon.IsDualSwap (idx):
 			OldLevel = GemRB.GetPlayerStat (idx, IE_LEVEL2)

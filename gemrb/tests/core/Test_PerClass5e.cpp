@@ -191,6 +191,7 @@ TEST(PerClass5e, HitPoints)
 	#include "DeterminismHarness.h"
 	#include "LiveGameFixture.h"
 
+	#include "../../core/Command.h"
 	#include "../../core/Determinism.h"
 	#include "../../core/Game.h"
 	#include "../../core/SaveGame.h"
@@ -361,6 +362,71 @@ TEST_F(PerClass5eTest, TakeLevelsInTwoClasses)
 	// the character level cap
 	game->rules5e.characterLevelCap = 7;
 	EXPECT_EQ(pc->CheckClassLevelUp5e(MAGE), Result::CharacterCap);
+}
+
+// the level-up's player command (fork/ARCHITECTURE.md S3): applied, predicted and checked for peers
+TEST_F(PerClass5eTest, TakeClassLevelCommand)
+{
+	auto take = [this](ieDword classID) {
+		Command cmd(CommandVerb::TakeClassLevel);
+		cmd.actors.push_back(pc->GetGlobalID());
+		cmd.ints[0] = int32_t(classID);
+		return cmd;
+	};
+	const int ok = int(Result::Ok);
+
+	// predicted from the rules without changing anything
+	EXPECT_EQ(PredictCommand(*game, take(MAGE)), ok);
+	EXPECT_EQ(PredictCommand(*game, take(CLERIC)), int(Result::Prerequisites));
+	EXPECT_TRUE(pc->classLevels5e.Empty());
+
+	// the round trip of the serialised form
+	std::vector<uint8_t> bytes;
+	SerializeCommand(take(MAGE), bytes);
+	size_t offset = 0;
+	Command read;
+	ASSERT_TRUE(DeserializeCommand(bytes, offset, read));
+	EXPECT_EQ(read, take(MAGE));
+
+	// applied: the level, a refused one changes nothing
+	int value = -1;
+	EXPECT_FALSE(ApplyCommand(*game, take(CLERIC), &value));
+	EXPECT_EQ(value, int(Result::Prerequisites));
+	EXPECT_TRUE(pc->classLevels5e.Empty());
+	EXPECT_TRUE(ApplyCommand(*game, take(MAGE), &value));
+	EXPECT_EQ(value, ok);
+	EXPECT_EQ(pc->classLevels5e, Levels({ { FIGHTER, 5 }, { MAGE, 1 } }));
+	EXPECT_EQ(pc->GetBase(IE_LEVEL), 6u);
+
+	// in a batch, as LevelUpDonePress sends it
+	Command batch(CommandVerb::Batch);
+	Command lore(CommandVerb::SetStat);
+	lore.actors.push_back(pc->GetGlobalID());
+	lore.ints = { int32_t(IE_LORE), 30, 0, 0 };
+	bytes = SerializeCommands({ lore, take(FIGHTER) });
+	batch.text.assign(bytes.begin(), bytes.end());
+	EXPECT_TRUE(ApplyCommand(*game, batch, &value));
+	EXPECT_EQ(value, ok);
+	EXPECT_EQ(pc->classLevels5e, Levels({ { FIGHTER, 6 }, { MAGE, 1 } }));
+	EXPECT_EQ(pc->GetBase(IE_LORE), 30u);
+
+	// a peer: only per-class classes of commandable actors; the rules are checked when applied
+	auto peer = [](Command cmd) {
+		cmd.seat = 1;
+		return cmd;
+	};
+	std::string reason;
+	EXPECT_FALSE(CheckPeerCommand(*game, peer(take(7)), &reason)) << "a multiclass ID";
+	EXPECT_FALSE(CheckPeerCommand(*game, peer(take(0)), &reason));
+	EXPECT_FALSE(CheckPeerCommand(*game, peer(take(1000)), &reason));
+	Command nobody = take(MAGE);
+	nobody.actors = { 0xDEADBEEF };
+	EXPECT_FALSE(CheckPeerCommand(*game, peer(nobody), &reason));
+	EXPECT_TRUE(CheckPeerCommand(*game, peer(take(MAGE)), &reason)) << reason;
+	game->rules5e.perClassLevels = false;
+	EXPECT_FALSE(ApplyCommand(*game, peer(take(MAGE)), &value));
+	EXPECT_EQ(value, int(Result::SwitchOff));
+	EXPECT_EQ(pc->classLevels5e, Levels({ { FIGHTER, 6 }, { MAGE, 1 } }));
 }
 
 TEST_F(PerClass5eTest, ProficiencyAndSaves)

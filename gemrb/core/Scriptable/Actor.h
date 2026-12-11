@@ -1058,8 +1058,10 @@ public:
 	/* Returns highest of the actor levels */
 	ieDword GetHighestLevel() const;
 	bool IsWarrior() const { return (GetFighterLevel() || GetBarbarianLevel() || GetRangerLevel() || GetPaladinLevel()); }
-	/* Returns true if the old class is inactive */
+	/* Returns true if the old class is inactive (never with the 5e dual-class rules, 5erules.2da DUALCLASS_5E) */
 	bool IsDualInactive() const;
+	/* The class ID of a dual-classed actor's original class, from its MC_WAS flag; 0 for everyone else */
+	ieDword GetDualClassOldClass() const;
 	/* true if we are dual-wielding */
 	int IsDualWielding() const;
 	int GetFavoredPenalties() const;
