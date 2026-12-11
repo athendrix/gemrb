@@ -17,6 +17,7 @@
 #include "Map.h"
 #include "Rules5e.h"
 #include "Spellbook.h"
+#include "Store.h"
 #include "TileMap.h"
 
 #include "GUI/GameControl.h"
@@ -739,9 +740,20 @@ namespace {
 			case CommandVerb::LeaveContainer:
 				return core->CloseCurrentContainer() == 0;
 			case CommandVerb::LeaveStore:
-				if (!core->GetCurrentStore()) return false;
-				core->CloseCurrentStore();
-				return true;
+				{
+					const Store* store = core->GetCurrentStore();
+					if (!store) return false;
+					const ResRef name = store->Name;
+					core->CloseCurrentStore();
+					CommandDetail::CloseBags(game, name);
+					return true;
+				}
+			case CommandVerb::Bag:
+				{
+					const bool applied = CommandDetail::ApplyBag(game, cmd);
+					RefreshGUI();
+					return applied;
+				}
 			case CommandVerb::InventoryItem:
 				{
 					Actor* actor = FirstActor(game, cmd);

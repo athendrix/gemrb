@@ -82,7 +82,6 @@ static std::array<ieDword, 100> GUIAction { ~0U };
 static std::array<ieStrRef, GUIAction.size()> GUITooltip;
 static std::array<ResRef, GUIAction.size()> GUIResRef;
 static std::array<EventNameType, GUIAction.size()> GUIEvent;
-static Store* rhstore = nullptr;
 
 static EffectRef fx_learn_spell_ref = { "Spell:Learn", -1 };
 
@@ -263,6 +262,17 @@ static Command ActorCommand(CommandVerb verb, const Actor* actor, int32_t i0 = 0
 	cmd.actors.push_back(actor->GetGlobalID());
 	cmd.ints = { i0, i1, i2, i3 };
 	return cmd;
+}
+
+// the seat's bag beside the store (CommandVerb::Bag): the server's, shown, in a presentation
+// client; else the game's (stores are cached, so it is a lookup)
+static Store* RightHandStore()
+{
+	if (core->GetPresentationClient()) return core->GetPresentedRighthandStore();
+	const Game* game = core->GetGame();
+	if (!game) return nullptr;
+	const Game::OpenBag* bag = game->GetOpenBag(game->GetCommandQueue().localSeat);
+	return bag && !bag->inventory ? gamedata->GetStore(bag->store) : nullptr;
 }
 
 PyDoc_STRVAR(GemRB_BeginCommandBatch__doc,
@@ -6843,12 +6853,21 @@ static PyObject* GemRB_EnterStore(PyObject* /*self*/, PyObject* args)
 	PyObject* StoreResRef = nullptr;
 	PARSE_ARGS(args, "O", &StoreResRef);
 
-	//stores are cached, bags could be opened while in shops
-	//so better just switch to the requested store silently
-	//the core will be intelligent enough to not do excess work
-	core->SetCurrentStore(ResRefFromPy(StoreResRef), 0);
+	GET_GAME();
+	// a command (fork/CLIENT.md §10): a bag the selected party member carries, else any store
+	// (the host's scripts); stores are cached, so a bag opened in a shop just switches to it
+	const ResRef name = ResRefFromPy(StoreResRef);
+	const Actor* actor = game->GetSelectedPCSingle(false);
+	const int slot = actor ? actor->inventory.FindItem(name, 0) : -1;
+	Command cmd(CommandVerb::Bag);
+	if (slot >= 0) cmd = ActorCommand(CommandVerb::Bag, actor, slot, 1, 1);
+	cmd.ints[1] = 1;
+	cmd.ints[2] = 1;
+	cmd.resref = name;
+	RunPlayerCommand(std::move(cmd));
 
-	core->SetEventFlag(EF_OPENSTORE);
+	// a presentation client opens the window when the server's store arrives (ClientPresenter)
+	if (!core->GetPresentationClient()) core->SetEventFlag(EF_OPENSTORE);
 	Py_RETURN_NONE;
 }
 
@@ -6897,12 +6916,15 @@ static PyObject* GemRB_LoadRighthandStore(PyObject* /*self*/, PyObject* args)
 	if (!PyArg_ParseTuple(args, "O", &StoreResRef)) {
 		return AttributeError(GemRB_LoadRighthandStore__doc);
 	}
-
-	Store* newrhstore = gamedata->GetStore(ResRefFromPy(StoreResRef));
-	if (rhstore && rhstore != newrhstore) {
-		gamedata->SaveStore(rhstore);
-	}
-	rhstore = newrhstore;
+	GET_GAME();
+	// a command (fork/CLIENT.md §10): the bag the selected party member carries, beside the store
+	const ResRef bag = ResRefFromPy(StoreResRef);
+	const Actor* actor = game->GetSelectedPCSingle(false);
+	const int slot = actor ? actor->inventory.FindItem(bag, 0) : -1;
+	if (slot < 0) return RuntimeError("No such bag!");
+	Command cmd = ActorCommand(CommandVerb::Bag, actor, slot, 1, 0);
+	cmd.resref = bag;
+	RunPlayerCommand(std::move(cmd));
 	Py_RETURN_NONE;
 }
 
@@ -6921,8 +6943,8 @@ If there was no right-hand store opened, the function does nothing.\n\
 
 static PyObject* GemRB_CloseRighthandStore(PyObject* /*self*/, PyObject* /*args*/)
 {
-	gamedata->SaveStore(rhstore);
-	rhstore = nullptr;
+	// always: in a presentation client the server's bag may not have arrived yet
+	RunPlayerCommand(Command(CommandVerb::Bag));
 	Py_RETURN_NONE;
 }
 
@@ -7229,7 +7251,7 @@ static PyObject* GemRB_GetStore(PyObject* /*self*/, PyObject* args)
 
 	Store* store;
 	if (rh) {
-		store = rhstore;
+		store = RightHandStore();
 	} else {
 		store = core->GetCurrentStore();
 	}
@@ -7345,8 +7367,8 @@ static PyObject* GemRB_IsValidStoreItem(PyObject* /*self*/, PyObject* args)
 		const STOItem* si = nullptr;
 		if (type != 2) {
 			si = store->GetItem(Slot, true);
-		} else if (rhstore) {
-			si = rhstore->GetItem(Slot, true);
+		} else if (RightHandStore()) {
+			si = RightHandStore()->GetItem(Slot, true);
 		}
 		if (!si) {
 			return PyLong_FromLong(0);
@@ -7387,8 +7409,8 @@ static PyObject* GemRB_IsValidStoreItem(PyObject* /*self*/, PyObject* args)
 	}
 
 	//buying into bags respects bags' limitations
-	if (rhstore && type != 0) {
-		StoreActionFlags accept = rhstore->AcceptableItemType(item->ItemType, Flags, true);
+	if (RightHandStore() && type != 0) {
+		StoreActionFlags accept = RightHandStore()->AcceptableItemType(item->ItemType, Flags, true);
 		if (!(accept & StoreActionFlags::Sell)) {
 			ret &= ~StoreActionFlags::Buy;
 		}
@@ -7397,7 +7419,7 @@ static PyObject* GemRB_IsValidStoreItem(PyObject* /*self*/, PyObject* args)
 			ret &= ~StoreActionFlags::Sell;
 		}
 
-		if (rhstore->Capacity && rhstore->Capacity <= rhstore->GetRealStockSize()) {
+		if (RightHandStore()->Capacity && RightHandStore()->Capacity <= RightHandStore()->GetRealStockSize()) {
 			ret = (ret | StoreActionFlags::Capacity) & ~StoreActionFlags::Buy;
 		}
 	}
@@ -7476,15 +7498,15 @@ static PyObject* GemRB_SetPurchasedAmount(PyObject* /*self*/, PyObject* args)
 		return AttributeError(GemRB_SetPurchasedAmount__doc);
 	}
 	const Store* store = core->GetCurrentStore();
-	if (!store || (type && !rhstore)) {
+	if (!store || (type && !RightHandStore())) {
 		return RuntimeError("No current store!");
 	}
-	if (!(type ? rhstore : store)->GetItem(Slot, true)) {
+	if (!(type ? RightHandStore() : store)->GetItem(Slot, true)) {
 		return RuntimeError("Store item not found!");
 	}
 	Command cmd(CommandVerb::StoreItem);
 	cmd.resref = store->Name;
-	if (rhstore) cmd.text = rhstore->Name.c_str();
+	if (RightHandStore()) cmd.text = RightHandStore()->Name.c_str();
 	cmd.ints = { Slot, tmp, type ? 1 : 0, 1 };
 	RunPlayerCommand(std::move(cmd));
 	Py_RETURN_NONE;
@@ -7534,7 +7556,7 @@ static PyObject* GemRB_ChangeStoreItem(PyObject* /*self*/, PyObject* args)
 
 	Command cmd = ActorCommand(CommandVerb::StoreItem, actor, slot, actint, 0, 0);
 	cmd.resref = store->Name;
-	if (rhstore) cmd.text = rhstore->Name.c_str();
+	if (RightHandStore()) cmd.text = RightHandStore()->Name.c_str();
 	return PyLong_FromLong(RunPlayerCommand(std::move(cmd)));
 }
 
@@ -7576,7 +7598,7 @@ static PyObject* GemRB_GetStoreItem(PyObject* /*self*/, PyObject* args)
 	}
 	const Store* store;
 	if (rh) {
-		store = rhstore;
+		store = RightHandStore();
 	} else {
 		store = core->GetCurrentStore();
 	}

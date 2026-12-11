@@ -11,6 +11,7 @@
 #include "ActorMgr.h"
 #include "CharAnimations.h"
 #include "Game.h"
+#include "GameData.h"
 #include "Interface.h"
 #include "Inventory.h"
 #include "Map.h"
@@ -476,6 +477,13 @@ namespace Valhalla {
 		if (store) {
 			const Actor* initiator = dialogueInitiator ? game->GetActorByGlobalID(dialogueInitiator) : nullptr;
 			storeSeat = std::max(0, OwnerOf(initiator));
+			// a bag of holding opened as the store: the seat that opened it
+			for (const auto& bag : game->GetOpenBags()) {
+				if (bag.second.inventory && bag.second.store == store->Name && bag.first < config.seats) {
+					storeSeat = bag.first;
+					break;
+				}
+			}
 		}
 		for (uint8_t seat = 0; seat < config.seats; ++seat) {
 			const uint32_t containerSubject = ContainerSubject(seat);
@@ -487,6 +495,14 @@ namespace Valhalla {
 			if (storeSeat == seat || sentDetails.count(storeSubject)) {
 				StoreDetailBytes(storeSeat == seat ? store : nullptr, bytes);
 				SendDetail(storeSubject, DetailKind::Store, std::move(bytes), seat);
+			}
+			// the seat's bag beside the store (stores are cached: a lookup)
+			const Game::OpenBag* bag = game->GetOpenBag(seat);
+			Store* bagStore = bag && !bag->inventory ? gamedata->GetStore(bag->store) : nullptr;
+			const uint32_t bagSubject = BagSubject(seat);
+			if (bagStore || sentDetails.count(bagSubject)) {
+				StoreDetailBytes(bagStore, bytes);
+				SendDetail(bagSubject, DetailKind::Store, std::move(bytes), seat);
 			}
 		}
 	}

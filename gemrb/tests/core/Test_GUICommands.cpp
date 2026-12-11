@@ -15,6 +15,7 @@
 #include "LiveGameFixture.h"
 
 #include "../../client/ClientLink.h"
+#include "../../client/ClientProtocol.h"
 #include "../../client/ClientWorld.h"
 #include "../../core/Command.h"
 #include "../../core/CommandVerbs.h"
@@ -25,10 +26,13 @@
 #include "../../core/Interface.h"
 #include "../../core/Inventory.h"
 #include "../../core/Map.h"
+#include "../../core/PluginMgr.h"
 #include "../../core/Scriptable/Actor.h"
 #include "../../core/Scriptable/Container.h"
 #include "../../core/Spellbook.h"
 #include "../../core/StateHash.h"
+#include "../../core/Store.h"
+#include "../../core/StoreMgr.h"
 #include "../../core/Streams/FileStream.h"
 #include "../../core/System/VFS.h"
 #include "../../includes/ie_stats.h"
@@ -611,5 +615,222 @@ TEST_F(GUICommandTest, LootFromAClientSeatMatchesTheDirectFeed)
 	EXPECT_EQ(viaLink, direct);
 	EXPECT_NE(viaLink[2], viaLink[3]);
 	core->CloseCurrentContainer();
+}
+
+// --- 3. bags of holding ---------------------------------------------------------------------
+
+namespace {
+	// a bag item (a ruby of the BAG item type) and its store, and a shop, in the cache
+	void WriteBagData()
+	{
+		DataStream* in = gamedata->GetResourceStream("ruby", IE_ITM_CLASS_ID);
+		ASSERT_NE(in, nullptr);
+		std::vector<char> bytes(in->Size());
+		ASSERT_EQ(in->Read(bytes.data(), bytes.size()), static_cast<strret_t>(bytes.size()));
+		delete in;
+		bytes[0x1c] = 36; // BAG (itemtype.2da)
+		bytes[0x1d] = 0;
+		{
+			std::unique_ptr<DataStream> out { core->GetCache().Create("tstbag.itm") };
+			ASSERT_TRUE(out);
+			out->Write(bytes.data(), bytes.size());
+		}
+		for (const auto& entry : { std::make_pair("tstbag.sto", StoreType::Bag), std::make_pair("tstshop.sto", StoreType::Store) }) {
+			Store store;
+			memset(store.unknown, 0, sizeof(store.unknown));
+			memset(store.unknown2, 0, sizeof(store.unknown2));
+			memset(store.unknown3, 0, sizeof(store.unknown3));
+			store.version = STOVersion::V1_0;
+			store.Type = entry.second;
+			store.Flags = StoreActionFlags::Buy | StoreActionFlags::Sell;
+			store.SellMarkup = 100;
+			store.BuyMarkup = 100;
+			store.RoomPrices.fill(0);
+			auto* item = new STOItem();
+			memset(item->unknown2, 0, sizeof(item->unknown2));
+			item->ItemResRef = ResRef("ruby");
+			item->Usages = { 1, 0, 0 };
+			item->AmountInStock = 2;
+			store.items.push_back(item);
+			auto sm = MakePluginHolder<StoreMgr>(IE_STO_CLASS_ID);
+			ASSERT_TRUE(sm);
+			std::unique_ptr<DataStream> out { core->GetCache().Create(entry.first) };
+			ASSERT_TRUE(out);
+			ASSERT_TRUE(sm->PutStore(out.get(), &store));
+		}
+	}
+
+	// gives pc the bag: its inventory slot
+	int GiveBag(Actor* pc)
+	{
+		auto* item = new CREItem();
+		if (!CreateItemCore(item, ResRef("tstbag"), 1, 0, 0)) return -1;
+		if (pc->inventory.AddSlotItem(item, SLOT_ONLYINVENTORY) != ASI_SUCCESS) return -1;
+		return pc->inventory.FindItem(ResRef("tstbag"), 0);
+	}
+
+	Command BagCmd(ieDword id, int slot, bool inventory, const char* bag = "tstbag")
+	{
+		Command cmd = PC(CommandVerb::Bag, id, slot, 1, inventory ? 1 : 0);
+		cmd.resref = ResRef(bag);
+		return cmd;
+	}
+}
+
+TEST_F(GUICommandTest, BagsInSinglePlayer)
+{
+	Game* game = DeterminismHarness::LoadDemoGame();
+	ASSERT_NE(game, nullptr);
+	DeterminismHarness::Tick(game);
+	WriteBagData();
+	Actor* pc = game->GetPC(0, false);
+	const int slot = GiveBag(pc);
+	ASSERT_GE(slot, 0);
+	const uint64_t closed = ComputeStateHash(*game);
+
+	// beside a store (GUISTORE.OpenBag): the right-hand store
+	ASSERT_NE(core->SetCurrentStore(ResRef("tstshop"), 0), nullptr);
+	game->RunCommand(BagCmd(pc->GetGlobalID(), slot, false));
+	const Game::OpenBag* bag = game->GetOpenBag(0);
+	ASSERT_NE(bag, nullptr);
+	EXPECT_EQ(bag->store, ResRef("tstbag"));
+	EXPECT_FALSE(bag->inventory);
+	EXPECT_EQ(bag->owner, pc->GetGlobalID());
+	// a store item command for the bag names it
+	Command select(CommandVerb::StoreItem);
+	select.resref = "tstshop";
+	select.text = "tstbag";
+	select.ints = { 0, 1, 1, 1 }; // one ruby of the bag's
+	game->RunCommand(select);
+	EXPECT_EQ(gamedata->GetStore(ResRef("tstbag"))->GetItem(0, true)->PurchasedAmount, 1u);
+	// closing it (GUISTORE.CloseBag)
+	game->RunCommand(Command(CommandVerb::Bag));
+	EXPECT_EQ(game->GetOpenBag(0), nullptr);
+	// leaving the store closes a bag left open beside it
+	game->RunCommand(BagCmd(pc->GetGlobalID(), slot, false));
+	ASSERT_NE(game->GetOpenBag(0), nullptr);
+	game->RunCommand(Command(CommandVerb::LeaveStore));
+	EXPECT_EQ(game->GetOpenBag(0), nullptr);
+	EXPECT_EQ(core->GetCurrentStore(), nullptr);
+	EXPECT_EQ(ComputeStateHash(*game), closed);
+
+	// the inventory's bag window (GemRB.EnterStore): the bag is the current store
+	game->RunCommand(BagCmd(pc->GetGlobalID(), slot, true));
+	ASSERT_NE(core->GetCurrentStore(), nullptr);
+	EXPECT_EQ(core->GetCurrentStore()->Name, ResRef("tstbag"));
+	ASSERT_NE(game->GetOpenBag(0), nullptr);
+	EXPECT_TRUE(game->GetOpenBag(0)->inventory);
+	game->RunCommand(Command(CommandVerb::LeaveStore));
+	EXPECT_EQ(game->GetOpenBag(0), nullptr);
+}
+
+TEST_F(GUICommandTest, PeerBagsAreTheirOwn)
+{
+	Game* game = DeterminismHarness::LoadDemoGame();
+	ASSERT_NE(game, nullptr);
+	DeterminismHarness::Tick(game);
+	WriteBagData();
+	Actor* pc = game->GetPC(0, false);
+	const ieDword id = pc->GetGlobalID();
+	const int slot = GiveBag(pc);
+	ASSERT_GE(slot, 0);
+	Actor* stranger = Stranger(game);
+	ASSERT_NE(stranger, nullptr);
+	std::string reason;
+
+	// no store open: a bag window may open, a right-hand bag may not
+	EXPECT_TRUE(CheckPeerCommand(*game, Peer(BagCmd(id, slot, true)), &reason)) << reason;
+	EXPECT_FALSE(CheckPeerCommand(*game, Peer(BagCmd(id, slot, false)), &reason));
+	ASSERT_NE(core->SetCurrentStore(ResRef("tstshop"), 0), nullptr);
+	EXPECT_TRUE(CheckPeerCommand(*game, Peer(BagCmd(id, slot, false)), &reason)) << reason;
+	const uint64_t before = ComputeStateHash(*game);
+	Command generic(CommandVerb::Bag);
+	generic.ints = { 0, 1, 1, 0 };
+	generic.resref = "tstshop";
+	Command badOp = BagCmd(id, slot, false);
+	badOp.ints[1] = 7;
+	const std::vector<std::pair<const char*, Command>> refused = {
+		{ "another store open", BagCmd(id, slot, true) },
+		{ "not carried", BagCmd(id, slot, false, "tstshop") },
+		{ "another slot", BagCmd(id, slot + 1, false) },
+		{ "bad slot", BagCmd(id, -1, false) },
+		{ "path", BagCmd(id, slot, false, "../a") },
+		{ "not a bag", BagCmd(id, pc->inventory.FindItem(ResRef("tstbag"), 0), false, "ruby") },
+		{ "someone else's", BagCmd(stranger->GetGlobalID(), slot, false) },
+		{ "any store (host only)", generic },
+		{ "operation", badOp },
+	};
+	for (const auto& entry : refused) {
+		EXPECT_FALSE(CheckPeerCommand(*game, Peer(entry.second), &reason)) << entry.first;
+		EXPECT_FALSE(ApplyCommand(*game, Peer(entry.second))) << entry.first;
+		EXPECT_EQ(ComputeStateHash(*game), before) << entry.first;
+	}
+
+	// store commands of a peer: the open store and its own open bag only
+	Command select(CommandVerb::StoreItem);
+	select.resref = "tstshop";
+	select.ints = { 0, 1, 0, 1 };
+	EXPECT_TRUE(CheckPeerCommand(*game, Peer(select), &reason)) << reason;
+	Command elsewhere = select;
+	elsewhere.resref = "tstbag";
+	EXPECT_FALSE(CheckPeerCommand(*game, Peer(elsewhere), &reason)) << "another store";
+	Command unopened = select;
+	unopened.text = "tstbag";
+	EXPECT_FALSE(CheckPeerCommand(*game, Peer(unopened), &reason)) << "a bag not open";
+	ASSERT_TRUE(ApplyCommand(*game, Peer(BagCmd(id, slot, false))));
+	EXPECT_TRUE(CheckPeerCommand(*game, Peer(unopened), &reason)) << reason;
+	EXPECT_FALSE(CheckPeerCommand(*game, Peer(unopened, 2), &reason)) << "another seat's bag";
+	Command traversal = select;
+	traversal.resref = "../../x";
+	EXPECT_FALSE(CheckPeerCommand(*game, Peer(traversal), &reason));
+
+	Fuzz(game, { BagCmd(id, slot, false), Command(CommandVerb::Bag), unopened }, 79);
+	game->RunCommand(Command(CommandVerb::LeaveStore));
+}
+
+TEST_F(GUICommandTest, BagFromAClientSeatReachesItAndMatchesTheDirectFeed)
+{
+	ieDword pc1 = 0;
+	int slot = -1;
+	const auto setup = [&](Server& server) {
+		WriteBagData();
+		Actor* pc = server.GetGame()->GetPC(1, false);
+		pc1 = pc->GetGlobalID();
+		slot = GiveBag(pc);
+		// what a merchant's StartStore() does
+		ASSERT_NE(core->SetCurrentStore(ResRef("tstshop"), 0), nullptr);
+	};
+	const Plan plan = [&](unsigned int tick, Server&) -> std::vector<std::pair<uint8_t, std::vector<Command>>> {
+		if (tick == 2) return { { uint8_t(1), { BagCmd(pc1, slot, false) } } };
+		if (tick == 4) {
+			Command select(CommandVerb::StoreItem);
+			select.resref = "tstshop";
+			select.text = "tstbag";
+			select.ints = { 0, 2, 1, 1 };
+			return { { uint8_t(1), { select } } };
+		}
+		if (tick == 6) return { { uint8_t(1), { Command(CommandVerb::Bag) } } };
+		return {};
+	};
+	bool checked = false;
+	std::vector<Valhalla::StoreDetail> seen;
+	const auto viaLink = RunSession(setup, plan, true, 8, [&](Server&, const ClientWorld* worlds) {
+		ASSERT_NE(worlds, nullptr);
+		const Valhalla::DetailBlob* blob = worlds[1].Detail(Valhalla::BagSubject(1));
+		ASSERT_NE(blob, nullptr);
+		EXPECT_EQ(blob->kind, uint8_t(Valhalla::DetailKind::Store));
+		EXPECT_GE(blob->version, 3u); // opened, an item selected, closed
+		Valhalla::StoreDetail detail;
+		ASSERT_TRUE(Valhalla::DecodeStoreDetail(blob->bytes, detail));
+		EXPECT_TRUE(detail.name.empty()); // closed
+		EXPECT_EQ(worlds[0].Detail(Valhalla::BagSubject(0)), nullptr);
+		checked = true;
+	});
+	core->CloseCurrentStore();
+	const auto direct = RunSession(setup, plan, false, 8);
+	core->CloseCurrentStore();
+	EXPECT_TRUE(checked);
+	EXPECT_EQ(viaLink, direct);
+	EXPECT_NE(viaLink[0], viaLink[1]);
 }
 }

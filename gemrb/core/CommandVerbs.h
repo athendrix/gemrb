@@ -41,6 +41,13 @@ namespace CommandDetail {
 	int ApplyContainerItem(Game& game, const Command& cmd, bool& applied);
 	int ApplyStoreItem(Game& game, const Command& cmd, bool& applied);
 	int PredictItemCommand(const Game& game, const Command& cmd);
+	/** Bag's arguments (a bag of holding the actor carries; host: any store); peers keep other stores open. */
+	bool CheckBag(const Game& game, const Command& cmd, bool host, std::string* reason);
+	bool ApplyBag(Game& game, const Command& cmd);
+	/** The store window closed (LeaveStore): the bag windows and the right-hand bags close too. */
+	void CloseBags(Game& game, const ResRef& store);
+	/** StoreItem from a peer: the open store and the seat's own right-hand bag only. */
+	bool CheckPeerStoreItem(const Game& game, const Command& cmd, std::string* reason);
 	/** The GUI's dragged item shows what the local seat holds. */
 	void ShowHeldItem(const Game& game);
 

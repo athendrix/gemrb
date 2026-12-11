@@ -190,6 +190,14 @@ enum class CommandVerb : uint8_t {
 	PrepareSpontaneousCast = 39,
 	/** actors[0] gathers the visible piles at its feet and opens them (GemRB.ConsolidateLoot). */
 	ConsolidateLoot = 40,
+	/**
+	 * A bag of holding as a store for the seat (GemRB.LoadRighthandStore, CloseRighthandStore,
+	 * EnterStore): ints[1] = 1 opens the bag resref that actors[0] carries in inventory slot
+	 * ints[0], beside the open store (ints[2] = 0, the right-hand store) or as the current
+	 * store (ints[2] = 1, the inventory's bag window); ints[1] = 0 closes the seat's
+	 * right-hand bag. Without an actor, ints[2] = 1 opens store resref (host only).
+	 */
+	Bag = 41,
 
 	Count
 };

@@ -661,6 +661,17 @@ namespace {
 				h.Add32(offer.second.param2);
 			}
 		}
+		// the bags of holding seats have open as stores (likewise only when there are any)
+		if (!game.GetOpenBags().empty()) {
+			h.Add8(0xBA);
+			h.Add32(uint32_t(game.GetOpenBags().size()));
+			for (const auto& bag : game.GetOpenBags()) {
+				h.Add8(bag.first);
+				h.Add32(bag.second.owner);
+				AddName(h, bag.second.store);
+				h.Add8(bag.second.inventory ? 1 : 0);
+			}
+		}
 		if (!core) {
 			h.Add8(0);
 			return;

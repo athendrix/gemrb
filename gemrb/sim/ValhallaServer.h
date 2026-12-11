@@ -135,6 +135,12 @@ namespace Valhalla {
 	{
 		return StoreSubjectBase | seat;
 	}
+	/** A seat's bag of holding beside a store (CommandVerb::Bag): a Store detail, to that seat. */
+	constexpr uint32_t BagSubjectBase = 0xFFFD0000; // + seat
+	constexpr uint32_t BagSubject(uint8_t seat) noexcept
+	{
+		return BagSubjectBase | seat;
+	}
 	constexpr size_t ContainerItemSize = 20; // char[8] resref, u16 expired, u16 usages[3], u32 flags
 
 	enum class VisualFlag : uint8_t {

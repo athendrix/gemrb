@@ -723,5 +723,120 @@ namespace CommandDetail {
 		}
 	}
 
+	// --- bags of holding (CommandVerb::Bag) -------------------------------------------------
+
+	static bool Refuse(std::string* reason, const char* why)
+	{
+		if (reason) *reason = why;
+		return false;
+	}
+
+	static bool IsBagIn(const Actor* actor, int slot, const ResRef& bag)
+	{
+		if (!actor || bag.IsEmpty() || !PlainResRef(bag) || slot < 0 || slot >= int(actor->inventory.GetSlotCount())) return false;
+		const CREItem* held = actor->inventory.GetSlotItem(ieDword(slot));
+		if (!held || held->ItemResRef != bag) return false;
+		// GemRB.GetItem's CAN_STUFF: a bag item type with a store of its own
+		const Item* item = gamedata->GetItem(bag, true);
+		if (!item) return false;
+		const bool isBag = core->CheckItemType(item, SLOT_BAG) && gamedata->Exists(bag, IE_STO_CLASS_ID, true);
+		gamedata->FreeItem(item, bag, false);
+		return isBag;
+	}
+
+	bool CheckBag(const Game& game, const Command& cmd, bool host, std::string* reason)
+	{
+		if (cmd.target) return Refuse(reason, "no target");
+		if (cmd.ints[1] == 0) return true; // closing the seat's bag
+		if (cmd.ints[1] != 1 || (cmd.ints[2] != 0 && cmd.ints[2] != 1)) return Refuse(reason, "bag operation");
+		const Store* current = core->GetCurrentStore();
+		if (cmd.actors.empty()) {
+			if (!host) return Refuse(reason, "host-only store");
+			return cmd.ints[2] == 1 && PlainResRef(cmd.resref);
+		}
+		const Actor* actor = cmd.actors.size() == 1 ? FindCommandable(game, cmd.actors[0]) : nullptr;
+		if (!actor) return Refuse(reason, "no such commandable actor");
+		if (!IsBagIn(actor, cmd.ints[0], cmd.resref)) return Refuse(reason, "no bag in that slot");
+		if (cmd.ints[2] == 0) {
+			// beside the open store (not beside itself)
+			if (!current || current->Name == cmd.resref) return Refuse(reason, "no store to trade with");
+		} else if (current && current->Name != cmd.resref && !host) {
+			return Refuse(reason, "another store is open");
+		}
+		return true;
+	}
+
+	// saves a right-hand bag's store to the cache unless it is still in use
+	static void SaveBag(const Game& game, const ResRef& bag)
+	{
+		const Store* current = core->GetCurrentStore();
+		if (current && current->Name == bag) return;
+		for (const auto& open : game.GetOpenBags()) {
+			if (open.second.store == bag) return;
+		}
+		gamedata->SaveStore(gamedata->GetStore(bag));
+	}
+
+	static void CloseBag(Game& game, uint8_t seat)
+	{
+		const Game::OpenBag* bag = game.GetOpenBag(seat);
+		if (!bag) return;
+		const ResRef store = bag->store;
+		const bool inventory = bag->inventory;
+		game.SetOpenBag(seat, nullptr);
+		if (!inventory) SaveBag(game, store);
+	}
+
+	bool ApplyBag(Game& game, const Command& cmd)
+	{
+		const bool host = cmd.seat == game.GetCommandQueue().hostSeat;
+		if (!CheckBag(game, cmd, host, nullptr)) return false;
+		if (cmd.ints[1] == 0) {
+			const Game::OpenBag* bag = game.GetOpenBag(cmd.seat);
+			if (!bag || bag->inventory) return false;
+			CloseBag(game, cmd.seat);
+			return true;
+		}
+		if (cmd.actors.empty()) { // GemRB.EnterStore of any store (host)
+			return core->SetCurrentStore(cmd.resref, 0) != nullptr;
+		}
+		CloseBag(game, cmd.seat);
+		if (cmd.ints[2] == 1) {
+			if (!core->SetCurrentStore(cmd.resref, 0)) return false;
+		} else if (!gamedata->GetStore(cmd.resref)) {
+			return false;
+		}
+		const Game::OpenBag bag { cmd.actors[0], cmd.resref, cmd.ints[2] == 1 };
+		game.SetOpenBag(cmd.seat, &bag);
+		return true;
+	}
+
+	void CloseBags(Game& game, const ResRef& store)
+	{
+		// the store window closed: its bag windows, and the bags opened beside it
+		std::vector<uint8_t> seats;
+		for (const auto& open : game.GetOpenBags()) {
+			if (!open.second.inventory || open.second.store == store) seats.push_back(open.first);
+		}
+		for (uint8_t seat : seats) {
+			CloseBag(game, seat);
+		}
+	}
+
+	bool CheckPeerStoreItem(const Game& game, const Command& cmd, std::string* reason)
+	{
+		if (cmd.ints[3] == 4) return true; // a donation needs no store
+		// the store the window shows, and the seat's own bag beside it
+		const Store* current = core->GetCurrentStore();
+		if (!current || cmd.resref != current->Name) return Refuse(reason, "not the open store");
+		if (!cmd.text.empty()) {
+			const Game::OpenBag* bag = game.GetOpenBag(cmd.seat);
+			if (!bag || bag->inventory || !PlainResRef(cmd.text) || ResRef(cmd.text.c_str()) != bag->store) {
+				return Refuse(reason, "not the seat's open bag");
+			}
+		}
+		if (cmd.ints[3] < 0 || cmd.ints[3] > 4) return Refuse(reason, "store operation");
+		return true;
+	}
 }
 }

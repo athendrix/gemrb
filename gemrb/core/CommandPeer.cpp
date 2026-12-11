@@ -215,6 +215,10 @@ namespace {
 				return CommandDetail::CheckPeerEffect(game, cmd, earlier, reason);
 			case CommandVerb::PrepareSpontaneousCast:
 				return CommandDetail::CheckSpontaneousCast(game, cmd, reason);
+			case CommandVerb::Bag:
+				return CommandDetail::CheckBag(game, cmd, false, reason);
+			case CommandVerb::StoreItem:
+				return CommandDetail::CheckPeerStoreItem(game, cmd, reason);
 			case CommandVerb::ConsolidateLoot:
 				if (cmd.actors.size() != 1 || cmd.target || !CommandDetail::FindCommandable(game, cmd.actors[0])) {
 					return Refuse(reason, "no such commandable actor");
