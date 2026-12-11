@@ -26,25 +26,52 @@ const Glyph& TTFFont::AliasBlank(ieWord chr) const
 	return Font::GetGlyph(chr);
 }
 
+// the character in UTF-16; error: errno of a failed conversion, else 0
+static ieWord ConvertToUnicode(ieWord chr, int& error)
+{
+	char* oldchar = (char*) &chr;
+	ieWord unicodeChr = 0;
+	char* newchar = (char*) &unicodeChr;
+	size_t in = (core->TLKEncoding.widechar) ? 2 : 1;
+	size_t out = 2;
+
+	// TODO: make this work on BE systems
+	// TODO: maybe we want to work with non-unicode fonts?
+	iconv_t cd = iconv_open("UTF-16LE", core->TLKEncoding.encoding.c_str());
+	size_t ret = portableIconv(cd, &oldchar, &in, &newchar, &out);
+	error = ret != GEM_OK ? errno : 0;
+	iconv_close(cd);
+	return unicodeChr;
+}
+
+ieWord TTFFont::ToUnicode(ieWord chr) const
+{
+	int error = 0;
+	ieWord unicodeChr;
+	if (core->TLKEncoding.widechar) {
+		unicodeChr = ConvertToUnicode(chr, error);
+	} else {
+		// one byte in (the low one): a stateless conversion of each byte alone, as it was per glyph
+		if (!unicodeReady || unicodeEncoding != core->TLKEncoding.encoding) {
+			for (size_t i = 0; i < unicodeOf.size(); ++i) {
+				unicodeOf[i] = ConvertToUnicode(ieWord(i), unicodeError[i]);
+			}
+			unicodeEncoding = core->TLKEncoding.encoding;
+			unicodeReady = true;
+		}
+		unicodeChr = unicodeOf[chr & 0xFF];
+		error = unicodeError[chr & 0xFF];
+	}
+	if (error) {
+		Log(ERROR, "FONT", "iconv error: {}", error);
+	}
+	return unicodeChr;
+}
+
 const Glyph& TTFFont::GetGlyph(ieWord chr) const
 {
 	if (!core->TLKEncoding.multibyte) {
-		char* oldchar = (char*) &chr;
-		ieWord unicodeChr = 0;
-		char* newchar = (char*) &unicodeChr;
-		size_t in = (core->TLKEncoding.widechar) ? 2 : 1;
-		size_t out = 2;
-
-		// TODO: make this work on BE systems
-		// TODO: maybe we want to work with non-unicode fonts?
-		iconv_t cd = iconv_open("UTF-16LE", core->TLKEncoding.encoding.c_str());
-		size_t ret = portableIconv(cd, &oldchar, &in, &newchar, &out);
-
-		if (ret != GEM_OK) {
-			Log(ERROR, "FONT", "iconv error: {}", errno);
-		}
-		iconv_close(cd);
-		chr = unicodeChr;
+		chr = ToUnicode(chr);
 	}
 	// first check if the glyph already exists
 	const Glyph* g = FindGlyph(chr);
