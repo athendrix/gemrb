@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace GemRB {
 
@@ -44,6 +45,8 @@ public:
 	bool Failed() const noexcept { return failed; }
 	const std::string& Error() const noexcept { return error; }
 	uint64_t ViewsChecked() const noexcept { return checked; }
+	/** Wall time between frames once in the game, in microseconds (the whole engine frame). */
+	const std::vector<uint32_t>& FrameTimes() const noexcept { return frameTimes; }
 	const ClientWorld& World() const noexcept { return world; }
 
 private:
@@ -62,6 +65,8 @@ private:
 	bool running = true;
 	bool failed = false;
 	std::string error;
+	std::vector<uint32_t> frameTimes;
+	uint64_t lastFrameUs = 0;
 };
 
 }

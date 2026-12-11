@@ -404,3 +404,6 @@ Measured before and after in Status. Targets, all equivalent in behaviour:
     `CreateMovement` and `Interface::RequestPause` and compares its mirror with every view (actors, positions,
     stances and their clocks, orientation, hit points, state, animation, party, pause); the server records the
     lists it received, a second server fed them directly gives identical state hashes for all 120 ticks.
+  - Drawing: the mirror's actors are queued for drawing by `Map::QueueForPresentation()` (the tick's
+    `GenerateQueues()` would activate, schedule and delete dead actors), sorted again after interpolation.
+    Checked with SDL under Xvfb: the demo area with the party and the rabbit, the actors walking smoothly.

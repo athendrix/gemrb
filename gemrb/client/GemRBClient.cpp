@@ -20,6 +20,7 @@
 #include "Net/NetPlay.h"
 #include "Net/SocketTransport.h"
 
+#include <algorithm>
 #include <clocale>
 #include <cstdio>
 #include <string>
@@ -94,6 +95,16 @@ int main(int argc, char* argv[])
 				failed ? ", failed: " : "", failed ? play->Error().c_str() : "");
 		}
 		if (failed) status = 1;
+		std::vector<uint32_t> times = play->FrameTimes();
+		if (!times.empty()) {
+			std::sort(times.begin(), times.end());
+			double sum = 0;
+			for (uint32_t t : times) {
+				sum += t;
+			}
+			fprintf(stderr, "gemrb-client: %zu frames, frame time mean %.3f ms, median %.3f ms, p95 %.3f ms\n", times.size(),
+				sum / double(times.size()) / 1000.0, times[times.size() / 2] / 1000.0, times[times.size() * 95 / 100] / 1000.0);
+		}
 	} catch (CoreInitializationException& cie) {
 		Log(FATAL, "Main", "Aborting due to fatal error... {}", cie);
 		return GEM_ERROR;

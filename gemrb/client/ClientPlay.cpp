@@ -13,6 +13,7 @@
 #include "Scriptable/Actor.h"
 
 #include <algorithm>
+#include <chrono>
 #include <vector>
 
 namespace GemRB {
@@ -111,6 +112,9 @@ void ClientPlay::Frame(Game* game, tick_t now)
 		closed(); // still in the GUI's start screens
 		return;
 	}
+	const uint64_t nowUs = uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+	if (lastFrameUs && frameTimes.size() < 1000000) frameTimes.push_back(uint32_t(std::min<uint64_t>(nowUs - lastFrameUs, 0xFFFFFFFF)));
+	lastFrameUs = nowUs;
 
 	if (world.HasView() && world.Views() != applied) {
 		if (!applied) firstTick = world.Latest().tick;

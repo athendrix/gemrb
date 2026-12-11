@@ -12,6 +12,7 @@
 #include "Map.h"
 #include "TileMap.h"
 
+#include "GUI/GameControl.h"
 #include "Logging/Logging.h"
 #include "Scriptable/Actor.h"
 #include "Scriptable/Door.h"
@@ -187,7 +188,12 @@ void ClientPresenter::SyncParty(Game& game, const ViewArea& area)
 		Actor* actor = Mirror(record->id);
 		if (!actor || game.InParty(actor) >= 0) continue;
 		game.JoinParty(actor, 0);
-		if (record->flags & uint8_t(ActorFlag::Owned)) game.SelectActor(actor, true, SELECT_QUIET);
+		if (!(record->flags & uint8_t(ActorFlag::Owned))) continue;
+		// the camera starts on the seat's first own party member
+		if (game.selected.empty()) {
+			if (GameControl* gc = core->GetGameControl()) gc->MoveViewportTo(actor->Pos, true);
+		}
+		game.SelectActor(actor, true, SELECT_QUIET);
 	}
 }
 
@@ -225,6 +231,7 @@ void ClientPresenter::Apply(const ClientWorld& world, Game& game)
 		Remove(game, id);
 	}
 	SyncParty(game, area);
+	map->QueueForPresentation(); // what the tick did on the server
 
 	// doors open and close as the server's do (their sounds come as events)
 	if (TileMap* tiles = map->GetTileMap()) {
@@ -254,6 +261,7 @@ void ClientPresenter::Interpolate(const ClientWorld& world, float alpha)
 	for (const auto& entry : mirrors) {
 		if (world.Interpolate(entry.first, alpha, pose)) entry.second->SetPos(Point(pose.x, pose.y));
 	}
+	if (map) map->QueueForPresentation(); // drawing order follows the interpolated positions
 }
 
 std::string ClientPresenter::Check(const ClientWorld& world, const Game& game) const
