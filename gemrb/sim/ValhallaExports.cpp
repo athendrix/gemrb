@@ -138,6 +138,12 @@ namespace Valhalla {
 			} else if (key == "ValhallaAutoUnpause") {
 				ok = ParseUnsigned(value, 1, n);
 				config.autoUnpause = n != 0;
+			} else if (key == "ValhallaViewVersion") {
+				ok = ParseUnsigned(value, 2, n) && n >= 1;
+				config.viewVersion = uint8_t(n);
+			} else if (key == "ValhallaDetails") {
+				ok = ParseUnsigned(value, 1, n);
+				config.details = n != 0;
 			} else if (key == "ValhallaSeed") {
 				ok = ParseUnsigned(value, ~0ULL, n);
 				config.seed = n;

@@ -361,5 +361,17 @@ Measured before and after in Status. Targets, all equivalent in behaviour:
 
 ## Status
 
-- M1 (this document): done.
-- M2–M5: see the sections below as they land.
+- **M1** (this document): done.
+- **M2, server side** (done): `ViewVersion2` built by `Server::BuildViewV2()` (`gemrb/sim/ValhallaView2.cpp`),
+  decoded by `DecodeView()` next to version 1 (`ValhallaViewVersion=1` keeps the old format); the detail channel
+  (`Detail` events, `DetailAssembler`, `DecodeActorDetail`, `DecodeGameDetail`); `EncodeViewDelta`/
+  `ApplyViewDelta`. Tests (`Test_ValhallaViewV2.cpp`): every actor field and the fog against the game over 60 ticks
+  of combat, version 1 still built, deltas against key/1/2/5/32 views back rebuild all 150 views exactly, details
+  complete on the first tick, none while idle, one (version 2) on the tick of a `SetStat`, and the CHR imports into
+  an `Actor` with the same sheet; 30 000 fuzzed views, deltas and detail chunks decode safely. The existing server
+  tests (golden hashes through seat commands, two instances giving identical bytes for views *and* events,
+  which now include details) pass unchanged with version 2 and details on.
+  Measured (demo, combat scenario, 2 seats): views 793 bytes on average (camera area with fog), deltas against
+  the previous view 75 bytes (~1.1 KB/s per seat at 15 Hz); first details ≈ 5 KB per protagonist. Server time:
+  the whole smoke run (engine start + 450 ticks) takes 185 ± 8 ms with v1 and no details, with v2, and with v2
+  and details alike (within noise: the detail export is one CHR per tick at most and only on a turn).

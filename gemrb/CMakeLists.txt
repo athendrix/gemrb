@@ -249,7 +249,7 @@ IF (BUILD_TESTING)
 
   # the Valhalla session server (sim/, fork/VALHALLA.md), where the headless runner is built
   IF(TARGET gemrb_valhalla)
-    TARGET_SOURCES(Test_gemrb_core PRIVATE tests/core/Test_ValhallaServer.cpp)
+    TARGET_SOURCES(Test_gemrb_core PRIVATE tests/core/Test_ValhallaServer.cpp tests/core/Test_ValhallaViewV2.cpp)
     TARGET_LINK_LIBRARIES(Test_gemrb_core gemrb_valhalla)
   ENDIF()
 

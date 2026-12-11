@@ -66,7 +66,8 @@ namespace Valhalla {
 	/**
 	 * Reads server/gemrb.cfg: KEY = VALUE lines (# comments). The Valhalla* keys configure the
 	 * server (ValhallaTicksPerSimTick, ValhallaViewMax, ValhallaCommandMax, ValhallaHostSeat,
-	 * ValhallaDemoParty, ValhallaAutoUnpause, ValhallaSeed: sets seedGiven); the others are
+	 * ValhallaDemoParty, ValhallaAutoUnpause, ValhallaViewVersion, ValhallaDetails, ValhallaSeed: sets
+	 * seedGiven); the others are
 	 * engine settings (GamePath, GemRBPath, CachePath...).
 	 */
 	bool ParseServerConfig(const std::string& text, ServerConfig& config, bool& seedGiven, std::string* error);

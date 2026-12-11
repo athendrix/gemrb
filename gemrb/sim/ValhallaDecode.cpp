@@ -8,6 +8,8 @@
 
 #include "ValhallaServer.h"
 
+#include <algorithm>
+
 namespace GemRB {
 namespace Valhalla {
 
@@ -57,6 +59,29 @@ namespace Valhalla {
 				v = int32_t(u);
 				return true;
 			}
+			bool I16(int16_t& v)
+			{
+				uint16_t u;
+				if (!U16(u)) return false;
+				v = int16_t(u);
+				return true;
+			}
+			// a u16 widened (version 2's quantised coordinates)
+			bool U16To32(int32_t& v)
+			{
+				uint16_t u;
+				if (!U16(u)) return false;
+				v = u;
+				return true;
+			}
+			bool Bytes(void* dst, size_t n)
+			{
+				if (!Has(n)) return false;
+				std::copy(data + pos, data + pos + n, static_cast<uint8_t*>(dst));
+				pos += n;
+				return true;
+			}
+			const uint8_t* Here() const noexcept { return data + pos; }
 			bool Name8(std::string& name)
 			{
 				if (!Has(8)) return false;
@@ -100,6 +125,102 @@ namespace Valhalla {
 
 	}
 
+	namespace {
+
+		bool DecodeViewV2(Reader& r, size_t size, ViewData& view)
+		{
+			uint16_t headerSize;
+			uint32_t length;
+			uint8_t areaCount;
+			uint8_t partySize;
+			if (!r.U16(headerSize) || headerSize != ViewHeaderSize2 || !r.U32(length) || length != size) return false;
+			if (!r.U32(view.tick) || !r.U32(view.gameTime) || !r.U64(view.hash) || !r.U8(view.seat) || !r.U8(view.flags)) return false;
+			if (!r.U8(areaCount) || !r.U8(partySize) || !r.U32(view.partyGold) || !r.U8(view.hostTicksPerSimTick) || !r.U8(view.seats)) return false;
+			if (!r.U16(view.sections) || !r.U32(view.lastSequence) || !r.I16(view.reputation) || !r.Skip(2)) return false;
+			if (view.sections & ~ViewSectionFog) return false;
+
+			if (!r.Has(size_t(partySize) * ViewPartySize)) return false;
+			view.party.resize(partySize);
+			for (ViewPartyMember& pc : view.party) {
+				if (!r.U32(pc.id) || !r.U8(pc.slot) || !r.U8(pc.owner) || !r.U8(pc.flags) || !r.U8(pc.area) || !r.Name8(pc.areaName)) return false;
+				if (pc.area != 255 && pc.area >= areaCount) return false;
+			}
+
+			if (!r.Has(size_t(areaCount) * ViewAreaHeaderSize2)) return false;
+			view.areas.resize(areaCount);
+			for (ViewArea& area : view.areas) {
+				uint16_t actors;
+				uint16_t doors;
+				uint16_t containers;
+				uint16_t projectiles;
+				uint16_t vfx;
+				uint16_t animations;
+				if (!r.Name8(area.name) || !r.U16(actors) || !r.U16(doors) || !r.U16(containers) || !r.U16(projectiles)) return false;
+				if (!r.U16(vfx) || !r.U16(animations) || !r.Skip(4)) return false;
+				const size_t bytes = size_t(actors) * ViewActorSize2 + size_t(doors) * ViewDoorSize + size_t(containers) * ViewContainerSize2 +
+					size_t(projectiles) * ViewProjectileSize2 + size_t(vfx) * ViewVfxSize2 + size_t(animations) * ViewAnimationSize2;
+				if (!r.Has(bytes)) return false;
+				area.actors.resize(actors);
+				for (ViewActor& a : area.actors) {
+					uint16_t ticks;
+					if (!r.U32(a.id) || !r.U16To32(a.x) || !r.U16To32(a.y) || !r.U8(a.orientation) || !r.U8(a.stance) || !r.U16(a.animation)) return false;
+					int16_t hp;
+					int16_t maxHp;
+					if (!r.I16(hp) || !r.I16(maxHp) || !r.U32(a.state) || !r.U32(a.name) || !r.U8(a.ea) || !r.U8(a.partySlot)) return false;
+					a.hp = hp;
+					a.maxHp = maxHp;
+					if (!r.U8(a.flags) || !r.U8(a.armourLevel) || !r.U16(ticks) || !r.Bytes(a.colors, 7) || !r.U8(a.translucency)) return false;
+					a.stanceTicks = ticks;
+					if (!r.Bytes(a.weaponRef, 2) || !r.Bytes(a.offhandRef, 2) || !r.Bytes(a.helmetRef, 2) || !r.U8(a.weaponType) || !r.U8(a.visual)) return false;
+					if (!r.Skip(2)) return false;
+				}
+				area.doors.resize(doors);
+				for (ViewDoor& d : area.doors) {
+					uint8_t open;
+					if (!r.U32(d.id) || !r.U16(d.index) || !r.U8(open) || !r.Skip(1) || !r.U32(d.flags)) return false;
+					d.open = open != 0;
+				}
+				area.containers.resize(containers);
+				for (ViewContainer& c : area.containers) {
+					if (!r.U32(c.id) || !r.U16(c.index) || !r.U16(c.type) || !r.U16To32(c.x) || !r.U16To32(c.y) || !r.U32(c.flags)) return false;
+					if (!r.U16(c.items) || !r.Skip(2)) return false;
+					for (std::string& item : c.groundItems) {
+						if (!r.Name8(item)) return false;
+					}
+				}
+				area.projectiles.resize(projectiles);
+				for (ViewProjectile& p : area.projectiles) {
+					int16_t z;
+					if (!r.Name8(p.name) || !r.U16(p.type) || !r.U8(p.orientation) || !r.Skip(1) || !r.U32(p.caster) || !r.U32(p.target)) return false;
+					if (!r.U16To32(p.x) || !r.U16To32(p.y) || !r.I16(z) || !r.U16To32(p.destX) || !r.U16To32(p.destY) || !r.U16(p.travelTicks)) return false;
+					p.z = z;
+				}
+				area.vfx.resize(vfx);
+				for (ViewVfx& v : area.vfx) {
+					int16_t z;
+					if (!r.U32(v.owner) || !r.Name8(v.resource) || !r.U16To32(v.x) || !r.U16To32(v.y) || !r.I16(z) || !r.U8(v.phase)) return false;
+					if (!r.U8(v.flags) || !r.U16(v.phaseTicks) || !r.U16(v.delayTicks)) return false;
+					v.z = z;
+				}
+				area.animations.resize(animations);
+				for (uint16_t& flags : area.animations) {
+					if (!r.U16(flags)) return false;
+				}
+			}
+			if (view.sections & ViewSectionFog) {
+				if (areaCount == 0) return false;
+				if (!r.U16(view.fog.width) || !r.U16(view.fog.height)) return false;
+				const size_t bytes = (size_t(view.fog.width) * view.fog.height + 7) / 8;
+				if (!r.Has(2 * bytes)) return false;
+				view.fog.explored.resize(bytes);
+				view.fog.visible.resize(bytes);
+				if (!r.Bytes(view.fog.explored.data(), bytes) || !r.Bytes(view.fog.visible.data(), bytes)) return false;
+			}
+			return r.Left() == 0;
+		}
+
+	}
+
 	bool DecodeView(const uint8_t* data, size_t size, ViewData& out)
 	{
 		Reader r(data, size);
@@ -109,7 +230,13 @@ namespace Valhalla {
 		uint32_t length;
 		uint8_t areaCount;
 		uint8_t partySize;
-		if (!r.U32(magic) || magic != ViewMagic || !r.U16(view.version) || view.version != ViewVersion) return false;
+		if (!r.U32(magic) || magic != ViewMagic || !r.U16(view.version)) return false;
+		if (view.version == ViewVersion2) {
+			if (!DecodeViewV2(r, size, view)) return false;
+			out = std::move(view);
+			return true;
+		}
+		if (view.version != ViewVersion) return false;
 		if (!r.U16(headerSize) || headerSize != ViewHeaderSize || !r.U32(length) || length != size) return false;
 		if (!r.U32(view.tick) || !r.U32(view.gameTime) || !r.U64(view.hash) || !r.U8(view.seat) || !r.U8(view.flags)) return false;
 		if (!r.U8(areaCount) || !r.U8(partySize) || !r.U32(view.partyGold) || !r.U8(view.hostTicksPerSimTick) || !r.U8(view.seats)) return false;
@@ -217,6 +344,18 @@ namespace Valhalla {
 			case EventType::EventsDropped:
 				if (!r.U32(event.dropped)) return false;
 				break;
+			case EventType::Detail:
+				{
+					if (!r.U32(event.subject) || !r.U32(event.version) || !r.U16(event.chunk) || !r.U16(event.chunks)) return false;
+					if (!r.U32(event.total) || !r.U8(event.kind)) return false;
+					if (event.chunks == 0 || event.chunks > MaxDetailChunks || event.chunk >= event.chunks) return false;
+					if (event.total > MaxDetailSize || event.total > size_t(event.chunks) * DetailChunkPayload) return false;
+					const size_t n = r.Left();
+					if (n > DetailChunkPayload) return false;
+					event.payload.assign(r.Here(), r.Here() + n);
+					r.Skip(n);
+					break;
+				}
 			default:
 				return false;
 		}
@@ -225,5 +364,186 @@ namespace Valhalla {
 		return true;
 	}
 
+	// --- details -------------------------------------------------------------------------------
+
+	bool DetailAssembler::Add(const EventData& event, DetailBlob& done)
+	{
+		if (event.type != EventType::Detail) return false;
+		auto it = partials.find(event.subject);
+		if (event.chunk == 0) {
+			// a new version replaces whatever was in progress for this subject
+			if (it == partials.end()) {
+				if (partials.size() >= MaxPartials) return false;
+				it = partials.emplace(event.subject, Partial()).first;
+			}
+			Partial& p = it->second;
+			p.version = event.version;
+			p.next = 0;
+			p.chunks = event.chunks;
+			p.total = event.total;
+			p.kind = event.kind;
+			p.bytes.clear();
+			p.bytes.reserve(event.total); // ≤ MaxDetailSize, checked when decoded
+		} else if (it == partials.end()) {
+			return false;
+		}
+		Partial& p = it->second;
+		if (event.version != p.version || event.chunk != p.next || event.chunks != p.chunks || event.total != p.total || event.kind != p.kind) {
+			partials.erase(it);
+			return false;
+		}
+		const bool last = event.chunk + 1 == p.chunks;
+		// every chunk but the last is full, the last one completes the total exactly
+		if (last ? p.bytes.size() + event.payload.size() != p.total : event.payload.size() != DetailChunkPayload) {
+			partials.erase(it);
+			return false;
+		}
+		if (p.bytes.size() + event.payload.size() > p.total) {
+			partials.erase(it);
+			return false;
+		}
+		p.bytes.insert(p.bytes.end(), event.payload.begin(), event.payload.end());
+		++p.next;
+		if (!last) return false;
+		done.subject = event.subject;
+		done.version = p.version;
+		done.kind = p.kind;
+		done.bytes = std::move(p.bytes);
+		partials.erase(it);
+		return true;
+	}
+
+	bool DecodeActorDetail(const std::vector<uint8_t>& bytes, ActorDetail& out)
+	{
+		Reader r(bytes.data(), bytes.size());
+		uint8_t format;
+		uint32_t chrLength;
+		uint16_t stats;
+		if (!r.U8(format) || format != 1 || !r.U32(chrLength) || !r.Has(chrLength)) return false;
+		ActorDetail detail;
+		detail.chr.assign(r.Here(), r.Here() + chrLength);
+		r.Skip(chrLength);
+		if (!r.U16(stats) || stats != ModifiedStatCount || !r.Has(size_t(stats) * 4)) return false;
+		detail.modified.resize(stats);
+		for (uint32_t& v : detail.modified) {
+			r.U32(v);
+		}
+		if (r.Left() != 0) return false;
+		out = std::move(detail);
+		return true;
+	}
+
+	bool DecodeGameDetail(const std::vector<uint8_t>& bytes, GameDetail& out)
+	{
+		Reader r(bytes.data(), bytes.size());
+		uint8_t format;
+		uint16_t count;
+		GameDetail detail;
+		if (!r.U8(format) || format != 1 || !r.I32(detail.reputation) || !r.U8(detail.formation) || !r.U16(count)) return false;
+		if (!r.Has(size_t(count) * 11)) return false;
+		detail.journal.resize(count);
+		for (JournalDetail& j : detail.journal) {
+			if (!r.U32(j.strref) || !r.U32(j.gameTime) || !r.U8(j.chapter) || !r.U8(j.section) || !r.U8(j.group)) return false;
+		}
+		if (r.Left() != 0) return false;
+		out = std::move(detail);
+		return true;
+	}
+
+	// --- view deltas -----------------------------------------------------------------------------
+
+	namespace {
+
+		void PutVarint(std::vector<uint8_t>& out, size_t v)
+		{
+			while (v >= 0x80) {
+				out.push_back(uint8_t(v | 0x80));
+				v >>= 7;
+			}
+			out.push_back(uint8_t(v));
+		}
+
+		bool GetVarint(Reader& r, size_t& v)
+		{
+			v = 0;
+			for (unsigned int shift = 0; shift < 35; shift += 7) {
+				uint8_t b;
+				if (!r.U8(b)) return false;
+				v |= size_t(b & 0x7F) << shift;
+				if (!(b & 0x80)) return true;
+			}
+			return false; // more than 5 bytes: not a length we produce
+		}
+
+	}
+
+	void EncodeViewDelta(const uint8_t* base, size_t baseSize, const uint8_t* view, size_t size, std::vector<uint8_t>& out)
+	{
+		out.clear();
+		const auto put32 = [&out](uint32_t v) {
+			for (int i = 0; i < 4; ++i) {
+				out.push_back(uint8_t(v >> (8 * i)));
+			}
+		};
+		put32(uint32_t(size));
+		put32(uint32_t(baseSize));
+		const auto x = [&](size_t i) { return uint8_t(view[i] ^ (i < baseSize ? base[i] : 0)); };
+		size_t i = 0;
+		while (i < size) {
+			size_t zeros = 0;
+			while (i + zeros < size && x(i + zeros) == 0) {
+				++zeros;
+			}
+			i += zeros;
+			// literals up to the next run of at least 4 zeros (shorter runs are cheaper inline)
+			size_t end = i;
+			while (end < size) {
+				if (x(end) == 0) {
+					size_t run = 1;
+					while (end + run < size && run < 4 && x(end + run) == 0) {
+						++run;
+					}
+					if (run >= 4 || end + run == size) break;
+					end += run;
+				} else {
+					++end;
+				}
+			}
+			PutVarint(out, zeros);
+			PutVarint(out, end - i);
+			for (; i < end; ++i) {
+				out.push_back(x(i));
+			}
+		}
+	}
+
+	bool ApplyViewDelta(const uint8_t* base, size_t baseSize, const uint8_t* delta, size_t deltaSize, std::vector<uint8_t>& out, size_t maxSize)
+	{
+		Reader r(delta, deltaSize);
+		uint32_t size;
+		uint32_t claimedBase;
+		if (!r.U32(size) || !r.U32(claimedBase) || claimedBase != baseSize || size > maxSize) return false;
+		if (!base && baseSize) return false;
+		out.resize(size);
+		size_t i = 0;
+		const auto b = [&](size_t at) { return at < baseSize ? base[at] : uint8_t(0); };
+		while (i < size) {
+			size_t zeros;
+			size_t literals;
+			if (!GetVarint(r, zeros) || !GetVarint(r, literals)) return false;
+			if (zeros > size - i) return false;
+			for (size_t end = i + zeros; i < end; ++i) {
+				out[i] = b(i);
+			}
+			if (literals > size - i || !r.Has(literals)) return false;
+			if (zeros == 0 && literals == 0) return false; // no progress
+			const uint8_t* lit = r.Here();
+			for (size_t k = 0; k < literals; ++k, ++i) {
+				out[i] = uint8_t(lit[k] ^ b(i));
+			}
+			r.Skip(literals);
+		}
+		return r.Left() == 0;
+	}
 }
 }

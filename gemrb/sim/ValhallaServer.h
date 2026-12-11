@@ -40,6 +40,17 @@ namespace Valhalla {
 	constexpr uint32_t ViewMagic = 0x56425247; // "GRBV" little-endian
 	constexpr uint16_t ViewVersion = 1;
 	constexpr size_t ViewHeaderSize = 40;
+	// version 2 (fork/CLIENT.md §4): quantised, appearance in the actor record, visual effects,
+	// area animation states, fog; only what the party sees
+	constexpr uint16_t ViewVersion2 = 2;
+	constexpr size_t ViewHeaderSize2 = 48;
+	constexpr size_t ViewAreaHeaderSize2 = 24;
+	constexpr size_t ViewActorSize2 = 48;
+	constexpr size_t ViewContainerSize2 = 44;
+	constexpr size_t ViewProjectileSize2 = 32;
+	constexpr size_t ViewVfxSize2 = 24;
+	constexpr size_t ViewAnimationSize2 = 2;
+	constexpr uint16_t ViewSectionFog = 1u << 0; // the camera area's fog follows the areas
 	constexpr size_t ViewPartySize = 16;
 	constexpr size_t ViewAreaHeaderSize = 16;
 	constexpr size_t ViewActorSize = 40;
@@ -53,6 +64,13 @@ namespace Valhalla {
 	constexpr size_t MaxEventsPerTick = 256; // simulation events per tick; the rest are counted
 	constexpr size_t MaxViewSize = 131072; // Valhalla's largest view_max (SPEC §4)
 	constexpr size_t MinViewSize = ViewHeaderSize + 255 * ViewPartySize; // the header and a full party always fit
+
+	// the detail channel (fork/CLIENT.md §5): party members' sheets as chunked events
+	constexpr size_t DetailHeaderSize = 23; // event header + subject, version, chunk, chunks, total, kind
+	constexpr size_t DetailChunkPayload = MaxEventSize - DetailHeaderSize;
+	constexpr size_t MaxDetailSize = 256 * 1024;
+	constexpr size_t MaxDetailChunks = 256;
+	constexpr size_t ModifiedStatCount = 256;
 
 	constexpr uint8_t MaxSeats = 16;
 	/** The server's own seat (the auto-unpause of a demo run); never a player's. */
@@ -95,7 +113,24 @@ namespace Valhalla {
 		// from the server
 		AreaChange = 16, // this seat's camera area changed
 		CommandRejected = 17, // input of this seat was refused
-		EventsDropped = 18 // more than MaxEventsPerTick simulation events in a tick
+		EventsDropped = 18, // more than MaxEventsPerTick simulation events in a tick
+		Detail = 32 // a chunk of a detail (fork/CLIENT.md §5)
+	};
+
+	enum class DetailKind : uint8_t {
+		PartyMember = 1, // CHR export, modified stats
+		Game = 2 // reputation, formation, journal
+	};
+
+	enum class VisualFlag : uint8_t {
+		AvatarRemoved = 1u << 0,
+		Hidden = 1u << 1, // invisible or otherwise not drawn
+		Overhead = 1u << 2 // has overhead text showing
+	};
+
+	enum class VfxFlag : uint8_t {
+		Composite = 1u << 0, // a VEF object (several cells); its own resource is the name
+		Static = 1u << 1 // does not follow its owner
 	};
 
 	enum class RejectReason : uint8_t {
@@ -125,6 +160,10 @@ namespace Valhalla {
 		bool demoParty = true;
 		/** Dismiss every pause at once, as the determinism harness does (golden hash runs). */
 		bool autoUnpause = false;
+		/** View format: 1 or 2 (fork/CLIENT.md §4). */
+		uint8_t viewVersion = 2;
+		/** Send party members' details as Detail events (fork/CLIENT.md §5). */
+		bool details = true;
 	};
 
 	/** What Submit() did with one seat's input. */
@@ -203,7 +242,10 @@ namespace Valhalla {
 		std::vector<Map*> SeatAreas(uint8_t seat) const;
 		void BuildViews();
 		void BuildView(uint8_t seat, std::vector<uint8_t>& out) const;
+		void BuildViewV2(uint8_t seat, std::vector<uint8_t>& out) const;
 		void AddEvent(int seat, std::vector<uint8_t> bytes);
+		void BuildDetails(bool all);
+		void SendDetail(uint32_t subject, DetailKind kind, std::vector<uint8_t> bytes);
 
 		ServerConfig config;
 		Game* game = nullptr;
@@ -220,6 +262,23 @@ namespace Valhalla {
 		std::vector<ResRef> cameraAreas; // per seat, for AreaChange
 		std::vector<AppliedCommand> applied;
 		std::vector<size_t> rejections; // per seat, this tick
+		std::vector<uint32_t> lastSequence; // per seat: newest applied command's sequence + 1
+		struct SentDetail {
+			uint32_t version = 0;
+			std::vector<uint8_t> bytes;
+		};
+		std::map<uint32_t, SentDetail> sentDetails; // per subject (actor ID, 0 the game)
+		std::vector<ieDword> detailDirty; // actors named by commands this tick
+		uint32_t detailTurn = 0; // round robin over the party
+
+	public:
+		/** Detail events sent so far, and the bytes of their payloads (tests, measurements). */
+		size_t DetailsSent() const noexcept { return detailsSent; }
+		size_t DetailBytesSent() const noexcept { return detailBytesSent; }
+
+	private:
+		size_t detailsSent = 0;
+		size_t detailBytesSent = 0;
 	};
 
 	// --- reference decoders (ValhallaDecode.cpp): bounds-checked, for clients and tests -------
@@ -248,6 +307,15 @@ namespace Valhalla {
 		uint8_t partySlot = 255;
 		uint8_t flags = 0; // ActorFlag
 		uint32_t stanceTicks = 0;
+		// version 2: appearance
+		uint8_t armourLevel = 0;
+		uint8_t colors[7] = {};
+		uint8_t translucency = 0;
+		char weaponRef[2] = {};
+		char offhandRef[2] = {};
+		char helmetRef[2] = {};
+		uint8_t weaponType = 0;
+		uint8_t visual = 0; // VisualFlag
 	};
 
 	struct ViewDoor {
@@ -265,6 +333,7 @@ namespace Valhalla {
 		int32_t y = 0;
 		uint32_t flags = 0;
 		uint16_t items = 0;
+		std::string groundItems[3]; // version 2: the first three items (a pile's ground icons)
 	};
 
 	struct ViewProjectile {
@@ -278,6 +347,26 @@ namespace Valhalla {
 		int32_t z = 0;
 		int32_t destX = 0;
 		int32_t destY = 0;
+		uint16_t travelTicks = 0; // version 2
+	};
+
+	struct ViewVfx {
+		uint32_t owner = 0; // actor ID, 0 for the area
+		std::string resource;
+		int32_t x = 0;
+		int32_t y = 0;
+		int32_t z = 0;
+		uint8_t phase = 0;
+		uint8_t flags = 0; // VfxFlag
+		uint16_t phaseTicks = 0;
+		uint16_t delayTicks = 0;
+	};
+
+	struct ViewFog {
+		uint16_t width = 0;
+		uint16_t height = 0;
+		std::vector<uint8_t> explored;
+		std::vector<uint8_t> visible;
 	};
 
 	struct ViewArea {
@@ -286,6 +375,8 @@ namespace Valhalla {
 		std::vector<ViewDoor> doors;
 		std::vector<ViewContainer> containers;
 		std::vector<ViewProjectile> projectiles;
+		std::vector<ViewVfx> vfx; // version 2
+		std::vector<uint16_t> animations; // version 2: flags of the area's animations, in order
 	};
 
 	struct ViewData {
@@ -300,6 +391,11 @@ namespace Valhalla {
 		uint8_t seats = 0;
 		std::vector<ViewPartyMember> party;
 		std::vector<ViewArea> areas;
+		// version 2
+		uint16_t sections = 0;
+		uint32_t lastSequence = 0; // newest applied command of this seat + 1, 0 none
+		int16_t reputation = 0;
+		ViewFog fog; // of areas[0], with ViewSectionFog
 	};
 
 	/** Decodes a view; false if it is malformed (any length or count out of bounds). */
@@ -328,10 +424,81 @@ namespace Valhalla {
 		RejectReason reason = RejectReason::Malformed;
 		// EventsDropped
 		uint32_t dropped = 0;
+		// Detail
+		uint32_t subject = 0;
+		uint32_t version = 0;
+		uint16_t chunk = 0;
+		uint16_t chunks = 0;
+		uint32_t total = 0;
+		uint8_t kind = 0;
+		std::vector<uint8_t> payload;
 	};
 
 	/** Decodes one event; false if it is malformed or of an unknown type. */
 	bool DecodeEvent(const uint8_t* data, size_t size, EventData& event);
+
+	/** A complete detail (all its chunks). */
+	struct DetailBlob {
+		uint32_t subject = 0;
+		uint32_t version = 0;
+		uint8_t kind = 0;
+		std::vector<uint8_t> bytes;
+	};
+
+	/**
+	 * Reassembles Detail events (reliable and ordered: chunks of one version arrive in order).
+	 * Untrusted input: totals, chunk counts and indexes are checked, at most MaxPartials
+	 * subjects are in progress, and an out-of-order chunk drops that subject's partial detail.
+	 */
+	class DetailAssembler {
+	public:
+		static constexpr size_t MaxPartials = 64;
+		/** Takes one Detail event; true when it completed a detail, which is moved to done. */
+		bool Add(const EventData& event, DetailBlob& done);
+		size_t Partials() const noexcept { return partials.size(); }
+
+	private:
+		struct Partial {
+			uint32_t version = 0;
+			uint16_t next = 0;
+			uint16_t chunks = 0;
+			uint32_t total = 0;
+			uint8_t kind = 0;
+			std::vector<uint8_t> bytes;
+		};
+		std::map<uint32_t, Partial> partials;
+	};
+
+	/** A party member's detail (DetailKind::PartyMember). */
+	struct ActorDetail {
+		std::vector<uint8_t> chr; // a CHR file (CHR header + CRE)
+		std::vector<uint32_t> modified; // ModifiedStatCount stats
+	};
+	bool DecodeActorDetail(const std::vector<uint8_t>& bytes, ActorDetail& out);
+
+	struct JournalDetail {
+		uint32_t strref = 0;
+		uint32_t gameTime = 0;
+		uint8_t chapter = 0;
+		uint8_t section = 0;
+		uint8_t group = 0;
+	};
+	/** The game's detail (DetailKind::Game). */
+	struct GameDetail {
+		int32_t reputation = 0;
+		uint8_t formation = 0;
+		std::vector<JournalDetail> journal;
+	};
+	bool DecodeGameDetail(const std::vector<uint8_t>& bytes, GameDetail& out);
+
+	/**
+	 * View deltas for links without their own (fork/CLIENT.md §4.4): the view XOR the base view
+	 * (zero padded), as runs of zeros and literal bytes. EncodeViewDelta() writes into out
+	 * (reused); ApplyViewDelta() rebuilds the view, refusing anything malformed or longer than
+	 * maxSize.
+	 */
+	void EncodeViewDelta(const uint8_t* base, size_t baseSize, const uint8_t* view, size_t size, std::vector<uint8_t>& out);
+	bool ApplyViewDelta(const uint8_t* base, size_t baseSize, const uint8_t* delta, size_t deltaSize, std::vector<uint8_t>& out, size_t maxSize = MaxViewSize);
 
 	/** UTF-16 (GemRB's String) to UTF-8; invalid surrogates become U+FFFD. */
 	std::string ToUTF8(const String& text);
