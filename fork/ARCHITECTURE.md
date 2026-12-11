@@ -302,7 +302,10 @@ Done (branch `s3-finish`):
   `Batch`. `ApplyCommand()` gained an optional result out-parameter; new: `PredictCommand()`, `CheckPeerCommand()`,
   `IsPeerAllowedAction()`, `CommandQueue::AppliesAtOnce/ApplyNow/FlushDue/StampApplied/NextSequence/Sequences/
   Restore`, members `networked` and `hostSeat`, `Game::RunCommand/GetHeldItem/SetHeldItem/GetHeldItems`.
-  Later: `TakeClassLevel` (33, 5e per-class levels, `GemRB.TakeClassLevel5e`, in the level-up `Batch`).
+  Later: `TakeClassLevel` (33, 5e per-class levels, `GemRB.TakeClassLevel5e`, in the level-up `Batch`); the
+  client's windows `LeaveContainer` 34, `LeaveStore` 35, `InventoryItem` 36, `PlayerSetting` 37; the M4
+  left-overs `ApplyEffect` 38, `PrepareSpontaneousCast` 39, `ConsolidateLoot` 40, `Bag` 41, `JournalEntry` 42,
+  `LeaveParty` 43, `EndCutScene` 44 (CLIENT.md §10).
 - **Drag state**: the item between drag and drop is simulation state, a per-seat *held item* owned by `Game`
   (hashed in `game/runtime`, saved in the sidecar `HAND` chunk). `PickUpItem` moves it from a slot or the pile at
   the actor's feet into the seat's hand (gold goes to the party at once), `DropItem` places it (swapping puts the
@@ -330,12 +333,14 @@ Done (branch `s3-finish`):
   applied, on every machine alike (reads only game state). `Action`: an allowlist of the script actions the GUI
   generates (`MoveToPoint`, `RunToPoint`, `AddWayPoint`, `NIDSpecial1-9`, `BashDoor`, `PickPockets`, `PickLock`,
   `RemoveTraps`, `UseContainer`, `Spell(Point)(NoDec)`, `UseItem(Point)`, `Attack`, `Interact`, `Dialogue`,
-  `LeaveParty`, `EquipWeapon`, `EquipMostDamagingMelee`, `EquipRanged`, `NoAction`, `Wait`, `ProtectPoint`, `Hide`),
+  `EquipWeapon`, `EquipMostDamagingMelee`, `EquipRanged`, `NoAction`, `Wait`, `ProtectPoint`, `Hide`),
   one well-formed call ≤ 512 bytes, no object references but the target by ID (so no `ActionOverride`, no
   `NearestEnemyOf`), actors under the party's control, target in the actor's area, points inside the area, spells the
   actor has, items in the slot used. `Script` only RevealArea and allowlisted actions; `SetVariable` only
-  `APPEARANCE`, `TutorialLesson`, `partyScriptsActive`, `Specialist`; `PartyGold` within ±1,000,000; `SetStat` real
-  stats; `TakeClassLevel` single classes of commandable actors (the level-up rules check the rest when
+  `APPEARANCE`, `TutorialLesson`, `partyScriptsActive`, `Specialist`; no `PartyGold` (stores price and pay their
+  trades in `StoreItem`); `SetStat` only the level-up/dual-class/record/spellbook stats within bounds (CLIENT.md
+  §10); `ApplyEffect`/`ApplySpell` only the GUI's effects and the spells the actor is entitled to;
+  `LeaveParty`/`EndCutScene` never; `TakeClassLevel` single classes of commandable actors (the level-up rules check the rest when
   applied); `Batch` part by part. The appliers bound-check their own arguments (spell types/levels, slots). Rejections
   are logged with the reason. Tests feed ~25 malicious commands and check nothing changes.
 - **Screen-reading actions/triggers** (`PartyViewport()` in `GSUtils`): `OnScreen`, `MoveToCenterOfScreen`,
@@ -352,8 +357,7 @@ Remaining (S3 finish):
 - The *todo* mutators below; `GameControl::OnCheatKeyRelease()` debug keys still act directly (wrap them as host-only
   `Script` operations); `LeaveContainer` still cleans up empty piles outside a tick.
 - Seat→actor ownership is not checked (any seat may command any party member); a level-up `Batch` from a peer is
-  not validated against the rules (stat values are free); store gold is a separate `PartyGold` change (move the
-  price into `StoreItem`).
+  bounded (CLIENT.md §10) but not recomputed against the rules; store gold is priced in `StoreItem` (done).
 - GUI scripts that the simulation itself triggers (PST maze generation, `Game.py` hooks, dream scripts asking for
   rest) would submit commands on every machine in lockstep: such GUI-from-rules paths need to run on one seat.
 - Networked inventory GUIs that drag and drop in one handler (quiver selection, dual-class unequip) see predictions
@@ -367,11 +371,11 @@ views, controls, windows, sprites, sounds, music, tooltips, video options, save-
 | Group | Function → status |
 |---|---|
 | Actions / action bar | `ActOnPC` → *command* (`GameControl::PerformActionOn`); `ClearActions` → *command* `Stop`; `SetModalState` → *command* `SetModal`; `SetupQuickSlot`, `SetupQuickSpell`, `SetupQuickItemSlot`, `SetEquippedQuickSlot` → *command* (same names); `SpellCast` → *command* (targeted via `TryToCast` → `Action`, untargeted → `ApplySpell`; type −1/−3 only reset the GUI spell-info cache); `UseItem` → *command* (targeted → `Action`, untargeted → `UseItem`); `SetDefaultActions` (iwd2 button defaults), `GameControlSetTargetMode`, `GameControlToggleAlwaysRun`, `SetRadialMenu*` → presentation/seat |
-| Party | `GameSwapPCs` → *command* `SwapPCs`; `GameSetFormation` → *command* `SetFormation`; `GamePause` → *command* `Pause`; `GameSelectPC`, `GameSelectPCSingle` → seat state; `GameSetPartyGold` → *command* `PartyGold` (a change, not a total); `LeaveParty`, `GameSetReputation`, `IncreaseReputation`, `GameSetPartySize`, `GameSetProtagonistMode`, `GameSetExpansion` → todo (`LeaveParty` is on the peer allowlist as an action already) |
+| Party | `GameSwapPCs` → *command* `SwapPCs`; `GameSetFormation` → *command* `SetFormation`; `GamePause` → *command* `Pause`; `GameSelectPC`, `GameSelectPCSingle` → seat state; `GameSetPartyGold` → *command* `PartyGold` (a change, not a total; host only); `LeaveParty` → *command* `LeaveParty` (host only); `IncreaseReputation` → `StoreItem` mode 4; `GameSetReputation`, `GameSetPartySize`, `GameSetProtagonistMode`, `GameSetExpansion` → todo |
 | Inventory | `DragItem` → *sync command* `PickUpItem`; `DropDraggedItem` → *sync command* `DropItem`; `ChangeContainerItem` → *sync command* `ContainerItem`; `IsDraggingItem`, `GetSlotItem(0)` read the local seat's held item; `LeaveContainer` → presentation (closes the GUI's container; empty piles are cleaned up there: todo); `ChangeItemFlag` (identify), `RemoveItem` (scroll copying), `CreateItem` (chargen, cheats), `ConsolidateLoot` → todo |
 | Stores | `ChangeStoreItem` (buy/sell/steal/identify/select), `SetPurchasedAmount`, `StealFailed` → *sync command* `StoreItem` (store and right-hand store by resref); `EnterStore`, `LeaveStore`, `LoadRighthandStore`, `CloseRighthandStore` → presentation (open/cache the store object; selection flags live in it) |
 | Spellbook | `MemorizeSpell`, `UnmemorizeSpell`, `LearnSpell`, `RemoveSpell` → *sync command* (same names); `ChargeSpells`, `SetMemorizableSpellsCount`, `PrepareSpontaneousCast` → todo |
-| Effects / stats (mostly chargen, level-up, record screen) | `SetPlayerStat` → *sync command* `SetStat` (level-up: one `Batch`); `ApplySpell`, `ApplyEffect`, `DispelEffect`, `RemoveEffects`, `ModifyEffect`, `SetFeat`, `CreatePlayer`, `FillPlayerInfo`, `SetPlayerName`, `SetPlayerString`, `SetPlayerSound`, `SetPlayerScript`, `SetPlayerDialog` → chargen: local (no running game, applied at once); in-game uses todo (`Batch` takes any verb, so each needs only its own verb) |
+| Effects / stats (mostly chargen, level-up, record screen) | `SetPlayerStat` → *sync command* `SetStat` (level-up: one `Batch`); `ApplySpell`, `ApplyEffect`, `DispelEffect`, `RemoveEffects` → *commands* `ApplySpell`/`ApplyEffect` (CLIENT.md §10); `ModifyEffect`, `SetFeat`, `CreatePlayer`, `FillPlayerInfo`, `SetPlayerName`, `SetPlayerString`, `SetPlayerSound`, `SetPlayerScript`, `SetPlayerDialog` → chargen: local (no running game, applied at once); in-game uses todo (`Batch` takes any verb, so each needs only its own verb) |
 | Rest / time | `RestParty` → *sync command* `Rest` (the GUI runs the same `CanPartyRest` check for the error text); `RunRestScripts` → *sync command* `Rest` (ints[3] = 1); `SetTimedEvent` → GUI timer (presentation); `SetTimer` → todo |
 | World / travel | `CreateMovement` → *command* `Travel` (with the journey's `AdvanceTime` seconds, no separate `ExecuteString`); `SetMapnote` → *command* `MapNote`; `RevealArea` → *command* `Script`/RevealArea (peers allowed: Farsight); `SetMapDoor`, `SetMapExit`, `SetMapRegion`, `SetMapAnimation` (PST maze), `ExploreArea`, `CreateCreature` → *host-only command* `Script`; `MoveToArea`, `UpdateWorldMap`, `AddNewArea` → todo |
 | Scripts / variables | `ExecuteString` → *command* `Script`/ExecuteString (host only, except allowlisted actions such as `EquipWeapon`); `SetGlobal` → *command* `SetVariable` (peers: allowlisted names only); `SetJournalEntry` → todo; `SetVar` → config, but `UpdateActorConfig()` copies rule options into `Game::ruleOptions` (S2): needs an option command; `GetRumour`, `Roll` → draw from the simulation RNG (chargen rolls, rumours): todo |
