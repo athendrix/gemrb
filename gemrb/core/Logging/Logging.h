@@ -19,7 +19,8 @@
 
 namespace GemRB {
 
-GEM_EXPORT void ToggleLogging(bool enable, bool clear = false);
+// synchronous: messages are written by the logging call itself, no logging thread is started
+GEM_EXPORT void ToggleLogging(bool enable, bool clear = false, bool synchronous = false);
 GEM_EXPORT void AddLogWriter(Logger::WriterPtr&&);
 GEM_EXPORT void SetMainLogLevel(LogLevel level);
 GEM_EXPORT void SetConsoleWindowLogLevel(LogLevel level);

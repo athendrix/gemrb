@@ -209,6 +209,10 @@ void BAMImporter::Blit(const FrameEntry& frame, const BAMV2DataBlock& dataBlock,
 		lastPVRZ = gamedata->GetResourceHolder<ImageMgr>(resRef, true);
 		lastPVRZPage = dataBlock.pvrzPage;
 	}
+	// no such page, or no PVRZ importer (the headless simulation): the frame stays transparent
+	if (!lastPVRZ) {
+		return;
+	}
 
 	auto sprite = lastPVRZ->GetSprite2D(Region { dataBlock.source.x, dataBlock.source.y, dataBlock.size.w, dataBlock.size.h });
 	if (!sprite) {

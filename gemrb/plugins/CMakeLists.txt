@@ -2,6 +2,26 @@
 #
 # SPDX-License-Identifier: GPL-2.0-or-later
 
+# ADD_GEMRB_PLUGIN appends each static plugin to this cached list: start afresh on every configure
+# run, or a reconfigure lists (and links) every plugin twice
+SET(plugins "" CACHE INTERNAL "")
+
+IF(SIM_ONLY)
+	# what the headless simulation loads (fork/ARCHITECTURE.md, S5): resource importers for rules,
+	# creatures, areas and their walkability maps, the effect opcodes, the null drivers. No video,
+	# audio decoding, fonts, PNG, movies or GUI scripts.
+	FOREACH(plugin
+		2DAImporter AREImporter BAMImporter BIFImporter BMPImporter CHUImporter CREImporter
+		DLGImporter DirectoryImporter EFFImporter FXOpcodes GAMImporter IDSImporter INIImporter
+		ITMImporter IWDOpcodes KEYImporter MUSImporter NullSound NullSource NullVideo PROImporter
+		PSTOpcodes SAVImporter SPLImporter STOImporter TISImporter TLKImporter WEDImporter
+		WMPImporter ZLibManager)
+		ADD_SUBDIRECTORY(${plugin})
+	ENDFOREACH()
+	SET(plugins ${plugins} PARENT_SCOPE)
+	RETURN()
+ENDIF()
+
 ADD_SUBDIRECTORY( 2DAImporter )
 ADD_SUBDIRECTORY( ACMReader )
 ADD_SUBDIRECTORY( AREImporter )
@@ -28,6 +48,7 @@ ADD_SUBDIRECTORY( MUSImporter )
 ADD_SUBDIRECTORY( MVEPlayer )
 ADD_SUBDIRECTORY( NullSound )
 ADD_SUBDIRECTORY( NullSource )
+ADD_SUBDIRECTORY( NullVideo )
 ADD_SUBDIRECTORY( OGGReader )
 ADD_SUBDIRECTORY( OpenALAudio )
 ADD_SUBDIRECTORY( PLTImporter )

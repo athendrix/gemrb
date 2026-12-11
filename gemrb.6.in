@@ -507,8 +507,8 @@ Named plugin will be loaded after other (nondelayed) plugins were loaded.
 is a name without path, but with extension, for example
 .IR libNullSound.so
 or
-.IR libNullSound.dll .
-You can use this parameter more than once.
+.IR libNullSound.dll ,
+or a comma-separated list of such names.
 
 .TP
 .BR SkipPlugin =FILENAME
@@ -517,8 +517,8 @@ Named plugin will not be loaded.
 is a name without path, but with extension, for example
 .IR libNullSound.so
 or
-.IR libNullSound.dll .
-You can use this parameter more than once.
+.IR libNullSound.dll ,
+or a comma-separated list of such names.
 
 .TP
 .BR SaveAsOriginal =(0|1)

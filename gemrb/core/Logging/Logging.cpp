@@ -25,10 +25,10 @@ static std::atomic<LogLevel> LL;
 static std::deque<Logger::WriterPtr> writers;
 static std::unique_ptr<Logger> logger;
 
-void ToggleLogging(bool enable, bool clear)
+void ToggleLogging(bool enable, bool clear, bool synchronous)
 {
 	if (enable && logger == nullptr) {
-		logger = std::make_unique<Logger>(writers);
+		logger = std::make_unique<Logger>(writers, synchronous);
 	} else if (!enable) {
 		logger = nullptr;
 		if (clear) writers.clear();

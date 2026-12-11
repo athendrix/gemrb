@@ -21,6 +21,14 @@ IF(USE_TRACY)
 ENDIF()
 ADD_SUBDIRECTORY( core )
 
+IF(SIM_ONLY)
+	# the headless simulation alone (fork/ARCHITECTURE.md, S5): no game executable, GUI data or tests
+	ADD_SUBDIRECTORY( plugins )
+	ADD_SUBDIRECTORY( sim )
+	CONFIGURE_FILE(../demo/tester.cfg "${CMAKE_BINARY_DIR}")
+	RETURN()
+ENDIF()
+
 # GUIScripts and override go directly in the bundle
 SET(RESOURCE_LIST "GUIScripts" "override" "unhardcoded")
 IF (NOT SKIP_DEMO_DATA)
@@ -132,6 +140,11 @@ target_compile_definitions(gemrb PRIVATE _USE_MATH_DEFINES)
 
 # we need to add gemrb target before processing plugins or COCOA plugins don't work right.
 ADD_SUBDIRECTORY( plugins )
+
+# the headless simulation runner (fork/ARCHITECTURE.md, S5)
+IF(NOT (APPLE OR VITA OR ANDROID OR AmigaOS))
+	ADD_SUBDIRECTORY( sim )
+ENDIF()
 
 # create a compilable icon from a bmp
 FUNCTION(create_icon file output filename)

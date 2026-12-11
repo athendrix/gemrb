@@ -14,7 +14,7 @@ namespace GemRB {
 // balance between memory, number of calls and slow I/O
 static constexpr uint32_t CHUNK_BUFFER_SIZE_MS = 125;
 
-MusicLoop::MusicLoop()
+MusicLoop::MusicLoop(bool threaded)
 {
 	auto audio = core->GetAudioDrv();
 	streamHandle =
@@ -22,14 +22,18 @@ MusicLoop::MusicLoop()
 			core->GetAudioSettings().ConfigPresetMusic());
 
 	needToPoll = audio->GetStreamMode() == AudioBackend::StreamMode::POLLING;
-	loopThread = std::thread(&MusicLoop::Loop, this);
+	if (threaded) {
+		loopThread = std::thread(&MusicLoop::Loop, this);
+	}
 }
 
 MusicLoop::~MusicLoop()
 {
 	streamHandle->Stop();
 	loop = false;
-	loopThread.join();
+	if (loopThread.joinable()) {
+		loopThread.join();
+	}
 }
 
 void MusicLoop::Load(ResourceHolder<SoundMgr> music)

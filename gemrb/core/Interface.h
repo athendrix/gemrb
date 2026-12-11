@@ -687,6 +687,9 @@ private:
 			}
 			return true;
 		}
+		// one black gradient, so that lookups (which fall back to the first) stay valid: the
+		// headless simulation has no image importer for the palette images (PNG in the demo)
+		palettes.assign(1, ColorPal<SIZE>());
 		return false;
 	}
 

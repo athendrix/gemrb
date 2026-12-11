@@ -63,8 +63,7 @@ NetSession::NetSession(const NetSessionConfig& config, bool host)
 	  seats(config.seats),
 	  inputDelay(std::min(std::max(config.inputDelay, 1u), MaxInputDelay)),
 	  hashEvery(std::min(std::max(config.hashEvery, 1u), MaxHashEvery)),
-	  seed(config.seed),
-	  requestedSeat(config.requestedSeat)
+	  seed(config.seed)
 {
 }
 
