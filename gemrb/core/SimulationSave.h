@@ -9,6 +9,7 @@
 
 #include "System/VFS.h"
 
+#include <cstddef>
 #include <cstdint>
 
 namespace GemRB {
@@ -52,6 +53,14 @@ class Game;
  *         the name matches. Action queues, current actions, pending triggers and stances
  *         are not kept, so a loaded game still continues differently after a few ticks.
  *
+ *   CLSL  (only when some character has them) 5e per-class levels (Actor::classLevels5e) of the party
+ *         and the global NPCs: count, then per actor its list (0 party, 1 NPCs), index, scripting
+ *         name, IE_CLASS, IE_LEVEL, IE_XP, and the class count with (class ID, level) pairs. Game
+ *         rules state the CRE cannot hold, so it is applied in every mode, also from a stale file:
+ *         to the actor at that place, or else the one of its list, whose name, class, level (the
+ *         sum of the class levels) and XP still match; a character another engine changed keeps
+ *         its CRE class and level.
+ *
  * Not kept: visual effects (no IE format stores them; effect-owned overlays are recreated by
  * their effects with fresh timing) and projectiles in flight (not saved at all), so neither
  * are their clocks. What the GAM stores (weather bits, game time in seconds, ...) is not
@@ -60,7 +69,7 @@ class Game;
  * Later versions may only append (new chunks, or new fields at the end of a chunk); a reader
  * takes the version 1 prefix of any newer file and the chunks it knows.
  *
- * Saving always writes the file. Loading applies it only in deterministic mode, so normal play
+ * Saving always writes the file. Loading applies it (except CLSL) only in deterministic mode, so normal play
  * keeps its time-seeded RNG and a reload still rerolls. A missing, unreadable or stale file
  * (its game time or real time does not match the GAM, e.g. because another engine rewrote the
  * save) leaves the freshly seeded RNG in place.
@@ -93,6 +102,12 @@ namespace SimulationSave {
 	 * remembers the RNG state and the per-actor state for Commit(). An empty folder means a new game (nothing to apply).
 	 */
 	GEM_EXPORT LoadResult Apply(const path_t& folder, Game& game);
+
+	/**
+	 * Applies the game rules state of the sidecar in folder (5e per-class levels, chunk CLSL) to the
+	 * freshly loaded game, in every mode; Apply() calls it. Returns the number of actors updated.
+	 */
+	GEM_EXPORT size_t ApplyRulesState(const path_t& folder, Game& game);
 
 	/**
 	 * Called once the loaded game has been entered (its area loaded): restores the saved RNG

@@ -4,6 +4,8 @@
 
 #include "SimulationSave.h"
 
+#include "ie_stats.h"
+
 #include "Determinism.h"
 #include "Game.h"
 #include "GlobalTimer.h"
@@ -366,6 +368,143 @@ namespace SimulationSave {
 				if (!r.Failed()) clocks[id] = std::move(clock);
 			}
 		}
+
+		// 5e per-class levels of the party and of the global NPCs (former party members), keyed by
+		// list (0 party, 1 NPCs) and index, checked against the scripting name, class, level and XP
+		struct ClassLevelsEntry {
+			uint32_t list = 0;
+			uint32_t index = 0;
+			std::string name;
+			ieDword classID = 0;
+			ieDword level = 0;
+			ieDword xp = 0;
+			ClassLevels5e levels;
+		};
+
+		template<typename F>
+		void ForEachGlobalActor(const Game& game, F&& visit)
+		{
+			for (int i = 0; i < game.GetPartySize(false); ++i) {
+				Actor* actor = game.GetPC(size_t(i), false);
+				if (actor) visit(*actor, 0, uint32_t(i));
+			}
+			for (int i = 0; i < game.GetNPCCount(); ++i) {
+				Actor* actor = game.GetNPC(unsigned(i));
+				if (actor) visit(*actor, 1, uint32_t(i));
+			}
+		}
+
+		void WriteClassLevels(Writer& w, const Game& game)
+		{
+			uint32_t count = 0;
+			ForEachGlobalActor(game, [&count](const Actor& actor, uint32_t, uint32_t) {
+				if (!actor.classLevels5e.Empty()) ++count;
+			});
+			if (!count) return; // no chunk without per-class levels
+			const size_t chunk = w.BeginChunk("CLSL");
+			w.U32(count);
+			ForEachGlobalActor(game, [&w](const Actor& actor, uint32_t list, uint32_t index) {
+				if (actor.classLevels5e.Empty()) return;
+				w.U32(list);
+				w.U32(index);
+				const auto& name = actor.GetScriptName();
+				w.Name(name.c_str(), name.length());
+				w.U32(actor.GetBase(IE_CLASS));
+				w.U32(actor.GetBase(IE_LEVEL));
+				w.U32(actor.GetBase(IE_XP));
+				const auto taken = actor.classLevels5e.Taken();
+				w.U32(uint32_t(taken.size()));
+				for (const auto& cls : taken) {
+					w.U32(cls.first);
+					w.U32(uint32_t(cls.second));
+				}
+			});
+			w.EndChunk(chunk);
+		}
+
+		std::vector<ClassLevelsEntry> ReadClassLevels(Reader& r)
+		{
+			std::vector<ClassLevelsEntry> entries;
+			const uint32_t count = r.U32();
+			for (uint32_t i = 0; i < count && !r.Failed(); ++i) {
+				ClassLevelsEntry entry;
+				entry.list = r.U32();
+				entry.index = r.U32();
+				entry.name = r.Name();
+				entry.classID = r.U32();
+				entry.level = r.U32();
+				entry.xp = r.U32();
+				const uint32_t classes = r.U32();
+				for (uint32_t c = 0; c < classes && !r.Failed(); ++c) {
+					const ieDword classID = r.U32();
+					const uint32_t level = r.U32();
+					if (classID < ClassLevels5e::MaxClassID) entry.levels.Set(classID, int(std::min<uint32_t>(level, 255)));
+				}
+				if (!r.Failed()) entries.push_back(std::move(entry));
+			}
+			return entries;
+		}
+
+		// the saved levels belong to this actor: the same name, class, level (their sum) and XP
+		bool Matches(const Actor& actor, const ClassLevelsEntry& entry)
+		{
+			return actor.classLevels5e.Empty() && SameName(actor, entry.name) && actor.GetBase(IE_CLASS) == entry.classID &&
+				actor.GetBase(IE_LEVEL) == entry.level && actor.GetBase(IE_XP) == entry.xp &&
+				entry.levels.Get(entry.classID) > 0 && int(entry.level) == entry.levels.Total();
+		}
+
+		size_t ApplyClassLevelsEntries(const std::vector<ClassLevelsEntry>& entries, Game& game)
+		{
+			size_t applied = 0;
+			for (const ClassLevelsEntry& entry : entries) {
+				Actor* actor = entry.list == 0 ? game.GetPC(entry.index, false) : game.GetNPC(entry.index);
+				if (!actor || !Matches(*actor, entry)) {
+					// the list may have been reordered: the one actor of that list that matches
+					actor = nullptr;
+					ForEachGlobalActor(game, [&](Actor& candidate, uint32_t list, uint32_t) {
+						if (!actor && list == entry.list && Matches(candidate, entry)) actor = &candidate;
+					});
+				}
+				if (!actor) {
+					Log(WARNING, "SimulationSave", "The class levels of '{}' no longer match the saved character, dropped", entry.name);
+					continue;
+				}
+				actor->classLevels5e = entry.levels;
+				actor->RefreshClassLevels5e();
+				++applied;
+			}
+			return applied;
+		}
+	}
+
+	size_t ApplyRulesState(const path_t& folder, Game& game)
+	{
+		if (folder.empty()) return 0;
+		const path_t path = PathJoin(folder, FileName);
+		if (!FileExists(path)) return 0;
+		FileStream str;
+		const size_t size = str.Open(path) ? size_t(str.Size()) : 0;
+		std::vector<uint8_t> data(std::max(size, V1Size));
+		if (size < V1Size || str.Read(data.data(), size) != static_cast<strret_t>(size) || std::memcmp(data.data(), "GSIM", 4) != 0) {
+			return 0;
+		}
+		Reader header(data.data() + 4, 4);
+		if (header.U32() < 2) return 0;
+
+		size_t applied = 0;
+		Reader chunks(data.data() + V1Size, size - V1Size);
+		while (!chunks.AtEnd() && !chunks.Failed()) {
+			char tag[4] = {};
+			chunks.Tag(tag);
+			const uint32_t chunkSize = chunks.U32();
+			if (chunks.Failed() || chunkSize > size - V1Size - chunks.Pos()) break;
+			if (std::memcmp(tag, "CLSL", 4) == 0) {
+				Reader r(data.data() + V1Size + chunks.Pos(), chunkSize);
+				applied += ApplyClassLevelsEntries(ReadClassLevels(r), game);
+			}
+			chunks.Skip(chunkSize);
+		}
+		return applied;
 	}
 
 	bool Write(const path_t& folder, const Game& game)
@@ -389,6 +528,7 @@ namespace SimulationSave {
 		WriteRuleOptions(w, game.ruleOptions);
 		WriteActorClocks(w, game);
 		WriteScriptClocks(w, game);
+		WriteClassLevels(w, game);
 
 		FileStream str;
 		const path_t path = PathJoin(folder, FileName);
@@ -402,6 +542,8 @@ namespace SimulationSave {
 	LoadResult Apply(const path_t& folder, Game& game)
 	{
 		pending = Pending();
+		// game rules state, which the CRE cannot hold: applied in every mode
+		ApplyRulesState(folder, game);
 		if (!Determinism::IsEnabled()) {
 			return LoadResult::Disabled;
 		}

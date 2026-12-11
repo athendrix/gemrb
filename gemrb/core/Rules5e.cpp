@@ -18,6 +18,7 @@
 #include "Strings/String.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <cstdlib>
 
 namespace GemRB {
@@ -62,6 +63,30 @@ static ieDword SaveBits(const std::string& list)
 	return bits;
 }
 
+// PREREQ of 5eclass.2da: alternatives separated by '|', each a '+' separated list of minimums such as
+// STR13: "STR13|DEX13" (fighter), "DEX13+WIS13" (monk); '*' for none
+static std::vector<std::vector<FifthEditionRules::AbilityMinimum>> Prerequisites(const std::string& text)
+{
+	std::vector<std::vector<FifthEditionRules::AbilityMinimum>> alternatives;
+	if (text.empty() || text == "*") return alternatives;
+	for (const std::string& alternative : Explode<std::string, std::string>(text, '|')) {
+		std::vector<FifthEditionRules::AbilityMinimum> minimums;
+		for (const std::string& term : Explode<std::string, std::string>(alternative, '+')) {
+			FifthEditionRules::AbilityMinimum minimum;
+			minimum.stat = term.size() > 3 ? AbilityStat(term.substr(0, 3)) : 0;
+			const std::string score = term.size() > 3 ? term.substr(3) : std::string();
+			if (!minimum.stat || !IsNumber(score)) {
+				Log(WARNING, "Rules5e", "Unknown prerequisite '{}' in 5eclass.2da", term);
+				continue;
+			}
+			minimum.score = atoi(score.c_str());
+			minimums.push_back(minimum);
+		}
+		if (!minimums.empty()) alternatives.push_back(std::move(minimums));
+	}
+	return alternatives;
+}
+
 FifthEditionRules FifthEditionRules::Load()
 {
 	FifthEditionRules rules;
@@ -85,6 +110,12 @@ FifthEditionRules FifthEditionRules::Load()
 			rules.preparedPriests = value != 0;
 		} else if (name == "SPONTANEOUS_SCROLLS") {
 			rules.spontaneousScrolls = value != 0;
+		} else if (name == "PER_CLASS_LEVELS") {
+			rules.perClassLevels = value != 0;
+		} else if (name == "CHARACTER_LEVEL_CAP") {
+			rules.characterLevelCap = std::max(0, value);
+		} else if (name == "XP_PER_LEVEL_ABOVE_20") {
+			rules.xpPerLevelAbove20 = std::max(0, value);
 		} else if (name == "ADV_ATTACK") {
 			rules.advantageAttackState = value;
 		} else if (name == "DISADV_ATTACK") {
@@ -109,6 +140,7 @@ FifthEditionRules FifthEditionRules::Load()
 		auto bookColumn = classTable->GetColumnIndex("BOOKTYPE");
 		auto castingColumn = classTable->GetColumnIndex("CASTING");
 		auto savesColumn = classTable->GetColumnIndex("SAVES");
+		auto prereqColumn = classTable->GetColumnIndex("PREREQ");
 		for (TableMgr::index_t row = 0; row < classTable->GetRowCount(); ++row) {
 			const std::string& name = classTable->GetRowName(row);
 			int classID = IsNumber(name) ? atoi(name.c_str()) : (classIDs ? classIDs->GetValue(name) : -1);
@@ -121,6 +153,9 @@ FifthEditionRules FifthEditionRules::Load()
 			if (IsNumber(bookType)) cls.bookType = atoi(bookType.c_str());
 			cls.castingStat = AbilityStat(classTable->QueryField(row, castingColumn));
 			cls.saveProficiencies = SaveBits(classTable->QueryField(row, savesColumn));
+			if (prereqColumn != TableMgr::npos) {
+				cls.prerequisites = Prerequisites(classTable->QueryField(row, prereqColumn));
+			}
 		}
 	}
 
@@ -167,6 +202,169 @@ int FifthEditionRules::BookType(ieDword classID, int tableBookType) const
 int FifthEditionRules::ConBonusLevelCap(int tableCap) const
 {
 	return conBonusMaxLevel > 0 ? conBonusMaxLevel : tableCap;
+}
+
+bool ClassLevels5e::Empty() const
+{
+	return std::all_of(levels.begin(), levels.end(), [](uint8_t level) { return level == 0; });
+}
+
+int ClassLevels5e::Get(ieDword classID) const
+{
+	return classID < MaxClassID ? levels[classID] : 0;
+}
+
+void ClassLevels5e::Set(ieDword classID, int level)
+{
+	if (classID < MaxClassID) levels[classID] = uint8_t(Clamp(level, 0, 255));
+}
+
+int ClassLevels5e::Total() const
+{
+	int total = 0;
+	for (const uint8_t level : levels) {
+		total += level;
+	}
+	return total;
+}
+
+std::vector<std::pair<ieDword, int>> ClassLevels5e::Taken() const
+{
+	std::vector<std::pair<ieDword, int>> taken;
+	for (ieDword classID = 0; classID < MaxClassID; ++classID) {
+		if (levels[classID]) taken.emplace_back(classID, levels[classID]);
+	}
+	return taken;
+}
+
+int FifthEditionRules::CharacterLevelXP(const std::vector<int>& xpTable, int characterLevel) const
+{
+	if (characterLevel <= 1) return 0;
+	if (characterLevel <= MaxClassLevel) {
+		return size_t(characterLevel) <= xpTable.size() ? xpTable[characterLevel - 1] : -1;
+	}
+	if (xpTable.size() < size_t(MaxClassLevel)) return -1;
+	int64_t last = xpTable[MaxClassLevel - 1];
+	int64_t step = xpPerLevelAbove20 > 0 ? xpPerLevelAbove20 : last - xpTable[MaxClassLevel - 2];
+	int64_t xp = last + std::max<int64_t>(step, 0) * (characterLevel - MaxClassLevel);
+	return int(std::min<int64_t>(xp, INT32_MAX));
+}
+
+bool FifthEditionRules::CharacterLevelAllowed(int characterLevel) const
+{
+	return characterLevelCap <= 0 || characterLevel <= characterLevelCap;
+}
+
+int FifthEditionRules::LevelUpXP(const std::vector<int>& xpTable, int characterLevel) const
+{
+	if (!CharacterLevelAllowed(characterLevel)) return -1;
+	return CharacterLevelXP(xpTable, characterLevel);
+}
+
+std::vector<int> FifthEditionRules::LoadXPTable(const std::string& className)
+{
+	std::vector<int> xp;
+	AutoTable table = gamedata->LoadTable("xplevel", true);
+	if (!table) return xp;
+	auto row = table->GetRowIndex(className);
+	if (row == TableMgr::npos) return xp;
+	for (TableMgr::index_t col = 0; col < table->GetColumnCount(row); ++col) {
+		xp.push_back(table->QueryFieldSigned<int>(row, col));
+	}
+	return xp;
+}
+
+int FifthEditionRules::LevelHitPoints(const HitDie& die, bool maximum)
+{
+	if (die.rolls <= 0 || die.sides <= 0) return die.bonus;
+	if (maximum) return die.rolls * die.sides + die.bonus;
+	// die / 2 + 1 per die, as 5e's fixed hit points: the average rounded up
+	return die.rolls * (die.sides / 2 + 1) + die.bonus;
+}
+
+std::vector<FifthEditionRules::HitDie> FifthEditionRules::LoadHitDice(const std::string& rowName)
+{
+	std::vector<HitDie> dice;
+	AutoTable hpClass = gamedata->LoadTable("hpclass", true);
+	if (!hpClass) return dice;
+	auto row = hpClass->GetRowIndex(rowName);
+	if (row == TableMgr::npos) return dice;
+	AutoTable table = gamedata->LoadTable(ResRef(hpClass->QueryField(row, TableMgr::index_t(0))), true);
+	if (!table) return dice;
+	for (TableMgr::index_t level = 0; level < table->GetRowCount(); ++level) {
+		HitDie die;
+		die.sides = table->QueryFieldSigned<int>(level, TableMgr::index_t(0));
+		die.rolls = table->QueryFieldSigned<int>(level, TableMgr::index_t(1));
+		die.bonus = table->QueryFieldSigned<int>(level, TableMgr::index_t(2));
+		dice.push_back(die);
+	}
+	return dice;
+}
+
+bool FifthEditionRules::IsPerClassClass(ieDword classID)
+{
+	// mage, fighter, cleric, thief, bard, paladin, druid, ranger, sorcerer, monk, shaman;
+	// 7-10 and 13-18 are multiclasses (barbarian is a fighter kit)
+	switch (classID) {
+		case 1:
+		case 2:
+		case 3:
+		case 4:
+		case 5:
+		case 6:
+		case 11:
+		case 12:
+		case 19:
+		case 20:
+		case 21:
+			return true;
+		default:
+			return false;
+	}
+}
+
+bool FifthEditionRules::MeetsPrerequisites(ieDword classID, const std::function<int(ieDword)>& abilityScore) const
+{
+	const ClassRules* cls = GetClass(classID);
+	if (!cls || cls->prerequisites.empty()) return true;
+	return std::any_of(cls->prerequisites.begin(), cls->prerequisites.end(), [&](const std::vector<AbilityMinimum>& minimums) {
+		return std::all_of(minimums.begin(), minimums.end(), [&](const AbilityMinimum& minimum) {
+			return abilityScore(minimum.stat) >= minimum.score;
+		});
+	});
+}
+
+FifthEditionRules::ClassLevelUp FifthEditionRules::CheckClassLevelUp(const ClassLevels5e& levels, ieDword classID,
+								     const std::function<int(ieDword)>& abilityScore, int xp, const std::vector<int>& xpTable) const
+{
+	if (!perClassLevels) return ClassLevelUp::SwitchOff;
+	if (!IsPerClassClass(classID) || levels.Empty()) return ClassLevelUp::NotAClass;
+
+	int classLevel = levels.Get(classID);
+	if (classLevel == 0) {
+		// a new class: the prerequisites of the classes taken and of the new one
+		if (!MeetsPrerequisites(classID, abilityScore)) return ClassLevelUp::Prerequisites;
+		for (const auto& taken : levels.Taken()) {
+			if (!MeetsPrerequisites(taken.first, abilityScore)) return ClassLevelUp::Prerequisites;
+		}
+	}
+	if (classLevel >= MaxClassLevel) return ClassLevelUp::ClassCap;
+
+	int nextLevel = levels.Total() + 1;
+	if (!CharacterLevelAllowed(nextLevel)) return ClassLevelUp::CharacterCap;
+	if (!xpTable.empty()) {
+		int needed = CharacterLevelXP(xpTable, nextLevel);
+		if (needed < 0 || xp < needed) return ClassLevelUp::NotEnoughXP;
+	}
+	return ClassLevelUp::Ok;
+}
+
+int FifthEditionRules::ClassLevelHitPoints(const std::vector<HitDie>& table, int classLevel)
+{
+	if (table.empty() || classLevel <= 0) return 0;
+	// rows from 0 (class level 1); only the very first character level uses row 0, its maximum
+	int row = std::min(std::max(classLevel - 1, 1), int(table.size()) - 1);
+	return std::max(1, LevelHitPoints(table[row], false));
 }
 
 int FifthEditionRules::ProficiencyBonus(int level)
@@ -217,8 +415,19 @@ int FifthEditionRules::SaveModifier(const Actor& target, ieDword type) const
 int FifthEditionRules::SaveDC(const Actor* caster, const Effect* fx) const
 {
 	const ClassRules* cls = caster ? GetClass(caster->GetBase(IE_CLASS)) : nullptr;
-	if (cls && cls->castingStat) {
-		return 8 + ProficiencyBonus(int(caster->GetHighestLevel())) + AbilityModifier(int(caster->GetStat(cls->castingStat)));
+	ieDword castingStat = cls ? cls->castingStat : 0;
+	// per-class levels: the best casting ability of the classes taken (the spell's class isn't known here)
+	if (caster && !caster->classLevels5e.Empty()) {
+		for (const auto& taken : caster->classLevels5e.Taken()) {
+			const ClassRules* other = GetClass(taken.first);
+			if (!other || !other->castingStat) continue;
+			if (!castingStat || caster->GetStat(other->castingStat) > caster->GetStat(castingStat)) {
+				castingStat = other->castingStat;
+			}
+		}
+	}
+	if (castingStat) {
+		return 8 + ProficiencyBonus(int(caster->GetHighestLevel())) + AbilityModifier(int(caster->GetStat(castingStat)));
 	}
 	size_t level = fx ? std::min<size_t>(fx->SpellLevel, fallbackSaveDC.size() - 1) : 0;
 	return fallbackSaveDC[level];

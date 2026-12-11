@@ -454,6 +454,10 @@ public:
 	stats_t Modified {};
 	stat_t* PrevStats = nullptr;
 	std::array<ieByteSigned, 4> DeathCounters {}; // PST specific (good, law, lady, murder)
+	// 5erules.2da PER_CLASS_LEVELS: the levels of each class a single-classed character took; empty otherwise.
+	// IE_CLASS stays the first class and IE_LEVEL is the character level (their sum). Not in the CRE: the
+	// save sidecar keeps it (SimulationSave), the state hash covers it.
+	ClassLevels5e classLevels5e;
 
 	ResRef BardSong; //custom bard song (updated by fx)
 
@@ -545,6 +549,8 @@ private:
 	} currentStance;
 
 	SaveInfo lastSave;
+	// the class taking a level in TakeClassLevel5e, so ApplyKit grants only its abilities
+	ieDword levelingClass5e = 0;
 	ieByte weapSlotCount = 4;
 	int walkScale = 0;
 	// true when command has been played after select
@@ -1091,6 +1097,16 @@ public:
 	bool InvalidSpellTarget(int spellnum, Actor* caster, int range) const;
 	/* function to get a class level used by scripting */
 	ieDword GetLevelInClass(ieDword classid) const;
+	/* 5e per-class levels: the class levels of this character as they are, or would be on its first
+	   per-class level-up ({IE_CLASS: IE_LEVEL} for a single class); empty for multi- and dual-classes */
+	ClassLevels5e CurrentClassLevels5e() const;
+	/* whether this character can take a level in a class now (FifthEditionRules::CheckClassLevelUp) */
+	FifthEditionRules::ClassLevelUp CheckClassLevelUp5e(ieDword classID) const;
+	/* takes a level in a class: the class level, IE_LEVEL (the sum), the class's average hit points
+	   and its class abilities (CLAB); does nothing unless CheckClassLevelUp5e allows it */
+	FifthEditionRules::ClassLevelUp TakeClassLevel5e(ieDword classID);
+	/* recomputes what depends on the per-class levels after they were restored (save loading) */
+	void RefreshClassLevels5e();
 	/* computes the actor's classmask (iwd2) */
 	int GetClassMask() const;
 	/* computes the actor's usable books (iwd2) */

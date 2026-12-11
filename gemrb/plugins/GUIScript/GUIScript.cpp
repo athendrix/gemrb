@@ -6186,6 +6186,101 @@ static PyObject* GemRB_GetPlayerStat(PyObject* /*self*/, PyObject* args)
 	}
 }
 
+PyDoc_STRVAR(GemRB_GetClassLevels5e__doc,
+	     "===== GetClassLevels5e =====\n\
+\n\
+**Prototype:** GemRB.GetClassLevels5e (globalID)\n\
+\n\
+**Description:** Returns the 5e per-class levels of a character \n\
+(5erules.2da PER_CLASS_LEVELS, fork/5e/README.md) as a dictionary of class ID \n\
+(CLASS.IDS) to level. Empty for characters without per-class levels; for them \n\
+IE_CLASS and IE_LEVEL are the class and its level.\n\
+\n\
+**Parameters:**\n\
+  * globalID - party ID or global ID of the actor to use\n\
+\n\
+**Return value:** dict\n\
+\n\
+**See also:** [TakeClassLevel5e](TakeClassLevel5e.md)");
+
+static PyObject* GemRB_GetClassLevels5e(PyObject* /*self*/, PyObject* args)
+{
+	int globalID;
+	PARSE_ARGS(args, "i", &globalID);
+	GET_GAME();
+	GET_ACTOR_GLOBAL();
+
+	PyObject* dict = PyDict_New();
+	for (const auto& taken : actor->classLevels5e.Taken()) {
+		PyObject* key = PyLong_FromLong(long(taken.first));
+		PyObject* value = PyLong_FromLong(taken.second);
+		PyDict_SetItem(dict, key, value);
+		Py_DECREF(key);
+		Py_DECREF(value);
+	}
+	return dict;
+}
+
+PyDoc_STRVAR(GemRB_CheckClassLevel5e__doc,
+	     "===== CheckClassLevel5e =====\n\
+\n\
+**Prototype:** GemRB.CheckClassLevel5e (globalID, classID)\n\
+\n\
+**Description:** Whether the character can take a level in this class now \n\
+(5erules.2da PER_CLASS_LEVELS): 0 yes, 1 switch off, 2 not a class for \n\
+per-class levels, 3 multi- or dual-classed, 4 prerequisites (PREREQ of \n\
+5eclass.2da) not met, 5 the class is at level 20, 6 the character level cap, \n\
+7 not enough XP.\n\
+\n\
+**Parameters:**\n\
+  * globalID - party ID or global ID of the actor to use\n\
+  * classID - the class (CLASS.IDS)\n\
+\n\
+**Return value:** numeric\n\
+\n\
+**See also:** [TakeClassLevel5e](TakeClassLevel5e.md)");
+
+static PyObject* GemRB_CheckClassLevel5e(PyObject* /*self*/, PyObject* args)
+{
+	int globalID;
+	int classID;
+	PARSE_ARGS(args, "ii", &globalID, &classID);
+	GET_GAME();
+	GET_ACTOR_GLOBAL();
+
+	return PyLong_FromLong(long(actor->CheckClassLevelUp5e(ieDword(classID))));
+}
+
+PyDoc_STRVAR(GemRB_TakeClassLevel5e__doc,
+	     "===== TakeClassLevel5e =====\n\
+\n\
+**Prototype:** GemRB.TakeClassLevel5e (globalID, classID)\n\
+\n\
+**Description:** Takes a level in a class (5erules.2da PER_CLASS_LEVELS): \n\
+raises the class level (a new class starts at 1), IE_LEVEL to the character \n\
+level (the sum of the class levels), adds the class's average hit points and \n\
+grants its class abilities. Proficiencies, skills, spells, THAC0 and lore stay \n\
+with the level-up window.\n\
+\n\
+**Parameters:**\n\
+  * globalID - party ID or global ID of the actor to use\n\
+  * classID - the class (CLASS.IDS)\n\
+\n\
+**Return value:** numeric, as CheckClassLevel5e; 0 when the level was taken\n\
+\n\
+**See also:** [CheckClassLevel5e](CheckClassLevel5e.md), [GetClassLevels5e](GetClassLevels5e.md)");
+
+static PyObject* GemRB_TakeClassLevel5e(PyObject* /*self*/, PyObject* args)
+{
+	int globalID;
+	int classID;
+	PARSE_ARGS(args, "ii", &globalID, &classID);
+	GET_GAME();
+	GET_ACTOR_GLOBAL();
+
+	return PyLong_FromLong(long(actor->TakeClassLevel5e(ieDword(classID))));
+}
+
 PyDoc_STRVAR(GemRB_SetPlayerStat__doc,
 	     "===== SetPlayerStat =====\n\
 \n\
@@ -12975,6 +13070,7 @@ static PyMethodDef GemRBMethods[] = {
 	METHOD(ChangeItemFlag, METH_VARARGS),
 	METHOD(ChangeStoreItem, METH_VARARGS),
 	METHOD(ChargeSpells, METH_VARARGS),
+	METHOD(CheckClassLevel5e, METH_VARARGS),
 	METHOD(CheckFeatCondition, METH_VARARGS),
 	METHOD(CheckSpecialSpell, METH_VARARGS),
 	METHOD(CheckVar, METH_VARARGS),
@@ -13035,6 +13131,7 @@ static PyMethodDef GemRBMethods[] = {
 	METHOD(GetAbilityBonus, METH_VARARGS),
 	METHOD(GetAreaInfo, METH_NOARGS),
 	METHOD(GetAvatarsValue, METH_VARARGS),
+	METHOD(GetClassLevels5e, METH_VARARGS),
 	METHOD(GetCombatDetails, METH_VARARGS),
 	METHOD(GetContainer, METH_VARARGS),
 	METHOD(GetContainerItem, METH_VARARGS),
@@ -13183,6 +13280,7 @@ static PyMethodDef GemRBMethods[] = {
 	METHOD(SetupQuickSpell, METH_VARARGS),
 	METHOD(SoftEndPL, METH_NOARGS),
 	METHOD(SpellCast, METH_VARARGS),
+	METHOD(TakeClassLevel5e, METH_VARARGS),
 	METHOD(StealFailed, METH_NOARGS),
 	METHOD(UnmemorizeSpell, METH_VARARGS),
 	METHOD(UpdateTooltipDelay, METH_VARARGS),

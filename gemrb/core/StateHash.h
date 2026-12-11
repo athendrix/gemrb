@@ -82,7 +82,7 @@ struct StateHashSection {
  *     schedule of composite effects and per cell its simulation state (see below);
  *   - then every actor in the map's own actor order ("map NAME/actor I SCRIPTNAME"), with the
  *     parts core (scripting name, area, position, orientation, party flag, dialog, all 256
- *     base and modified stats, the effect queue in order with every rules-relevant effect
+ *     base and modified stats, the 5e per-class levels when the actor has any, the effect queue in order with every rules-relevant effect
  *     field, the inventory per slot plus equipped slot and header), spellbook (per book type
  *     and page: slot counts with and without bonus, known spells, memorised spells with
  *     their depletion flags), pcstats (PCStatsStruct: kills, favourites, quick spells,

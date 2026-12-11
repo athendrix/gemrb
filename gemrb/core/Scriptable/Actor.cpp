@@ -145,6 +145,8 @@ static const std::array<int, 23> levelslotsbg = { ISFIGHTER, ISMAGE, ISFIGHTER, 
 						  ISSHAMAN, ISCLASS13 };
 // map isClass -> (IWD2) class ID
 static unsigned int classesiwd2[ISCLASSES] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+// map isClass -> BG2 class ID (CLASS.IDS), for 5e per-class levels; barbarians are a fighter kit
+static const std::array<ieDword, ISCLASSES> bgClassIDs = { 2, 1, 4, 0, 5, 3, 11, 20, 6, 12, 19, 21, 0 };
 
 // class -> kits map
 struct ClassKits {
@@ -792,6 +794,25 @@ bool Actor::ApplyKit(bool remove, ieDword baseclass, int diff)
 	// a negative level diff happens when dualclassing due to three level stats being used and switched around
 	if (diff < 0) diff = 0;
 
+	// 5e per-class levels: each class's abilities up to its own level; the kit's instead for the
+	// class the kit belongs to. A level-up (TakeClassLevel5e) only adds the abilities of its class.
+	if (!classLevels5e.Empty() && creVersion != CREVersion::V2_2) {
+		for (const auto& taken : classLevels5e.Taken()) {
+			ieDword cls5e = taken.first;
+			if (baseclass && cls5e != baseclass) continue;
+			if (levelingClass5e && cls5e != levelingClass5e) continue;
+			ResRef classClab;
+			if (row && kitclass == cls5e) {
+				classClab = clab;
+			} else {
+				auto kits = class2kits.find(int(cls5e));
+				if (kits != class2kits.end()) classClab = kits->second.clab;
+			}
+			ApplyClab(classClab, ieDword(taken.second), remove, cls5e == levelingClass5e ? diff : 0);
+		}
+		return true;
+	}
+
 	//multi class
 	if (multiclass) {
 		ApplyClab2MC(clab, diff, remove, kitclass);
@@ -1064,6 +1085,17 @@ static void pcf_class(Actor* actor, ieDword /*oldValue*/, ieDword newValue)
 void Actor::ChangeSorcererType(ieDword classIdx)
 {
 	int sorcerer = 0;
+	// 5e per-class levels: every class taken may bring a spontaneous book
+	if (!classLevels5e.Empty() && !third) {
+		for (const auto& taken : classLevels5e.Taken()) {
+			if (taken.first >= (ieDword) classcount) continue;
+			int type = FifthEditionRules::Active().BookType(taken.first, bookTypes[taken.first]);
+			if (type == 2) sorcerer |= 1 << IE_SPELL_TYPE_WIZARD;
+			if (type == 3) sorcerer |= 1 << IE_SPELL_TYPE_PRIEST;
+		}
+		spellbook.SetBookType(sorcerer);
+		return;
+	}
 	if (classIdx < (ieDword) classcount) {
 		// 5erules.2da CLASS_BOOKTYPES can make any class a spontaneous caster
 		switch (FifthEditionRules::Active().BookType(classIdx, bookTypes[classIdx])) {
@@ -10340,6 +10372,16 @@ HCStrings Actor::CheckUsability(const Item* item) const
 		}
 
 		if (creVersion != CREVersion::V2_2 && itemUse[i].stat == IE_CLASS) {
+			// 5e per-class levels: usable when any class taken can use it, as for multiclasses
+			if (!classLevels5e.Empty()) {
+				bool usable = false;
+				for (const auto& taken : classLevels5e.Taken()) {
+					stat_t classStat = ResolveTableValue(itemUse[i].table, taken.first, mcol, itemUse[i].vcol);
+					if (!(classStat & itemvalue)) usable = true;
+				}
+				if (usable) continue;
+				return HCStrings::CantUseItem;
+			}
 			// account for inactive duals
 			stat = GetActiveClass();
 		}
@@ -10670,7 +10712,7 @@ void Actor::CreateDerivedStatsBG()
 
 	// monk's level dictated ac and ac vs missiles bonus
 	// attacks per round bonus will be handled elsewhere, since it only applies to fist apr
-	if (isclass[ISMONK] & (1 << classid)) {
+	if (isclass[ISMONK] & (1 << classid) || (!classLevels5e.Empty() && GetMonkLevel())) {
 		unsigned int level = GetMonkLevel();
 		AC.SetNatural(defaultAC - gamedata->GetMonkBonus(1, level));
 		BaseStats[IE_ACMISSILEMOD] = -gamedata->GetMonkBonus(2, level);
@@ -10819,6 +10861,7 @@ Actor* Actor::CopySelf(bool mislead, bool effects) const
 	newActor->SetScriptName("COPY");
 	newActor->creVersion = creVersion;
 	newActor->BaseStats = BaseStats;
+	newActor->classLevels5e = classLevels5e;
 	// illusions aren't worth any xp and don't explore
 	newActor->BaseStats[IE_XPVALUE] = 0;
 	newActor->BaseStats[IE_EXPLORE] = 0;
@@ -10888,6 +10931,76 @@ ieDword Actor::GetLevelInClass(ieDword classid) const
 	return GetClassLevel(levelslotsbg[classid]);
 }
 
+ClassLevels5e Actor::CurrentClassLevels5e() const
+{
+	if (!classLevels5e.Empty()) return classLevels5e;
+	ClassLevels5e levels;
+	ieDword classID = BaseStats[IE_CLASS];
+	if (creVersion == CREVersion::V2_2 || IsMultiClassed() || IsDualClassed()) return levels;
+	if (!FifthEditionRules::IsPerClassClass(classID)) return levels;
+	levels.Set(classID, int(std::max<ieDword>(BaseStats[IE_LEVEL], 1)));
+	return levels;
+}
+
+FifthEditionRules::ClassLevelUp Actor::CheckClassLevelUp5e(ieDword classID) const
+{
+	using Result = FifthEditionRules::ClassLevelUp;
+	const FifthEditionRules& rules = FifthEditionRules::Active();
+	if (!rules.perClassLevels) return Result::SwitchOff;
+	if (creVersion == CREVersion::V2_2 || IsMultiClassed() || IsDualClassed()) return Result::MultiOrDual;
+
+	// X(n) of the first class's XPLEVEL.2DA row (in the mod all rows are the same)
+	std::vector<int> xpTable;
+	int classSymbols = core->LoadSymbol("class");
+	auto classIDs = classSymbols >= 0 ? core->GetSymbol(classSymbols) : nullptr;
+	if (classIDs) {
+		xpTable = FifthEditionRules::LoadXPTable(classIDs->GetValue(int(BaseStats[IE_CLASS])));
+	}
+	auto score = [this](ieDword stat) { return int(GetBase(stat)); };
+	return rules.CheckClassLevelUp(CurrentClassLevels5e(), classID, score, int(BaseStats[IE_XP]), xpTable);
+}
+
+FifthEditionRules::ClassLevelUp Actor::TakeClassLevel5e(ieDword classID)
+{
+	using Result = FifthEditionRules::ClassLevelUp;
+	Result result = CheckClassLevelUp5e(classID);
+	if (result != Result::Ok) return result;
+
+	ClassLevels5e levels = CurrentClassLevels5e();
+	int classLevel = levels.Get(classID) + 1;
+	levels.Set(classID, classLevel);
+	classLevels5e = levels;
+
+	// the class's hit die (the kit's table for the kit's class: barbarians), the 5e average
+	std::string rowName;
+	int classSymbols = core->LoadSymbol("class");
+	auto classIDs = classSymbols >= 0 ? core->GetSymbol(classSymbols) : nullptr;
+	if (classIDs) rowName = classIDs->GetValue(int(classID));
+	std::vector<FifthEditionRules::HitDie> hitDice;
+	ieDword kitclass = 0;
+	TableMgr::index_t kitRow = GetKitIndex(BaseStats[IE_KIT], classID);
+	if (kitRow && kitRow != TableMgr::npos) {
+		GetClab(kitRow, kitclass);
+		if (kitclass == classID) hitDice = FifthEditionRules::LoadHitDice(GetKitName(BaseStats[IE_KIT]));
+	}
+	if (hitDice.empty()) hitDice = FifthEditionRules::LoadHitDice(rowName);
+	int hp = FifthEditionRules::ClassLevelHitPoints(hitDice, classLevel);
+	SetBase(IE_MAXHITPOINTS, BaseStats[IE_MAXHITPOINTS] + hp);
+	SetBase(IE_HITPOINTS, BaseStats[IE_HITPOINTS] + hp);
+
+	// the character level; its post change function grants the class's abilities (ApplyKit)
+	levelingClass5e = classID;
+	SetBase(IE_LEVEL, ieDword(levels.Total()));
+	levelingClass5e = 0;
+	RefreshClassLevels5e();
+	return Result::Ok;
+}
+
+void Actor::RefreshClassLevels5e()
+{
+	ChangeSorcererType(BaseStats[IE_CLASS]);
+}
+
 //lowlevel internal function, isclass is NOT the class id, but an internal index
 ieDword Actor::GetClassLevel(const ieDword isClass) const
 {
@@ -10897,6 +11010,14 @@ ieDword Actor::GetClassLevel(const ieDword isClass) const
 	//return iwd2 value if appropriate
 	if (creVersion == CREVersion::V2_2)
 		return BaseStats[levelslotsiwd2[isClass]];
+
+	// 5e per-class levels (barbarians are fighters with the kit)
+	if (!classLevels5e.Empty()) {
+		if (isClass == ISBARBARIAN) {
+			return BaseStats[IE_KIT] == KIT_BARBARIAN ? ieDword(classLevels5e.Get(bgClassIDs[ISFIGHTER])) : 0;
+		}
+		return ieDword(classLevels5e.Get(bgClassIDs[isClass]));
+	}
 
 	//only works with PC's
 	ieDword classID = BaseStats[IE_CLASS] - 1;

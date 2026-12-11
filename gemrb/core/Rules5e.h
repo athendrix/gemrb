@@ -12,7 +12,11 @@
 #include "ie_types.h"
 
 #include <array>
+#include <cstdint>
+#include <functional>
 #include <map>
+#include <string>
+#include <vector>
 
 namespace GemRB {
 
@@ -24,11 +28,53 @@ struct Effect;
  * data) and 5esavedc.2da (DCs of casters without a casting class) when the game is created, and
  * kept with the game, so every peer of a game plays by the same rules.
  */
+/**
+ * The class levels of a character with 5e per-class levels (5erules.2da PER_CLASS_LEVELS), by class ID
+ * (CLASS.IDS: 1 mage, 2 fighter, ...). Empty for every other character. Game state: hashed with the actor
+ * (core/StateHash.cpp) and kept in the save sidecar (core/SimulationSave.h), since no CRE field can hold it.
+ */
+struct GEM_EXPORT ClassLevels5e {
+	static constexpr ieDword MaxClassID = 32;
+
+	std::array<uint8_t, MaxClassID> levels {};
+
+	bool Empty() const;
+	int Get(ieDword classID) const;
+	void Set(ieDword classID, int level);
+	/** The character level: the sum of the class levels. */
+	int Total() const;
+	/** The classes taken (level > 0) as (class ID, level), by class ID. */
+	std::vector<std::pair<ieDword, int>> Taken() const;
+	bool operator==(const ClassLevels5e& other) const { return levels == other.levels; }
+	bool operator!=(const ClassLevels5e& other) const { return levels != other.levels; }
+};
+
 struct GEM_EXPORT FifthEditionRules {
+	/** An ability score of at least this much (a PREREQ term of 5eclass.2da, e.g. STR13). */
+	struct AbilityMinimum {
+		ieDword stat = 0; // IE_STR, ...
+		int score = 0;
+	};
+
 	struct ClassRules {
 		int bookType = -1; // replaces the BOOKTYPE of clskills.2da (with CLASS_BOOKTYPES); -1 keeps it
 		ieDword castingStat = 0; // IE_INT, IE_WIS, IE_CHA, ...: the spell save DC ability; 0 for none
 		ieDword saveProficiencies = 0; // saving throw types, bits as in the effect's save field (1 spell ... 16 polymorph)
+		// PREREQ: the multiclassing prerequisites, alternatives of minimums that must all be met
+		// ("STR13|DEX13", "DEX13+WIS13"); empty for none
+		std::vector<std::vector<AbilityMinimum>> prerequisites;
+	};
+
+	/** Why a per-class level-up is (not) possible (CheckClassLevelUp). */
+	enum class ClassLevelUp {
+		Ok,
+		SwitchOff, // no PER_CLASS_LEVELS
+		NotAClass, // not a single class that can take levels (or the character has none)
+		MultiOrDual, // engine multi- and dual-classes level as before
+		Prerequisites, // a new class whose (or a current class's) PREREQ isn't met
+		ClassCap, // the class is at MaxClassLevel
+		CharacterCap, // CHARACTER_LEVEL_CAP
+		NotEnoughXP
 	};
 
 	// SAVES: d20 + ability modifier + proficiency against 8 + proficiency + casting modifier
@@ -45,6 +91,12 @@ struct GEM_EXPORT FifthEditionRules {
 	bool preparedPriests = false;
 	// SPONTANEOUS_SCROLLS: spontaneous arcane casters can learn spells from scrolls (GUI scripts)
 	bool spontaneousScrolls = false;
+	// PER_CLASS_LEVELS: single-classed characters choose the class of each level-up (5e multiclassing)
+	bool perClassLevels = false;
+	// CHARACTER_LEVEL_CAP: the highest character level (the sum of the class levels); 0 uncapped (20 per class)
+	int characterLevelCap = 20;
+	// XP_PER_LEVEL_ABOVE_20: the XP of each character level above 20; 0 for X(20) - X(19)
+	int xpPerLevelAbove20 = 0;
 
 	// spell states (SPLSTATE.IDS values) for advantage and disadvantage; -1 for none
 	int advantageAttackState = -1; // ADV_ATTACK: the actor's attack rolls
@@ -72,6 +124,54 @@ struct GEM_EXPORT FifthEditionRules {
 	int BookType(ieDword classID, int tableBookType) const;
 	/** The last level with a constitution hit point bonus, given the one of classes.2da. */
 	int ConBonusLevelCap(int tableCap) const;
+
+	/** The highest class level, and the last level of XPLEVEL.2DA (later ones are made unreachable). */
+	static constexpr int MaxClassLevel = 20;
+
+	/** A row of a hit point table (HPWAR.2DA, ...): rolls d sides + bonus. */
+	struct HitDie {
+		int sides = 0;
+		int rolls = 0;
+		int bonus = 0;
+	};
+
+	/**
+	 * The XP for character level n, X(n), from an XPLEVEL.2DA row: xpTable[n - 1] up to level 20; above
+	 * it X(20) + XP_PER_LEVEL_ABOVE_20 per level (default X(20) - X(19)), since the table makes those
+	 * levels unreachable. 0 for levels up to 1; -1 when the row is too short.
+	 */
+	int CharacterLevelXP(const std::vector<int>& xpTable, int characterLevel) const;
+	/** Whether CHARACTER_LEVEL_CAP allows this character level (the sum of the class levels). */
+	bool CharacterLevelAllowed(int characterLevel) const;
+	/** The total XP for reaching a character level by single level-ups: X(level); -1 above CHARACTER_LEVEL_CAP. */
+	int LevelUpXP(const std::vector<int>& xpTable, int characterLevel) const;
+	/** The XPLEVEL.2DA row of a class (CLASS.IDS name) as X(n) values; empty without the table or row. */
+	static std::vector<int> LoadXPTable(const std::string& className);
+
+	/** A level's hit points without rolling: the maximum, or the 5e average (die / 2 + 1 per die). */
+	static int LevelHitPoints(const HitDie& die, bool maximum);
+	/** The hit point table (rows of HPCLASS.2DA's TABLE) of a class or kit row name; empty without one. */
+	static std::vector<HitDie> LoadHitDice(const std::string& rowName);
+
+	// 5e per-class levels (PER_CLASS_LEVELS, rules-spec 7.4; fork/5e/README.md). GUIScripts/PerClass5e.py
+	// has the same rules for the level-up window; keep them in step.
+
+	/** Whether a class ID (CLASS.IDS) is a single class that can take per-class levels: not a multiclass. */
+	static bool IsPerClassClass(ieDword classID);
+	/** The PREREQ of a class: met when there is none or any alternative is met (scores by stat). */
+	bool MeetsPrerequisites(ieDword classID, const std::function<int(ieDword)>& abilityScore) const;
+	/**
+	 * Whether a character with these class levels can take a level in classID: a class it has, or a new one
+	 * when the PREREQ of every current class and of the new one are met (rules-spec 7.4); within the class
+	 * and character level caps; and, when xpTable isn't empty, with xp of at least X(character level + 1).
+	 */
+	ClassLevelUp CheckClassLevelUp(const ClassLevels5e& levels, ieDword classID, const std::function<int(ieDword)>& abilityScore,
+				       int xp, const std::vector<int>& xpTable) const;
+	/**
+	 * The hit points of reaching classLevel in a class with this hit point table, at a level-up (not the very
+	 * first character level): the 5e fixed average; a new class's first level uses the table's level 2 row.
+	 */
+	static int ClassLevelHitPoints(const std::vector<HitDie>& table, int classLevel);
 
 	/** +2 at levels 1-4, rising by one every 4 levels to +6 at 17 and later. */
 	static int ProficiencyBonus(int level);

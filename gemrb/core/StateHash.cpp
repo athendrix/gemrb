@@ -371,6 +371,13 @@ namespace {
 		for (const auto stat : actor.Modified) {
 			h.Add32(stat);
 		}
+		// 5e per-class levels, only when there are any (so other actors hash as before)
+		if (!actor.classLevels5e.Empty()) {
+			h.Add8(0xC5);
+			for (const auto level : actor.classLevels5e.levels) {
+				h.Add8(level);
+			}
+		}
 		h.Add64(actor.fxqueue.GetEffectsCount());
 		auto fxIter = actor.fxqueue.GetFirstEffect();
 		while (const Effect* fx = actor.fxqueue.GetNextEffect(fxIter)) {
