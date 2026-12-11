@@ -55,6 +55,8 @@ everything else is an engine setting (defaults: `GamePath=/rom/game`, `GemRBPath
 | `ValhallaHostSeat` | 255 (none) | a trusted seat that skips `CheckPeerCommand()` (a scripted host, debugging) |
 | `ValhallaDemoParty` | 1 | recruit the demo's two protagonists (the demo starts without a party) |
 | `ValhallaAutoUnpause` | 0 | dismiss every pause at once, as the determinism harness does (golden runs only) |
+| `ValhallaViewVersion` | 2 | view format: 1 (below) or 2 ([CLIENT.md](CLIENT.md) §4) |
+| `ValhallaDetails` | 1 | send party members' sheets as `Detail` events ([CLIENT.md](CLIENT.md) §5) |
 | `ValhallaSeed` | `seed()` | a fixed seed |
 
 The native API (`Valhalla::Server`: `StartEngine`, `Start(ServerConfig)`, `Submit(seat, bytes, len)`,
@@ -100,8 +102,11 @@ scripts first run; a player unpauses.)
 ## Views
 
 One per seat and simulation tick, little-endian, fixed-size records. `Valhalla::DecodeView()` is the
-reference decoder: every count is checked against the bytes and nothing is allocated before it fits.
-Format version 1:
+reference decoder (both versions): every count is checked against the bytes and nothing is allocated before it
+fits. **Version 2 is the default** since the client work (branch `client-split`): quantised records with the
+actors' appearance, visual effects, area animation states and the camera area's fog, only the actors the party
+sees; its layout is in [CLIENT.md](CLIENT.md) §4, with `ViewDelta` (§4.4) and the `Detail` event (type 32, §5).
+Format version 1 (`ValhallaViewVersion=1`):
 
 | offset | header (40 bytes) |
 |---|---|
@@ -154,6 +159,7 @@ length (u8 for resource names), cut at a character boundary to fit. `Valhalla::D
 | 16 area change | the server, per seat | char[8] old camera area, char[8] new |
 | 17 command rejected | the server, per seat | u16 index in the seat's list, u8 reason (1 malformed, 2 too long, 3 too many, 4 not the seat's actor, 5 refused by the peer check, 6 no such seat), text |
 | 18 events dropped | the server | u32 count (more than 256 simulation events in one tick) |
+| 32 detail | the server, everyone | a chunk of a party member's or the game's detail: u32 subject, u32 version, u16 chunk, u16 chunks, u32 total, u8 kind, payload ([CLIENT.md](CLIENT.md) §5) |
 
 A dialogue choice is answered with a `DialogChoose` command naming the state's serial. The hooks report to a
 `PresentationSink` (`core/PresentationEvents.h`); without one (the normal game) nothing changes. Headless, a
@@ -209,7 +215,8 @@ directory would escape them. Saves (multi-file folders) would go the same way an
 | wasmtime 51 (`-W exceptions=y`), x86_64 host shared with other builds | native (GCC 13) | wasm32-wasip1 (clang 23) |
 |---|---|---|
 | golden checkpoints through the exports (party + combat) | 38/38 | 38/38 |
-| output digest (every view and event published), party / combat | `0x6D7DAC2257B78E1C` / `0x4B62249B53F11C64` | identical |
+| output digest (every view and event published), party / combat, view v1 without details | `0x6D7DAC2257B78E1C` / `0x4B62249B53F11C64` | identical |
+| the same with view v2 and details (the default since `client-split`), combat | `0x25E0E232BF2B341B` | not rechecked yet |
 | garbage inputs rejected and reported, party / combat | 134 / 534 | 134 / 534 |
 | linear memory | | 25.1 MiB |
 | `gemrb-valhalla-server.wasm` | | 9.8 MB, 4.1 MB stripped (gemrb-sim: 4.0 MB) |

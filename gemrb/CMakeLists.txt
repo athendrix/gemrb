@@ -25,6 +25,7 @@ IF(SIM_ONLY)
 	# the headless simulation alone (fork/ARCHITECTURE.md, S5): no game executable, GUI data or tests
 	ADD_SUBDIRECTORY( plugins )
 	ADD_SUBDIRECTORY( sim )
+	ADD_SUBDIRECTORY( client )
 	CONFIGURE_FILE(../demo/tester.cfg "${CMAKE_BINARY_DIR}")
 	RETURN()
 ENDIF()
@@ -144,6 +145,8 @@ ADD_SUBDIRECTORY( plugins )
 # the headless simulation runner (fork/ARCHITECTURE.md, S5)
 IF(NOT (APPLE OR VITA OR ANDROID OR AmigaOS))
 	ADD_SUBDIRECTORY( sim )
+	# the client of the presentation split (fork/CLIENT.md)
+	ADD_SUBDIRECTORY( client )
 ENDIF()
 
 # create a compilable icon from a bmp
@@ -249,8 +252,12 @@ IF (BUILD_TESTING)
 
   # the Valhalla session server (sim/, fork/VALHALLA.md), where the headless runner is built
   IF(TARGET gemrb_valhalla)
-    TARGET_SOURCES(Test_gemrb_core PRIVATE tests/core/Test_ValhallaServer.cpp)
+    TARGET_SOURCES(Test_gemrb_core PRIVATE tests/core/Test_ValhallaServer.cpp tests/core/Test_ValhallaViewV2.cpp)
     TARGET_LINK_LIBRARIES(Test_gemrb_core gemrb_valhalla)
+    IF(TARGET gemrb_client_link)
+      TARGET_SOURCES(Test_gemrb_core PRIVATE tests/core/Test_ClientLink.cpp)
+      TARGET_LINK_LIBRARIES(Test_gemrb_core gemrb_client_link)
+    ENDIF()
   ENDIF()
 
   target_compile_definitions(Test_gemrb_core PRIVATE _USE_MATH_DEFINES)

@@ -31,6 +31,7 @@
 #include "MusicMgr.h"
 #include "PluginLoader.h"
 #include "PluginMgr.h"
+#include "PresentationClient.h"
 #include "ProjectileServer.h"
 #include "RNG.h"
 #include "ResourceSource.h"
@@ -708,6 +709,7 @@ void Interface::SetDeterministicMode(bool enabled, uint64_t seed)
 Interface::~Interface() noexcept
 {
 	netPlay.reset(); // says Bye
+	presentationClient.reset(); // says Bye too
 	PathFinderScheduler::Stop();
 	WindowManager::CursorMouseUp = nullptr;
 	WindowManager::CursorMouseDown = nullptr;
@@ -729,6 +731,11 @@ Interface::~Interface() noexcept
 
 	// Removing all stuff from Cache, except bifs
 	if (!config.KeepCache) cache->Clear(true);
+}
+
+void Interface::SetPresentationClient(std::unique_ptr<PresentationClient> client)
+{
+	presentationClient = std::move(client);
 }
 
 GameControl* Interface::StartGameControl()
@@ -948,6 +955,7 @@ Map* Interface::EnterGame(const std::function<void()>& presentation)
 	game->SetCutscene(false);
 
 	if (presentation) presentation();
+	if (presentationClient) presentationClient->GameEntered(*game);
 
 	//switch map to protagonist
 	const Actor* actor = GetFirstSelectedPC(true);
@@ -1133,6 +1141,11 @@ void Interface::Main()
 		if (netPlay) netPlay->Poll(game.get());
 
 		time = GetMilliseconds();
+		if (presentationClient) {
+			// the server's game into the mirror, the GUI's commands to the server
+			presentationClient->Frame(game.get(), time);
+			if (!presentationClient->Running()) QuitFlag |= QF_KILL;
+		}
 
 		static const tick_t oneTick = 1000 / Time.ticksPerSec;
 		bool doGameStateUpdate = time - lastGameUpdate >= oneTick;
@@ -1987,6 +2000,11 @@ void Interface::GameLoop(void)
 
 	// the game runs once it is shown (headless runners call Game::SimulationTick() directly)
 	GameControl* gc = GetGameControl();
+	if (game && gc && presentationClient) {
+		// a client's game is a mirror of the server's: it never runs a tick of its own
+		FollowParty();
+		return;
+	}
 	if (game && gc) {
 		FollowParty();
 		// in a lockstep session a tick runs once every peer's commands for it are here

@@ -41,7 +41,7 @@ ENDIF()
 # the Valhalla session server around the simulation (fork/VALHALLA.md): the native API
 # (gemrb_valhalla, also linked by the tests), the smoke driver that runs the exports against a
 # fake host, and for wasm32-wasip1 the server module itself (a reactor importing "valhalla")
-ADD_LIBRARY(gemrb_valhalla STATIC ValhallaServer.cpp ValhallaDecode.cpp)
+ADD_LIBRARY(gemrb_valhalla STATIC ValhallaServer.cpp ValhallaView2.cpp ValhallaDecode.cpp)
 target_compile_definitions(gemrb_valhalla PRIVATE _USE_MATH_DEFINES)
 TARGET_INCLUDE_DIRECTORIES(gemrb_valhalla PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 IF(NOT STATIC_LINK)

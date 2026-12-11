@@ -752,7 +752,14 @@ CRESpellMemorization* CREImporter::GetSpellMemorization(Actor* act)
 	str->ReadDword(MemorizedCount);
 
 	CRESpellMemorization* spl = act->spellbook.GetSpellMemorization(Type, Level);
-	assert(spl && spl->SlotCount == 0 && spl->SlotCountWithBonus == 0); // unused
+	if (!spl) {
+		// a damaged file (or a hostile one, fork/CLIENT.md §5): no such spell page
+		Log(ERROR, "CREImporter", "Invalid spell memorization type {} level {} in creature!", Type, Level);
+		return nullptr;
+	}
+	if (spl->SlotCount || spl->SlotCountWithBonus) {
+		Log(WARNING, "CREImporter", "Duplicate spell memorization type {} level {} in creature!", Type, Level);
+	}
 	spl->SlotCount = Number;
 	spl->SlotCountWithBonus = Number; // Number2? Doesn't look like it's different in the data
 
@@ -913,6 +920,7 @@ Actor* CREImporter::GetActor(unsigned char is_in_party)
 			return nullptr;
 	}
 
+	FitCounts();
 	// Read saved effects
 	if (core->IsAvailable(IE_EFF_CLASS_ID)) {
 		ReadEffects(act);
@@ -1088,7 +1096,9 @@ void CREImporter::GetActorPST(Actor* act)
 
 void CREImporter::ReadInventory(Actor* act, size_t slotCount)
 {
-	act->inventory.SetSlotCount(slotCount + 1);
+	// never fewer slots than the game has (the engine addresses them by its own slot table,
+	// whatever another game's or a damaged file's header says)
+	act->inventory.SetSlotCount(std::max(slotCount, core->GetInventorySize()) + 1);
 	str->Seek(ItemSlotsOffset + CREOffset, GEM_STREAM_START);
 
 	//first read the indices
@@ -1166,6 +1176,7 @@ void CREImporter::ReadSpellbook(Actor* act)
 	str->Seek(SpellMemorizationOffset + CREOffset, GEM_STREAM_START);
 	for (unsigned int i = 0; i < SpellMemorizationCount; i++) {
 		CRESpellMemorization* sm = GetSpellMemorization(act);
+		if (!sm) continue;
 
 		unsigned int j = KnownSpellsCount;
 		while (j--) {
@@ -1180,7 +1191,10 @@ void CREImporter::ReadSpellbook(Actor* act)
 		}
 		for (unsigned int idx = 0; idx < MemorizedCount; idx++) {
 			unsigned int k = MemorizedIndex + idx;
-			assert(k < MemorizedSpellsCount);
+			if (k >= MemorizedSpellsCount) {
+				Log(ERROR, "CREImporter", "Memorized spell index {} out of range in creature!", k);
+				break;
+			}
 			if (memorizedSpells[k]) {
 				sm->memorizedSpells.push_back(memorizedSpells[k]);
 				memorizedSpells[k] = nullptr;
@@ -1205,6 +1219,27 @@ void CREImporter::ReadSpellbook(Actor* act)
 		}
 	}
 	memorizedSpells.clear();
+}
+
+// a count never exceeds the records the stream holds from its offset on: damaged or hostile
+// files (a client imports party members the server sends, fork/CLIENT.md §5) cannot make the
+// importer loop or allocate beyond their size; files that are whole read exactly as before
+void CREImporter::FitCounts()
+{
+	const size_t size = str->Size();
+	const auto fit = [size, this](ieDword offset, ieDword& count, size_t record) {
+		const size_t start = size_t(offset) + CREOffset;
+		const size_t room = start < size ? (size - start) / record : 0;
+		if (count > room) {
+			Log(WARNING, "CREImporter", "Record count {} at {:#x} exceeds the file, using {}", count, start, room);
+			count = ieDword(room);
+		}
+	};
+	fit(KnownSpellsOffset, KnownSpellsCount, 12);
+	fit(SpellMemorizationOffset, SpellMemorizationCount, 16);
+	fit(MemorizedSpellsOffset, MemorizedSpellsCount, 12);
+	fit(ItemsOffset, ItemsCount, 20);
+	fit(EffectsOffset, EffectsCount, TotSCEFF ? 264 : 48);
 }
 
 void CREImporter::ReadEffects(Actor* act)

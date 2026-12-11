@@ -306,6 +306,22 @@ int Game::DelPC(unsigned int slot, bool autoFree)
 	return 0;
 }
 
+bool Game::ReplacePC(Actor* pc, Actor* replacement)
+{
+	const int slot = InParty(pc);
+	if (slot < 0 || !replacement) return false;
+	replacement->InParty = pc->InParty;
+	PCs[size_t(slot)] = replacement;
+	const auto it = std::find(selected.begin(), selected.end(), pc);
+	if (it != selected.end()) {
+		*it = replacement;
+		replacement->Selected = pc->Selected;
+		pc->Selected = 0;
+	}
+	core->SetEventFlag(EF_PORTRAIT);
+	return true;
+}
+
 int Game::DelNPC(unsigned int slot, bool autoFree)
 {
 	if (slot >= NPCs.size()) {

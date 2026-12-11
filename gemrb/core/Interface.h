@@ -57,6 +57,7 @@ class EffectQueue;
 class EffectDesc;
 class FogRenderer;
 class NetPlay;
+class PresentationClient;
 class Font;
 class GameControl;
 class Item;
@@ -314,6 +315,8 @@ private:
 	std::unique_ptr<WorldMapArray> worldmap;
 	// fork: the lockstep session, if NetHost / NetJoin is set (fork/NETPLAY.md)
 	std::unique_ptr<NetPlay> netPlay;
+	// fork: the client of the presentation split, if this process shows a server's game (fork/CLIENT.md)
+	std::unique_ptr<PresentationClient> presentationClient;
 	EnumBitset<GFFlags> GameFeatures;
 	ResRef MainCursorsImage;
 	ResRef TextCursorBam;
@@ -513,6 +516,9 @@ public:
 	/** read-only, unlike GetWorldMap() it does not change the current map; for the state hash */
 	const WorldMapArray* GetWorldMapArray() const noexcept { return worldmap.get(); }
 	GameControl* GetGameControl() const { return game ? gamectrl : nullptr; }
+	/** Makes this process a client of the presentation split (before Main()); see PresentationClient. */
+	void SetPresentationClient(std::unique_ptr<PresentationClient> client);
+	PresentationClient* GetPresentationClient() const noexcept { return presentationClient.get(); }
 	/** if backtomain is not null then goes back to main screen */
 	void QuitGame(int backtomain);
 	/** sets up load game */

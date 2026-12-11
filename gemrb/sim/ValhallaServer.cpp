@@ -20,6 +20,7 @@
 #include "SimHarness.h"
 #include "StateHash.h"
 #include "TileMap.h"
+#include "ValhallaWire.h"
 
 #include "GUI/GameControl.h"
 #include "Scriptable/Actor.h"
@@ -41,71 +42,6 @@ namespace Valhalla {
 			static std::unique_ptr<Interface> engine;
 			return engine;
 		}
-
-		// little-endian, fixed widths
-		class Writer {
-		public:
-			explicit Writer(std::vector<uint8_t>& out)
-				: out(out) {}
-
-			void U8(uint8_t v) { out.push_back(v); }
-			void U16(uint16_t v)
-			{
-				U8(uint8_t(v));
-				U8(uint8_t(v >> 8));
-			}
-			void U32(uint32_t v)
-			{
-				U16(uint16_t(v));
-				U16(uint16_t(v >> 16));
-			}
-			void U64(uint64_t v)
-			{
-				U32(uint32_t(v));
-				U32(uint32_t(v >> 32));
-			}
-			void I32(int32_t v) { U32(uint32_t(v)); }
-			/** A resource name in a fixed 8-byte field, zero padded. */
-			void Name8(const char* name, size_t length)
-			{
-				for (size_t i = 0; i < 8; ++i) {
-					U8(i < length ? uint8_t(name[i]) : 0);
-				}
-			}
-			void Name8(const ResRef& ref) { Name8(ref.c_str(), ref.length()); }
-			/** UTF-8 with a u16 (or u8) length, cut at a character boundary to at most maxBytes. */
-			void Text(const std::string& utf8, size_t maxBytes, bool shortLength = false)
-			{
-				size_t n = std::min(utf8.size(), std::min(maxBytes, size_t(shortLength ? 0xFF : 0xFFFF)));
-				if (n < utf8.size()) {
-					// back off continuation bytes so a cut character is dropped whole
-					while (n > 0 && (uint8_t(utf8[n]) & 0xC0) == 0x80) {
-						--n;
-					}
-				}
-				if (shortLength) {
-					U8(uint8_t(n));
-				} else {
-					U16(uint16_t(n));
-				}
-				out.insert(out.end(), utf8.begin(), utf8.begin() + std::ptrdiff_t(n));
-			}
-			void PatchU8(size_t at, uint8_t v) { out[at] = v; }
-			void PatchU16(size_t at, uint16_t v)
-			{
-				out[at] = uint8_t(v);
-				out[at + 1] = uint8_t(v >> 8);
-			}
-			void PatchU32(size_t at, uint32_t v)
-			{
-				PatchU16(at, uint16_t(v));
-				PatchU16(at + 2, uint16_t(v >> 16));
-			}
-			size_t Size() const noexcept { return out.size(); }
-
-		private:
-			std::vector<uint8_t>& out;
-		};
 
 		uint32_t PackColor(const Color& c)
 		{
@@ -330,12 +266,21 @@ namespace Valhalla {
 		droppedEvents = 0;
 		applied.clear();
 		rejections.assign(config.seats, 0);
+		lastSequence.assign(config.seats, 0);
+		sentDetails.clear();
+		detailDirty.clear();
+		detailTurn = 0;
+		config.viewVersion = config.viewVersion == ViewVersion ? ViewVersion : ViewVersion2;
 
 		CommandQueue& queue = game->GetCommandQueue();
 		// every player seat is a peer: CheckPeerCommand() runs again when commands apply
 		queue.hostSeat = config.hostSeat;
 		queue.recorder = [this](const Command& cmd) {
 			applied.push_back({ cmd.tick, cmd.seat, cmd.sequence, cmd.verb });
+			if (cmd.seat < lastSequence.size()) lastSequence[cmd.seat] = std::max(lastSequence[cmd.seat], cmd.sequence + 1);
+			// whatever a command names may have changed its sheet
+			detailDirty.insert(detailDirty.end(), cmd.actors.begin(), cmd.actors.end());
+			if (cmd.target) detailDirty.push_back(cmd.target);
 		};
 		SetPresentationSink(this);
 
@@ -542,6 +487,7 @@ namespace Valhalla {
 		AssignOwners();
 		hash = ComputeStateHash(*game);
 		BuildViews();
+		if (config.details) BuildDetails(false);
 		if (droppedEvents) {
 			std::vector<uint8_t> bytes = EventStart(EventType::EventsDropped, game->RealTime);
 			Writer(bytes).U32(uint32_t(droppedEvents));
@@ -596,6 +542,10 @@ namespace Valhalla {
 
 	void Server::BuildView(uint8_t seat, std::vector<uint8_t>& out) const
 	{
+		if (config.viewVersion == ViewVersion2) {
+			BuildViewV2(seat, out);
+			return;
+		}
 		out.clear();
 		Writer w(out);
 		const std::vector<Map*> areas = SeatAreas(seat);

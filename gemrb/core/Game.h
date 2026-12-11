@@ -374,6 +374,10 @@ public:
 	/** Returns slot*/
 	int DelPC(unsigned int slot, bool autoFree = false);
 	int DelNPC(unsigned int slot, bool autoFree = false);
+	/** The client's mirror (fork/CLIENT.md §6): replacement takes pc's party slot and selection; false if pc is not in the party. */
+	bool ReplacePC(Actor* pc, Actor* replacement);
+	/** The client's mirror: the journal as the server's detail has it. */
+	void SetJournal(std::vector<std::unique_ptr<GAMJournalEntry>> entries) { Journals = std::move(entries); }
 	/** Returns map in index */
 	Map* GetMap(unsigned int index) const;
 	/** Returns a map from area name, loads it if needed

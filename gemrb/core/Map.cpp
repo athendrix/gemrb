@@ -2463,6 +2463,19 @@ void Map::GenerateQueues()
 	hostilesVisible = hostilesNew;
 }
 
+void Map::QueueForPresentation()
+{
+	for (auto& subq : queue) {
+		subq.clear();
+	}
+	for (Actor* actor : actors) {
+		const ieDword stance = actor->GetStance();
+		const Priority priority = stance == IE_ANI_TWITCH || stance == IE_ANI_DIE ? Priority::Display : Priority::RunScripts;
+		queue[int(priority)].push_back(actor);
+	}
+	SortQueues();
+}
+
 void Map::SortQueues()
 {
 	for (auto& subq : queue) {

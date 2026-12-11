@@ -440,6 +440,11 @@ public:
 	void InitActors();
 	void MarkVisited(const Actor* actor) const;
 	void AddActor(Actor* actor, bool init);
+	/**
+	 * The client's mirror (fork/CLIENT.md §6): every actor queued for drawing (the dead and
+	 * dying last), without the simulation's activation, schedule and death checks.
+	 */
+	void QueueForPresentation();
 	//counts the summons already in the area
 	int CountSummons(ieDword flag, ieDword sex) const;
 	//returns true if an enemy is near P (used in resting/saving)
