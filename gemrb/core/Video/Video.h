@@ -126,6 +126,9 @@ public:
 	bool GetFullscreenMode() const;
 	/** Swaps displayed and back buffers */
 	int SwapBuffers(int fpscap = 30);
+	/** Dispatches the input that arrived since the last poll now, between frames (hosts that
+	 * receive input apart from drawing, such as the Valhalla client's update). */
+	int PumpEvents() { return PollEvents(); }
 	VideoBufferPtr CreateBuffer(const Region&, BufferFormat = BufferFormat::DISPLAY);
 	void PushDrawingBuffer(const VideoBufferPtr&);
 	void PopDrawingBuffer();

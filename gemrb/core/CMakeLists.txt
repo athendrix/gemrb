@@ -126,6 +126,7 @@ FILE(GLOB gemrb_core_LIB_SRCS
 	GUI/WorldMapControl.cpp
 	Input/ControllerBindings.cpp
 	Input/ControllerMode.cpp
+	Input/HostInput.cpp
 	Input/PadNavigation.cpp
 	Input/RadialMenu.cpp
 	Input/SeatMap.cpp

@@ -4,8 +4,21 @@
 
 #include "AudioBackend.h"
 
+#include "MixerOutput.h"
+
 namespace GemRB {
 
 const TypeID AudioBackend::ID = { "Audio" };
 
+static MixerOutput* mixerOutput = nullptr;
+
+void MixerOutput::Set(MixerOutput* output) noexcept
+{
+	mixerOutput = output;
+}
+
+MixerOutput* MixerOutput::Get() noexcept
+{
+	return mixerOutput;
+}
 }

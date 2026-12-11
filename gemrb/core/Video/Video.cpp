@@ -4,6 +4,7 @@
 
 #include "Video.h"
 
+#include "FramebufferHost.h"
 #include "Palette.h"
 #include "Polygon.h"
 #include "Sprite2D.h"
@@ -13,6 +14,18 @@
 namespace GemRB {
 
 const TypeID Video::ID = { "Video" };
+
+static FramebufferHost* framebufferHost = nullptr;
+
+void FramebufferHost::Set(FramebufferHost* host) noexcept
+{
+	framebufferHost = host;
+}
+
+FramebufferHost* FramebufferHost::Get() noexcept
+{
+	return framebufferHost;
+}
 
 Video::Video() noexcept
 {
