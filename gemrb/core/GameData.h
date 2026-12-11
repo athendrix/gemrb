@@ -239,7 +239,9 @@ private:
 	ResRefMap<std::unique_ptr<Effect>> EffectCache;
 	ResRefMap<Holder<Palette>> PaletteCache;
 	Factory factory;
-	ResRefMap<AutoTable> tables;
+	ResRefMap<AutoTable> tables; // nullptr: known to be missing
+	// BAMs and images known to be missing, per type (GetFactoryResource)
+	ResRefMap<std::vector<SClass_ID>> missingFactoryResources;
 	using StoreMap = ResRefMap<Store*>;
 	StoreMap stores;
 	std::map<size_t, std::vector<ResRef>> ItemSounds;

@@ -31,6 +31,8 @@
 #include "Scriptable/Actor.h"
 #include "Streams/FileStream.h"
 
+#include <algorithm>
+
 namespace GemRB {
 
 GEM_EXPORT std::unique_ptr<GameData> gamedata;
@@ -324,6 +326,21 @@ Factory::object_t GameData::GetFactoryResource(const ResRef& resName, SClass_ID 
 	int objectIndex = factory.IsLoaded(resName, type);
 	if (objectIndex != -1) return factory.GetFactoryObject(objectIndex);
 
+	// or known to be missing? Like LoadTable: an actor whose animation lacks a stance asks for
+	// it every frame (the demo's rabbit: RABBg16 in every combat tick), and every miss probed the
+	// uncached search paths on disk again
+	auto missing = missingFactoryResources.find(resName);
+	if (missing != missingFactoryResources.end() && std::find(missing->second.begin(), missing->second.end(), type) != missing->second.end()) {
+		if (!silent) {
+			Log(ERROR, "ResourceManager", "Couldn't find '{}.{}'.", resName, TypeExt(type));
+		}
+		return nullptr;
+	}
+	const auto rememberMissing = [this, &resName, type]() {
+		missingFactoryResources[resName].push_back(type);
+		return nullptr;
+	};
+
 	switch (type) {
 		case IE_BAM_CLASS_ID:
 			{
@@ -338,7 +355,7 @@ Factory::object_t GameData::GetFactoryResource(const ResRef& resName, SClass_ID 
 					factory.AddFactoryObject(af);
 					return af;
 				}
-				return NULL;
+				return rememberMissing();
 			}
 		case IE_BMP_CLASS_ID:
 			{
@@ -349,7 +366,7 @@ Factory::object_t GameData::GetFactoryResource(const ResRef& resName, SClass_ID 
 					return fact;
 				}
 
-				return NULL;
+				return rememberMissing();
 			}
 		default:
 			Log(MESSAGE, "KEYImporter", "{} files are not supported!", TypeExt(type));
