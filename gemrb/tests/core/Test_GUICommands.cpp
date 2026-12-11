@@ -21,9 +21,12 @@
 #include "../../core/Determinism.h"
 #include "../../core/EffectQueue.h"
 #include "../../core/Game.h"
+#include "../../core/GameScript/GSUtils.h"
 #include "../../core/Interface.h"
+#include "../../core/Inventory.h"
 #include "../../core/Map.h"
 #include "../../core/Scriptable/Actor.h"
+#include "../../core/Scriptable/Container.h"
 #include "../../core/Spellbook.h"
 #include "../../core/StateHash.h"
 #include "../../core/Streams/FileStream.h"
@@ -160,13 +163,17 @@ protected:
 		WriteSpells();
 		pc->SetBase(IE_CLASS, 2);
 		pc->SetBase(IE_LEVEL, 20);
+		const uint8_t host = game->GetCommandQueue().hostSeat;
 		Command slots = PC(CommandVerb::SetStat, pc->GetGlobalID(), int32_t(CommandDetail::MemorizableSlotsStat | IE_SPELL_TYPE_WIZARD << 4 | 0), 4);
+		slots.seat = host;
 		ASSERT_TRUE(ApplyCommand(*game, slots));
 		Command slots5 = PC(CommandVerb::SetStat, pc->GetGlobalID(), int32_t(CommandDetail::MemorizableSlotsStat | IE_SPELL_TYPE_WIZARD << 4 | 4), 1);
+		slots5.seat = host;
 		ASSERT_TRUE(ApplyCommand(*game, slots5));
 		for (const ResRef& spell : { WizSpell, WizSpell, WizSpell2, HighSpell }) {
 			Command learn = PC(CommandVerb::LearnSpell, pc->GetGlobalID(), LS_MEMO, IE_SPELL_TYPE_WIZARD, -1);
 			learn.resref = spell;
+			learn.seat = host;
 			ApplyCommand(*game, learn);
 		}
 	}
@@ -177,6 +184,40 @@ protected:
 			if (!actor->InParty) return actor;
 		}
 		return nullptr;
+	}
+
+	/** Mutates serialised seeds (as seat 1) and checks and applies whatever still decodes. */
+	static void Fuzz(Game* game, const std::vector<Command>& seeds, unsigned int seed)
+	{
+		std::mt19937 rng(seed);
+		size_t decoded = 0;
+		for (int i = 0; i < 6000; ++i) {
+			std::vector<uint8_t> bytes = SerializeCommands({ Peer(seeds[size_t(i) % seeds.size()]) });
+			const int edits = 1 + int(rng() % 4);
+			for (int e = 0; e < edits; ++e) {
+				switch (rng() % 3) {
+					case 0:
+						bytes[rng() % bytes.size()] = uint8_t(rng());
+						break;
+					case 1:
+						bytes.insert(bytes.begin() + std::ptrdiff_t(rng() % bytes.size()), uint8_t(rng()));
+						break;
+					default:
+						if (bytes.size() > 2) bytes.erase(bytes.begin() + std::ptrdiff_t(rng() % bytes.size()));
+						break;
+				}
+			}
+			std::vector<Command> cmds;
+			if (!DeserializeCommands(bytes, cmds)) continue;
+			++decoded;
+			for (Command& cmd : cmds) {
+				cmd.seat = 1;
+				std::string reason;
+				CheckPeerCommand(*game, cmd, &reason);
+				ApplyCommand(*game, cmd);
+			}
+		}
+		EXPECT_GT(decoded, 100u);
 	}
 
 	static ServerConfig Config()
@@ -195,7 +236,7 @@ protected:
 	 */
 	using Plan = std::function<std::vector<std::pair<uint8_t, std::vector<Command>>>(unsigned int, Server&)>;
 	static std::vector<uint64_t> RunSession(const std::function<void(Server&)>& setup, const Plan& plan, bool link, unsigned int ticks,
-						const std::function<void(Server&)>& done = nullptr)
+						const std::function<void(Server&, const ClientWorld*)>& done = nullptr)
 	{
 		std::vector<uint64_t> hashes;
 		Server server;
@@ -237,7 +278,7 @@ protected:
 			}
 			hashes.push_back(server.StateHash());
 		}
-		if (done) done(server);
+		if (done) done(server, link ? worlds : nullptr);
 		return hashes;
 	}
 };
@@ -417,7 +458,7 @@ TEST_F(GUICommandTest, EffectsFromAClientSeatMatchTheDirectFeed)
 		return {};
 	};
 	bool checked = false;
-	const auto viaLink = RunSession(setup, plan, true, 8, [&](Server& server) {
+	const auto viaLink = RunSession(setup, plan, true, 8, [&](Server& server, const ClientWorld*) {
 		const Game* game = server.GetGame();
 		EXPECT_EQ(game->GetPC(0, false)->GetStat(IE_PROFICIENCYAXE), 0u);
 		EXPECT_EQ(game->GetPC(1, false)->fxqueue.CountEffects(hlaRef, ieDword(-1), ieDword(-1), ResRef("DETECT")), 1u);
@@ -447,35 +488,128 @@ TEST_F(GUICommandTest, FuzzedEffectsCheckSafely)
 		Fx(id, EffectOp::Dispel, "CastSpellOnCondition", 0, 2),
 		Fx(id, EffectOp::RemoveBySource, "", 0, 0, 0, "DETECT"),
 	};
-	std::mt19937 rng(77);
-	size_t decoded = 0;
-	for (int i = 0; i < 6000; ++i) {
-		std::vector<uint8_t> bytes = SerializeCommands({ Peer(seeds[size_t(i) % seeds.size()]) });
-		const int edits = 1 + int(rng() % 4);
-		for (int e = 0; e < edits; ++e) {
-			switch (rng() % 3) {
-				case 0:
-					bytes[rng() % bytes.size()] = uint8_t(rng());
-					break;
-				case 1:
-					bytes.insert(bytes.begin() + std::ptrdiff_t(rng() % bytes.size()), uint8_t(rng()));
-					break;
-				default:
-					if (bytes.size() > 2) bytes.erase(bytes.begin() + std::ptrdiff_t(rng() % bytes.size()));
-					break;
-			}
-		}
-		std::vector<Command> cmds;
-		if (!DeserializeCommands(bytes, cmds)) continue;
-		++decoded;
-		for (Command& cmd : cmds) {
-			cmd.seat = 1;
-			std::string reason;
-			CheckPeerCommand(*game, cmd, &reason);
-			ApplyCommand(*game, cmd);
-		}
-	}
-	EXPECT_GT(decoded, 100u);
+	Fuzz(game, seeds, 77);
 }
 
+// --- 2. PrepareSpontaneousCast, ConsolidateLoot -----------------------------------------------
+
+namespace {
+	Command Spontaneous(ieDword id, const char* memorised, const char* replacement, int level = 0, int type = IE_SPELL_TYPE_WIZARD)
+	{
+		Command cmd = PC(CommandVerb::PrepareSpontaneousCast, id, type, level);
+		cmd.resref = ResRef(memorised);
+		cmd.text = replacement;
+		return cmd;
+	}
+
+	// two piles away from pc (in the explored start area), to be gathered
+	void DropPiles(Actor* pc)
+	{
+		Map* map = pc->GetCurrentArea();
+		for (const Point& offset : { Point(60, 0), Point(0, 60) }) {
+			auto* item = new CREItem();
+			ASSERT_TRUE(CreateItemCore(item, ResRef("ruby"), 1, 0, 0));
+			map->AddItemToLocation(pc->Pos + offset, item);
+		}
+	}
+
+	unsigned int PileItems(const Actor* pc)
+	{
+		const Container* pile = pc->GetCurrentArea()->GetPile(pc->Pos);
+		return pile ? unsigned(pile->inventory.CountItems(ResRef("ruby"), true)) : 0;
+	}
+}
+
+TEST_F(GUICommandTest, SpontaneousCastAndLootInSinglePlayer)
+{
+	Game* game = DeterminismHarness::LoadDemoGame();
+	ASSERT_NE(game, nullptr);
+	DeterminismHarness::Tick(game);
+	Actor* pc = game->GetPC(0, false);
+	Prepare(game, pc);
+	const unsigned int ready = pc->spellbook.GetMemorizedSpellsCount(WizSpell, -1, true);
+	EXPECT_EQ(game->RunCommand(Spontaneous(pc->GetGlobalID(), "tstwiz1", "tstwiz2")), 1);
+	EXPECT_EQ(pc->spellbook.GetMemorizedSpellsCount(WizSpell, -1, true), ready - 1);
+
+	DropPiles(pc);
+	ASSERT_TRUE(pc->GetCurrentArea()->IsExplored(pc->Pos + Point(60, 0)));
+	game->SelectActor(pc, true, SELECT_REPLACE); // the GUI's actor is the selected one
+	game->RunCommand(PC(CommandVerb::ConsolidateLoot, pc->GetGlobalID()));
+	EXPECT_EQ(PileItems(pc), 2u);
+	EXPECT_EQ(core->GetCurrentContainer(), pc->GetCurrentArea()->GetPile(pc->Pos));
+	core->CloseCurrentContainer();
+}
+
+TEST_F(GUICommandTest, PeerSpontaneousCastAndLootAreChecked)
+{
+	Game* game = DeterminismHarness::LoadDemoGame();
+	ASSERT_NE(game, nullptr);
+	DeterminismHarness::Tick(game);
+	Actor* pc = game->GetPC(0, false);
+	Prepare(game, pc);
+	const ieDword id = pc->GetGlobalID();
+	const Actor* stranger = Stranger(game);
+	ASSERT_NE(stranger, nullptr);
+	std::string reason;
+	EXPECT_TRUE(CheckPeerCommand(*game, Peer(Spontaneous(id, "tstwiz1", "tstwiz2")), &reason)) << reason;
+	EXPECT_TRUE(CheckPeerCommand(*game, Peer(PC(CommandVerb::ConsolidateLoot, id)), &reason)) << reason;
+	const uint64_t before = ComputeStateHash(*game);
+	const std::vector<std::pair<const char*, Command>> refused = {
+		{ "replacement not known", Spontaneous(id, "tstwiz1", "SPWI112") },
+		{ "replacement of another level", Spontaneous(id, "tstwiz1", "tstwiz5") },
+		{ "original not memorised", Spontaneous(id, "SPWI112", "tstwiz2") },
+		{ "wrong level", Spontaneous(id, "tstwiz1", "tstwiz2", 1) },
+		{ "bad level", Spontaneous(id, "tstwiz1", "tstwiz2", -1) },
+		{ "bad book", Spontaneous(id, "tstwiz1", "tstwiz2", 0, 99) },
+		{ "path", Spontaneous(id, "tstwiz1", "../../x") },
+		{ "someone else", Spontaneous(stranger->GetGlobalID(), "tstwiz1", "tstwiz2") },
+		{ "loot for someone else", PC(CommandVerb::ConsolidateLoot, stranger->GetGlobalID()) },
+		{ "loot with no actor", Command(CommandVerb::ConsolidateLoot) },
+	};
+	for (const auto& entry : refused) {
+		EXPECT_FALSE(CheckPeerCommand(*game, Peer(entry.second), &reason)) << entry.first;
+		EXPECT_FALSE(ApplyCommand(*game, Peer(entry.second))) << entry.first;
+		EXPECT_EQ(ComputeStateHash(*game), before) << entry.first;
+	}
+	// the host's GUI is held to the same arguments (they come from the spellbook)
+	EXPECT_FALSE(ApplyCommand(*game, Spontaneous(id, "tstwiz1", "SPWI112")));
+
+	Fuzz(game, { Spontaneous(id, "tstwiz1", "tstwiz2"), PC(CommandVerb::ConsolidateLoot, id) }, 78);
+}
+
+TEST_F(GUICommandTest, LootFromAClientSeatMatchesTheDirectFeed)
+{
+	ieDword pc1 = 0;
+	const auto setup = [&](Server& server) {
+		Actor* pc = server.GetGame()->GetPC(1, false);
+		pc1 = pc->GetGlobalID();
+		DropPiles(pc);
+	};
+	const Plan plan = [&](unsigned int tick, Server&) -> std::vector<std::pair<uint8_t, std::vector<Command>>> {
+		if (tick == 2) { // after the demo's chapter text screen, which pauses the first tick
+			Command unpause(CommandVerb::Pause);
+			unpause.ints[1] = PF_QUIET;
+			return { { uint8_t(0), { unpause } } };
+		}
+		if (tick == 3) return { { uint8_t(1), { PC(CommandVerb::ConsolidateLoot, pc1) } } };
+		return {};
+	};
+	bool checked = false;
+	const auto viaLink = RunSession(setup, plan, true, 10, [&](Server& server, const ClientWorld* worlds) {
+		const Actor* pc = server.GetGame()->GetPC(1, false);
+		EXPECT_EQ(PileItems(pc), 2u);
+		ASSERT_NE(worlds, nullptr);
+		// the gathered pile's contents went to the seat that gathered it
+		const Valhalla::DetailBlob* box = worlds[1].Detail(Valhalla::ContainerSubject(1));
+		ASSERT_NE(box, nullptr);
+		EXPECT_EQ(box->kind, uint8_t(Valhalla::DetailKind::Container));
+		EXPECT_EQ(worlds[0].Detail(Valhalla::ContainerSubject(0)), nullptr);
+		checked = true;
+	});
+	const auto direct = RunSession(setup, plan, false, 10);
+	EXPECT_TRUE(checked);
+	EXPECT_EQ(viaLink, direct);
+	EXPECT_NE(viaLink[2], viaLink[3]);
+	core->CloseCurrentContainer();
+}
 }

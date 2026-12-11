@@ -302,6 +302,9 @@ namespace Valhalla {
 			if (cmd.verb == CommandVerb::Action && (cmd.flags & CommandFlag::OpenContainer) && !cmd.actors.empty()) {
 				containerOpener = { cmd.seat < config.seats ? int(cmd.seat) : -1, cmd.actors[0], cmd.target };
 			}
+			if (cmd.verb == CommandVerb::ConsolidateLoot && !cmd.actors.empty()) {
+				containerOpener = { cmd.seat < config.seats ? int(cmd.seat) : -1, cmd.actors[0], 0, true };
+			}
 		};
 		SetPresentationSink(this);
 

@@ -213,6 +213,13 @@ namespace {
 				return CommandDetail::CheckPeerApplySpell(game, cmd, earlier, reason);
 			case CommandVerb::ApplyEffect:
 				return CommandDetail::CheckPeerEffect(game, cmd, earlier, reason);
+			case CommandVerb::PrepareSpontaneousCast:
+				return CommandDetail::CheckSpontaneousCast(game, cmd, reason);
+			case CommandVerb::ConsolidateLoot:
+				if (cmd.actors.size() != 1 || cmd.target || !CommandDetail::FindCommandable(game, cmd.actors[0])) {
+					return Refuse(reason, "no such commandable actor");
+				}
+				return true;
 			case CommandVerb::PartyGold:
 				if (cmd.ints[0] > MaxPeerGold || cmd.ints[0] < -MaxPeerGold) return Refuse(reason, "gold change out of range");
 				return true;

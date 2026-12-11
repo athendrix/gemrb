@@ -182,6 +182,14 @@ enum class CommandVerb : uint8_t {
 	 * (CheckPeerCommand, fork/CLIENT.md §10).
 	 */
 	ApplyEffect = 38,
+	/**
+	 * Spontaneous casting (GemRB.PrepareSpontaneousCast): actors[0]'s memorised resref of book
+	 * type ints[0] is depleted for the known spell text of the same type and level ints[1].
+	 * Result: 1 when it was depleted.
+	 */
+	PrepareSpontaneousCast = 39,
+	/** actors[0] gathers the visible piles at its feet and opens them (GemRB.ConsolidateLoot). */
+	ConsolidateLoot = 40,
 
 	Count
 };

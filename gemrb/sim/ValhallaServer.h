@@ -292,6 +292,7 @@ namespace Valhalla {
 			int seat = -1;
 			ieDword actor = 0;
 			ieDword target = 0;
+			bool pile = false; // ConsolidateLoot: the pile it makes at the actor's feet
 		};
 		Opener containerOpener;
 		ieDword dialogueInitiator = 0;

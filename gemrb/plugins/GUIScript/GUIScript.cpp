@@ -7893,13 +7893,9 @@ static PyObject* GemRB_ConsolidateLoot(PyObject* /*self*/, PyObject* /*args*/)
 {
 	GET_GAME();
 	GET_MAP();
-	Actor* pc = core->GetFirstSelectedPC(true);
-	if (pc) {
-		map->MoveVisibleGroundPiles(pc->Pos);
-		Container* pile = map->GetPile(pc->Pos);
-		core->SetCurrentContainer(pc, pile);
-		pc->CommandActor(GenerateAction("UseContainer()"));
-	}
+	const Actor* pc = core->GetFirstSelectedPC(true);
+	// a command: the piles are simulation state (fork/CLIENT.md §10)
+	if (pc && pc->GetCurrentArea() == map) SubmitPlayerCommand(ActorCommand(CommandVerb::ConsolidateLoot, pc));
 	Py_RETURN_NONE;
 }
 
@@ -10830,9 +10826,12 @@ static PyObject* GemRB_PrepareSpontaneousCast(PyObject* /*self*/, PyObject* args
 	GET_GAME();
 	GET_ACTOR_GLOBAL();
 
-	// deplete original memorisation
-	actor->spellbook.UnmemorizeSpell(ResRefFromPy(spell), true, 2);
-	// set spellinfo to all known spells of desired type
+	// deplete the original memorisation: a command (fork/CLIENT.md §10), applied at once locally
+	Command cmd = ActorCommand(CommandVerb::PrepareSpontaneousCast, actor, type, level);
+	cmd.resref = ResRefFromPy(spell);
+	cmd.text = replacementSpell.c_str();
+	RunPlayerCommand(std::move(cmd));
+	// set spellinfo to all known spells of desired type (the GUI's own list)
 	std::vector<ResRef> data;
 	actor->spellbook.SetCustomSpellInfo(data, ResRef(), 1 << type);
 	SpellExtHeader spelldata {};

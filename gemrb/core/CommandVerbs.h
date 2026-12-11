@@ -70,6 +70,11 @@ namespace CommandDetail {
 	 */
 	bool CheckPeerEffect(const Game& game, const Command& cmd, const std::vector<Command>* earlier, std::string* reason);
 	bool CheckPeerApplySpell(const Game& game, const Command& cmd, const std::vector<Command>* earlier, std::string* reason);
+	/** PrepareSpontaneousCast's arguments: a ready memorisation of resref, text known at its level. */
+	bool CheckSpontaneousCast(const Game& game, const Command& cmd, std::string* reason);
+	int ApplyPrepareSpontaneousCast(Game& game, const Command& cmd, bool& applied);
+	int PredictPrepareSpontaneousCast(const Game& game, const Command& cmd);
+	bool ApplyConsolidateLoot(Game& game, const Command& cmd);
 }
 
 }

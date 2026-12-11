@@ -467,7 +467,9 @@ namespace Valhalla {
 		const Container* box = core->IsContainerInUse() ? core->GetCurrentContainer() : nullptr;
 		const Actor* opener = containerOpener.actor ? game->GetActorByGlobalID(containerOpener.actor) : nullptr;
 		int boxSeat = -1;
-		if (box && opener && containerOpener.target == box->GetGlobalID()) boxSeat = containerOpener.seat;
+		if (box && opener && (containerOpener.target == box->GetGlobalID() || (containerOpener.pile && box->containerType == IE_CONTAINER_PILE && box->GetCurrentArea() == opener->GetCurrentArea()))) {
+			boxSeat = containerOpener.seat;
+		}
 		// the store, for the seat that started the dialogue that opened it (else the first seat)
 		Store* store = core->GetCurrentStore();
 		int storeSeat = -1;

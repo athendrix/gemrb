@@ -514,6 +514,59 @@ namespace CommandDetail {
 		return 1;
 	}
 
+	// --- spontaneous casting and loot (ActionsWindow) -----------------------------------------
+
+	bool CheckSpontaneousCast(const Game& game, const Command& cmd, std::string* reason)
+	{
+		const Actor* actor = cmd.actors.size() == 1 ? FindCommandable(game, cmd.actors[0]) : nullptr;
+		if (!actor) return Refuse(reason, "no such commandable actor");
+		const Spellbook& book = actor->spellbook;
+		const int type = cmd.ints[0];
+		if (type < 0 || type >= book.GetTypes()) return Refuse(reason, "spell book type");
+		if (cmd.ints[1] < 0 || unsigned(cmd.ints[1]) >= book.GetSpellLevelCount(type)) return Refuse(reason, "spell level");
+		if (!PlainResRef(cmd.resref) || !PlainResRef(cmd.text)) return Refuse(reason, "spell names");
+		const ResRef replacement(cmd.text.c_str());
+		const unsigned int level = unsigned(cmd.ints[1]);
+		// the replacement known and the original memorised and ready, both at that level of that book
+		bool known = false;
+		for (unsigned int i = 0; i < book.GetKnownSpellsCount(type, level) && !known; ++i) {
+			auto ks = book.GetKnownSpell(type, level, i);
+			known = ks && ks->SpellResRef == replacement;
+		}
+		if (!known) return Refuse(reason, "replacement not known at that level");
+		for (unsigned int i = 0; i < book.GetMemorizedSpellsCount(type, level, false); ++i) {
+			const CREMemorizedSpell* ms = book.GetMemorizedSpell(type, level, i);
+			if (ms && ms->Flags && ms->SpellResRef == cmd.resref) return true;
+		}
+		return Refuse(reason, "no such ready memorisation");
+	}
+
+	int ApplyPrepareSpontaneousCast(Game& game, const Command& cmd, bool& applied)
+	{
+		if (!CheckSpontaneousCast(game, cmd, nullptr)) return 0;
+		Actor* actor = FindCommandable(game, cmd.actors[0]);
+		// deplete the original memorisation; the GUI then casts the replacement by name
+		applied = actor->spellbook.UnmemorizeSpell(cmd.resref, true, 2);
+		return applied ? 1 : 0;
+	}
+
+	int PredictPrepareSpontaneousCast(const Game& game, const Command& cmd)
+	{
+		return CheckSpontaneousCast(game, cmd, nullptr) ? 1 : 0;
+	}
+
+	bool ApplyConsolidateLoot(Game& game, const Command& cmd)
+	{
+		Actor* actor = cmd.actors.size() == 1 ? FindCommandable(game, cmd.actors[0]) : nullptr;
+		Map* map = actor ? actor->GetCurrentArea() : nullptr;
+		if (!map) return false;
+		// the explored piles (the fog of war is simulation state) come to the actor's feet
+		map->MoveVisibleGroundPiles(actor->Pos);
+		Container* pile = map->GetPile(actor->Pos);
+		core->SetCurrentContainer(actor, pile);
+		actor->CommandActor(GenerateAction("UseContainer()"));
+		return true;
+	}
 }
 
 }

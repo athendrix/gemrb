@@ -784,6 +784,15 @@ namespace {
 					RefreshGUI();
 					return applied;
 				}
+			case CommandVerb::PrepareSpontaneousCast:
+				{
+					bool applied = false;
+					value = CommandDetail::ApplyPrepareSpontaneousCast(game, cmd, applied);
+					RefreshGUI();
+					return applied;
+				}
+			case CommandVerb::ConsolidateLoot:
+				return CommandDetail::ApplyConsolidateLoot(game, cmd);
 			case CommandVerb::None:
 			case CommandVerb::Count:
 				break;
@@ -839,6 +848,8 @@ int PredictCommand(const Game& game, const Command& cmd)
 			}
 		case CommandVerb::PlayerSetting:
 			return 1;
+		case CommandVerb::PrepareSpontaneousCast:
+			return CommandDetail::PredictPrepareSpontaneousCast(game, cmd);
 		case CommandVerb::UseItem:
 			{
 				const Actor* actor = cmd.actors.empty() ? nullptr : CommandDetail::FindCommandable(game, cmd.actors[0]);
