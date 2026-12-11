@@ -26,4 +26,14 @@ IF(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
 		COMMAND gemrb-sim -c ${CMAKE_BINARY_DIR}/tester.cfg -s CachePath=${CMAKE_CURRENT_BINARY_DIR}/cache
 		WORKING_DIRECTORY $<TARGET_FILE_DIR:gemrb_core>
 	)
+	# the same with the cache on disk, and a real (demo) game started without the GUI scripts
+	ADD_TEST(NAME gemrb-sim-diskcache
+		COMMAND gemrb-sim -c ${CMAKE_BINARY_DIR}/tester.cfg -s CachePath=${CMAKE_CURRENT_BINARY_DIR}/cache-disk -s CacheInMemory=0
+		WORKING_DIRECTORY $<TARGET_FILE_DIR:gemrb_core>
+	)
+	ADD_TEST(NAME gemrb-sim-newgame
+		COMMAND gemrb-sim -c ${CMAKE_BINARY_DIR}/tester.cfg -s CachePath=${CMAKE_CURRENT_BINARY_DIR}/cache-new
+			--new-game --party protagon,protagon --ticks 100 --hash-every 50
+		WORKING_DIRECTORY $<TARGET_FILE_DIR:gemrb_core>
+	)
 ENDIF()

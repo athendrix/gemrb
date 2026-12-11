@@ -470,9 +470,27 @@ Started (branch `valhalla-sim`):
   working-directory preopen); the static plugin list doubled on every reconfigure; clang warnings
   (unused private field in `NetSession`, `Event` declared as class and struct).
 - **Valhalla**: how gemrb-sim becomes a session server module: [VALHALLA.md](VALHALLA.md).
+- **Starting a real game without Python** (branch `sim-gamestart`). Entering a game is core code the GUI also
+  runs: `Interface::EnterGame(presentation)` consolidates the party, sets the party size (`MaxPartySize`) and the
+  protagonist mode (new `ProtagonistMode` in each game's `gemrb.ini`; both used to be set by every game's
+  `Game.py`), enters paused and outside cutscenes, runs the GUI's part (`QF_ENTERGAME`: GameControl, `Game.py`)
+  when there is one, moves to the party's area and commits the simulation RNG. `Interface::FollowParty()` is the
+  per-frame "current area follows the party" (`GameControl::ChangeMap()` with a view, `Game::ChangeArea()` without
+  one). `Interface::TryLoadGame()` is `LoadGame()` returning false instead of exiting on a bad save;
+  `SaveGameIterator::OpenFolder()` opens any save folder; `GameData::LoadCreatureFile()` adds a .CRE/.CHR file to
+  the party. `gemrb-sim --load DIR` and `--new-game --party a,b` use these (`sim/SimRealGame.h`, with `--ticks`,
+  `--hash-every`, `--save`, `--master-script`). Not done headless: chargen's end (`FillPlayerInfo`, starting
+  equipment and gold, ToB/SoA expansion upgrades); party size and protagonist mode are not hashed.
+- **Cache in memory**: everything under `CachePath` goes through `CacheDir` (`core/CacheDir.h`): unpacked BIFFs,
+  the SAV's unpacked stores and areas, swapped-out areas, `default.toh/tot`, the EE world map and `ares.blb`.
+  `CacheInMemory=1` (the default in `SIM_ONLY` builds) keeps them in a sorted in-memory directory with a
+  budget (`MemoryCacheLimit`, MiB); nothing is written under `CachePath` and saves still write the normal save
+  folder to `SavePath`. Same golden hashes either way; ctest runs gemrb-sim with both caches. SAV files list
+  their entries in name order from memory (directory order from disk). Save parsing (SAV, BIFC, WMP counts) is
+  bounds-checked, since saves come from other players.
 
 Remaining: the presentation split proper (views and events instead of direct drawing/audio calls from the
-simulation), starting a real game without the Python GUI, a cache in memory instead of a host directory.
+simulation), the end of character generation without the GUI.
 
 ## Controller mode
 

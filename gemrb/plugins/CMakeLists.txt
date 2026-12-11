@@ -9,9 +9,10 @@ SET(plugins "" CACHE INTERNAL "")
 IF(SIM_ONLY)
 	# what the headless simulation loads (fork/ARCHITECTURE.md, S5): resource importers for rules,
 	# creatures, areas and their walkability maps, the effect opcodes, the null drivers. No video,
-	# audio decoding, fonts, PNG, movies or GUI scripts.
+	# audio decoding, fonts, PNG, movies or GUI scripts. BMPWriter writes the portraits and preview
+	# of a save, so a save made headless is a complete save folder.
 	FOREACH(plugin
-		2DAImporter AREImporter BAMImporter BIFImporter BMPImporter CHUImporter CREImporter
+		2DAImporter AREImporter BAMImporter BIFImporter BMPImporter BMPWriter CHUImporter CREImporter
 		DLGImporter DirectoryImporter EFFImporter FXOpcodes GAMImporter IDSImporter INIImporter
 		ITMImporter IWDOpcodes KEYImporter MUSImporter NullSound NullSource NullVideo PROImporter
 		PSTOpcodes SAVImporter SPLImporter STOImporter TISImporter TLKImporter WEDImporter
