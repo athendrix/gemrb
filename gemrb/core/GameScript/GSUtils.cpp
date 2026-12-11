@@ -795,10 +795,37 @@ static bool InspectEdges(Point& walkableStartPoint, const Region& vp, int curren
 	return isPassable;
 }
 
+Region PartyViewport(const Map* map)
+{
+	constexpr int width = 640;
+	constexpr int height = 480;
+	Point center;
+	const Game* game = core->GetGame();
+	int64_t sumX = 0;
+	int64_t sumY = 0;
+	int count = 0;
+	if (game && map) {
+		for (int i = 0; i < game->GetPartySize(false); ++i) {
+			const Actor* pc = game->GetPC(i, false);
+			if (!pc || pc->GetCurrentArea() != map) continue;
+			sumX += pc->Pos.x;
+			sumY += pc->Pos.y;
+			++count;
+		}
+	}
+	if (count) {
+		center = Point(int(sumX / count), int(sumY / count));
+	} else if (map) {
+		Size size = map->GetSize();
+		center = Point(size.w / 2, size.h / 2);
+	}
+	return Region(center.x - width / 2, center.y - height / 2, width, height);
+}
+
 // this complicated search has been reverse-engineered from the original
 static Point FindOffScreenPoint(const Scriptable* Sender, int flags, int phase)
 {
-	Region vp0 = core->GetGameControl()->Viewport();
+	Region vp0 = PartyViewport(Sender->GetCurrentArea());
 	// go for 640x480, so large viewports are less likely to interfere with scripting
 	Region vp(vp0.x + (vp0.w - 640) / 2, vp0.y + (vp0.h - 480) / 2, 640, 480);
 	Point vpCenter = vp.Center();

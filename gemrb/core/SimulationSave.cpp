@@ -4,10 +4,13 @@
 
 #include "SimulationSave.h"
 
+#include "Command.h"
 #include "Determinism.h"
 #include "Game.h"
+#include "GameData.h"
 #include "GlobalTimer.h"
 #include "Interface.h"
+#include "Item.h"
 #include "Map.h"
 #include "RNG.h"
 #include "TileMap.h"
@@ -153,6 +156,86 @@ namespace SimulationSave {
 			size_t pos = 0;
 			bool failed = false;
 		};
+
+		// S3: the queued commands not yet applied, with the seats' sequence counters
+		void WriteCommands(Writer& w, const Game& game)
+		{
+			const size_t chunk = w.BeginChunk("CMDQ");
+			const CommandQueue& queue = game.GetCommandQueue();
+			w.U32(uint32_t(queue.Sequences().size()));
+			for (const auto& seq : queue.Sequences()) {
+				w.U32(seq.first);
+				w.U32(seq.second);
+			}
+			const std::vector<uint8_t> bytes = SerializeCommands(queue.PendingCommands());
+			w.U32(uint32_t(bytes.size()));
+			w.bytes.insert(w.bytes.end(), bytes.begin(), bytes.end());
+			w.EndChunk(chunk);
+		}
+
+		void ReadCommands(Reader& r, Game& game, const uint8_t* chunkData)
+		{
+			std::map<uint8_t, uint32_t> sequences;
+			const uint32_t seats = r.U32();
+			for (uint32_t i = 0; i < seats && i < 256 && !r.Failed(); ++i) {
+				const uint32_t seat = r.U32();
+				const uint32_t next = r.U32();
+				if (seat < 256) sequences[uint8_t(seat)] = next;
+			}
+			const uint32_t length = r.U32();
+			if (r.Failed()) return;
+			std::vector<uint8_t> bytes;
+			const size_t at = r.Pos();
+			r.Skip(length);
+			if (r.Pos() - at != length) return;
+			bytes.assign(chunkData + at, chunkData + at + length);
+			std::vector<Command> cmds;
+			if (!DeserializeCommands(bytes, cmds)) {
+				Log(WARNING, "SimulationSave", "The saved command queue is malformed, dropping it");
+				return;
+			}
+			game.GetCommandQueue().Restore(std::move(cmds), sequences, game.RealTime);
+		}
+
+		// S3: the items held by the seats (picked up, not yet dropped)
+		void WriteHeldItems(Writer& w, const Game& game)
+		{
+			const size_t chunk = w.BeginChunk("HAND");
+			w.U32(uint32_t(game.GetHeldItems().size()));
+			for (const auto& held : game.GetHeldItems()) {
+				const CREItem* item = held.second;
+				w.U32(held.first);
+				w.Name(item->ItemResRef.c_str(), item->ItemResRef.length());
+				w.U32(item->Expired);
+				for (ieWord usage : item->Usages) {
+					w.U32(usage);
+				}
+				w.U32(item->Flags);
+			}
+			w.EndChunk(chunk);
+		}
+
+		void ReadHeldItems(Reader& r, Game& game)
+		{
+			const uint32_t count = r.U32();
+			for (uint32_t i = 0; i < count && !r.Failed(); ++i) {
+				const uint32_t seat = r.U32();
+				auto item = std::make_unique<CREItem>();
+				const std::string name = r.Name();
+				item->ItemResRef = ResRef(name.c_str(), name.size());
+				item->Expired = ieWord(r.U32());
+				for (ieWord& usage : item->Usages) {
+					usage = ieWord(r.U32());
+				}
+				item->Flags = r.U32();
+				const Item* data = gamedata->GetItem(item->ItemResRef, true);
+				if (r.Failed() || seat > 255 || !data || game.GetHeldItem(uint8_t(seat))) continue;
+				item->Weight = data->Weight;
+				item->MaxStackAmount = data->MaxStackAmount;
+				gamedata->FreeItem(data, item->ItemResRef, false);
+				game.SetHeldItem(uint8_t(seat), item.release());
+			}
+		}
 
 		constexpr uint32_t GameFlagPaused = 1;
 		constexpr uint32_t GameFlagCutscene = 2;
@@ -389,6 +472,8 @@ namespace SimulationSave {
 		WriteRuleOptions(w, game.ruleOptions);
 		WriteActorClocks(w, game);
 		WriteScriptClocks(w, game);
+		WriteCommands(w, game);
+		WriteHeldItems(w, game);
 
 		FileStream str;
 		const path_t path = PathJoin(folder, FileName);
@@ -482,6 +567,10 @@ namespace SimulationSave {
 					ReadActorClocks(r2, pending.actorClocks);
 				} else if (std::memcmp(tag, "SCRP", 4) == 0) {
 					ReadScriptClocks(r2, pending.scriptClocks);
+				} else if (std::memcmp(tag, "CMDQ", 4) == 0) {
+					ReadCommands(r2, game, data.data() + V1Size + chunks.Pos());
+				} else if (std::memcmp(tag, "HAND", 4) == 0) {
+					ReadHeldItems(r2, game);
 				}
 				chunks.Skip(chunkSize);
 			}

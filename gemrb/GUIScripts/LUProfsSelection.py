@@ -10,6 +10,7 @@ from ie_stats import *
 import GameCheck
 import GUICommon
 import CommonTables
+import Rules5e
 from CommonWindow import AddScrollbarProxy
 
 #the different types possible
@@ -430,6 +431,7 @@ def ProfsSave (pc, proftype = LUPROFS_TYPE_LEVELUP):
 	"""Updates the actor with the new proficiencies."""
 
 	ProfCount = ProfsTable.GetRowCount () - ProfsTableOffset
+	DualClass5e = proftype == LUPROFS_TYPE_DUALCLASS and Rules5e.DualClass5e ()
 	for i in range(ProfCount): # skip bg1 weapprof.2da proficiencies
 		ProfID = ProfsTable.GetValue (i+ProfsTableOffset, 0)
 		if GameCheck.IsBG1():
@@ -443,10 +445,13 @@ def ProfsSave (pc, proftype = LUPROFS_TYPE_LEVELUP):
 			SaveProf = OldProf | SaveProf
 		else: # gotta move the old prof to the back for dual class
 			OldProf = GemRB.GetPlayerStat (pc, ProfID) & 0x07
+			if DualClass5e:
+				# 5erules.2da DUALCLASS_5E: the old class's proficiencies stay usable
+				SaveProf = max(OldProf, SaveProf)
 			SaveProf = (OldProf << 3) | SaveProf
 
 		GemRB.SetPlayerStat (pc, ProfID, SaveProf)
-		if (GameCheck.IsBG2 () or GameCheck.IsAnyEE ()) and proftype != LUPROFS_TYPE_DUALCLASS and SaveProf:
+		if (GameCheck.IsBG2 () or GameCheck.IsAnyEE ()) and (proftype != LUPROFS_TYPE_DUALCLASS or DualClass5e) and SaveProf:
 			GemRB.ApplyEffect (pc, "Proficiency", SaveProf, ProfID)
 	return
 

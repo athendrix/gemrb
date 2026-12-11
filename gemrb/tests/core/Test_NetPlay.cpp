@@ -643,6 +643,9 @@ public:
 			return result;
 		}
 		const bool host = session.Seat() == NetSession::HostSeat;
+		// a session queues everything, even GUI commands that apply at once in a local game
+		EXPECT_TRUE(game->GetCommandQueue().networked);
+		EXPECT_FALSE(game->GetCommandQueue().AppliesAtOnce());
 		Actor* pc0 = game->GetPC(0, false);
 		Actor* pc1 = game->GetPC(1, false);
 		const ieDword rabbit = Rabbit(game)->GetGlobalID();

@@ -109,7 +109,7 @@ namespace SimHarness {
 	inline void InsertNow(Game* game, GemRB::Command cmd)
 	{
 		cmd.tick = game->RealTime;
-		cmd.sequence = uint32_t(game->GetCommandQueue().Pending());
+		cmd.sequence = game->GetCommandQueue().NextSequence(cmd.seat);
 		game->GetCommandQueue().Insert(std::move(cmd));
 	}
 

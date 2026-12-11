@@ -31,13 +31,11 @@ def MoveToNewArea ():
 	entrance = travel["Entrance"]
 	if not entrance:
 		entrance = "FROMMAP"
-	GemRB.CreateMovement (travel["Destination"], entrance, travel["Direction"])
+	# one command: the move and the journey's time (distance is stored in hours, but the time is in seconds)
+	GemRB.CreateMovement (travel["Destination"], entrance, travel["Direction"], hours * 300)
 
 	if hours == 0:
 		return
-
-	# distance is stored in hours, but the action needs seconds
-	GemRB.ExecuteString ("AdvanceTime(%d)"%(hours*300), 1)
 
 	# ~The journey took <DURATION>.~ but pst has it without the token
 	if GameCheck.IsPST():
