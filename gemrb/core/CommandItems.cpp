@@ -605,8 +605,22 @@ namespace CommandDetail {
 		return 1;
 	}
 
+	// a temple donation: the reputation it buys (reputatio.2da), as GemRB.IncreaseReputation
+	// (the gold is a separate PartyGold command, as the GUI pays)
+	static int DonationIncrease(int donation)
+	{
+		if (donation < 0 || gamedata->GetReputationMod(8) > donation) return 0;
+		return gamedata->GetReputationMod(4);
+	}
+
 	int ApplyStoreItem(Game& game, const Command& cmd, bool& applied)
 	{
+		if (cmd.ints[3] == 4) { // a donation (GemRB.IncreaseReputation)
+			const int increase = DonationIncrease(cmd.ints[0]);
+			if (increase) game.SetReputation(ieDword(int(game.Reputation) + increase));
+			applied = true;
+			return increase;
+		}
 		Store* store = cmd.resref.IsEmpty() ? nullptr : gamedata->GetStore(cmd.resref);
 		if (!store) return ASI_FAILED;
 		Store* rhstore = cmd.text.empty() ? nullptr : gamedata->GetStore(ResRef(cmd.text.c_str()));
@@ -665,6 +679,23 @@ namespace CommandDetail {
 					res = ASI_SUCCESS;
 					break;
 				}
+			case 3: // one of the store's cures on actors[0] (GemRB.ApplySpell from the temple window)
+				{
+					if (!actor || cmd.ints[0] < 0 || size_t(cmd.ints[0]) >= store->cures.size() || !store->cures[size_t(cmd.ints[0])]) {
+						return ASI_FAILED;
+					}
+					// cast by the store's owner (ints[1] = 1) when there is one, else by the patient
+					Scriptable* caster = actor;
+					if (cmd.ints[1]) {
+						Map* map = actor->GetCurrentArea();
+						Actor* owner = map ? map->GetActorByGlobalID(store->GetOwnerID()) : nullptr;
+						if (!owner) owner = game.GetActorByGlobalID(store->GetOwnerID());
+						if (owner) caster = owner;
+					}
+					core->ApplySpell(store->cures[size_t(cmd.ints[0])]->CureResRef, actor, caster, 0);
+					res = ASI_SUCCESS;
+					break;
+				}
 			default:
 				return ASI_FAILED;
 		}
@@ -685,6 +716,7 @@ namespace CommandDetail {
 			case CommandVerb::ContainerItem:
 				return actor ? 1 : 0;
 			case CommandVerb::StoreItem:
+				if (cmd.ints[3] == 4) return DonationIncrease(cmd.ints[0]);
 				return gamedata->GetStore(cmd.resref) ? ASI_SUCCESS : ASI_FAILED;
 			default:
 				return 0;

@@ -8,6 +8,7 @@
 
 #include "CharAnimations.h"
 #include "Command.h"
+#include "CommandVerbs.h"
 #include "DataFileMgr.h"
 #include "DisplayMessage.h"
 #include "EffectQueue.h"
@@ -4954,14 +4955,10 @@ static PyObject* GemRB_IncreaseReputation(PyObject* /*self*/, PyObject* args)
 
 	GET_GAME();
 
-	int Limit = gamedata->GetReputationMod(8);
-	if (Limit > Donation) {
-		return PyLong_FromLong(0);
-	}
-	Increase = gamedata->GetReputationMod(4);
-	if (Increase) {
-		game->SetReputation(game->Reputation + Increase);
-	}
+	// a command (a store mode), so a client's donation reaches the server (fork/CLIENT.md §11)
+	Command donate(CommandVerb::StoreItem);
+	donate.ints = { Donation, 0, 0, 4 };
+	Increase = RunPlayerCommand(std::move(donate));
 	return PyLong_FromLong(Increase);
 }
 
@@ -5694,7 +5691,19 @@ static PyObject* GemRB_SetPlayerSound(PyObject* /*self*/, PyObject* args)
 	GET_GAME();
 	GET_ACTOR_GLOBAL();
 
-	actor->SetSoundFolder(PyString_AsStringObj(Sound));
+	const String folder = PyString_AsStringObj(Sound);
+	// a command (a plain folder name), so a client's customisation reaches the server
+	std::string name;
+	for (char16_t c : folder) {
+		if (c >= 0x80) {
+			actor->SetSoundFolder(folder); // not a name a session carries: local only
+			Py_RETURN_NONE;
+		}
+		name += char(c);
+	}
+	Command cmd = ActorCommand(CommandVerb::PlayerSetting, actor, 1);
+	cmd.text = std::move(name);
+	RunPlayerCommand(std::move(cmd));
 	Py_RETURN_NONE;
 }
 
@@ -6444,7 +6453,10 @@ static PyObject* GemRB_SetPlayerScript(PyObject* /*self*/, PyObject* args)
 	GET_GAME();
 	GET_ACTOR_GLOBAL();
 
-	actor->SetScript(ResRefFromPy(ScriptName), Index, true);
+	// a command, so a client's customisation reaches the server (fork/CLIENT.md §11)
+	Command cmd = ActorCommand(CommandVerb::PlayerSetting, actor, 0, Index);
+	cmd.resref = ResRefFromPy(ScriptName);
+	RunPlayerCommand(std::move(cmd));
 	Py_RETURN_NONE;
 }
 
@@ -8009,7 +8021,11 @@ static PyObject* GemRB_SetMemorizableSpellsCount(PyObject* /*self*/, PyObject* a
 	GET_ACTOR_GLOBAL();
 
 	//the bonus increased value (with wisdom too) is handled by the core
-	actor->spellbook.SetMemorizableSpellsCount(Value, (ieSpellType) SpellType, Level, false);
+	// (a command, so a client's level-up and spellbook reach the server: fork/CLIENT.md §11)
+	if (SpellType < 0 || SpellType > 15 || Level < 0 || Level > 15 || Value < 0) {
+		return RuntimeError("Invalid spell type, level or count!");
+	}
+	RunPlayerCommand(ActorCommand(CommandVerb::SetStat, actor, int32_t(CommandDetail::MemorizableSlotsStat | unsigned(SpellType) << 4 | unsigned(Level)), Value, 1));
 
 	Py_RETURN_NONE;
 }
@@ -8537,18 +8553,9 @@ static PyObject* GemRB_RemoveItem(PyObject* /*self*/, PyObject* args)
 	GET_GAME();
 	GET_ACTOR_GLOBAL();
 
-	int ok;
-
+	// a command, so a client's scribed scroll goes on the server too (fork/CLIENT.md §11)
 	Slot = core->QuerySlot(Slot);
-	actor->inventory.UnEquipItem(Slot, false);
-	CREItem* si = actor->inventory.RemoveItem(Slot, Count);
-	if (si) {
-		ok = true;
-		delete si;
-	} else {
-		ok = false;
-	}
-	return PyLong_FromLong(ok);
+	return PyLong_FromLong(RunPlayerCommand(ActorCommand(CommandVerb::InventoryItem, actor, Slot, Count, 0, 1)));
 }
 
 PyDoc_STRVAR(GemRB_MemorizeSpell__doc,
@@ -8769,10 +8776,8 @@ static PyObject* GemRB_ChangeItemFlag(PyObject* /*self*/, PyObject* args)
 	GET_GAME();
 	GET_ACTOR_GLOBAL();
 
-	if (actor->inventory.ChangeItemFlag(core->QuerySlot(Slot), Flags, Mode)) {
-		return PyLong_FromLong(1);
-	}
-	return PyLong_FromLong(0);
+	// a command, so a client's identification reaches the server (fork/CLIENT.md §11)
+	return PyLong_FromLong(RunPlayerCommand(ActorCommand(CommandVerb::InventoryItem, actor, int32_t(core->QuerySlot(Slot)), Flags, int32_t(Mode), 0)));
 }
 
 
@@ -10986,7 +10991,18 @@ static PyObject* GemRB_ApplySpell(PyObject* /*self*/, PyObject* args)
 	if (!caster) caster = game->GetActorByGlobalID(casterID);
 	if (!caster) caster = actor;
 
-	core->ApplySpell(ResRefFromPy(spell), actor, caster, 0);
+	const ResRef spellRef = ResRefFromPy(spell);
+	// a temple's cure is a store command, so a client's purchase reaches the server (fork/CLIENT.md §11)
+	if (const Store* store = core->GetCurrentStore()) {
+		for (size_t i = 0; i < store->cures.size(); ++i) {
+			if (!store->cures[i] || store->cures[i]->CureResRef != spellRef) continue;
+			Command cure = ActorCommand(CommandVerb::StoreItem, actor, int32_t(i), caster->GetGlobalID() == store->GetOwnerID() ? 1 : 0, 0, 3);
+			cure.resref = store->Name;
+			RunPlayerCommand(std::move(cure));
+			Py_RETURN_NONE;
+		}
+	}
+	core->ApplySpell(spellRef, actor, caster, 0);
 
 	Py_RETURN_NONE;
 }
@@ -11343,8 +11359,8 @@ static PyObject* GemRB_HasSpecialItem(PyObject* /*self*/, PyObject* args)
 	}
 
 	if (useup) {
-		//use the found item's first usage
-		useup = actor->UseItem((ieDword) slot, 0, actor, UI_SILENT | UI_FAKE | UI_NOAURA);
+		//use the found item's first usage (a command: a client's identification reaches the server)
+		useup = RunPlayerCommand(ActorCommand(CommandVerb::UseItem, actor, slot, 0, int32_t(UI_SILENT | UI_FAKE | UI_NOAURA)));
 	}
 	return PyLong_FromLong(useup);
 }

@@ -24,6 +24,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 
 namespace GemRB {
 
@@ -191,6 +192,8 @@ bool CheckPeerCommand(const Game& game, const Command& cmd, std::string* reason)
 			{
 				const Actor* actor = cmd.actors.empty() ? nullptr : game.GetActorByGlobalID(cmd.actors[0]);
 				if (!actor || !HasItemIn(actor, cmd.ints[0])) return Refuse(reason, "no item in that slot");
+				// what the GUI sends (GemRB.UseItem, GemRB.HasSpecialItem): no free charges or hits
+				if (cmd.ints[2] & ~(UI_SILENT | UI_FAKE | UI_NOAURA)) return Refuse(reason, "item use flags");
 				return true;
 			}
 		case CommandVerb::ApplySpell:
@@ -213,10 +216,39 @@ bool CheckPeerCommand(const Game& game, const Command& cmd, std::string* reason)
 			}
 			return Refuse(reason, "host-only script operation");
 		case CommandVerb::SetStat:
-			if (cmd.ints[0] < 0 || (cmd.ints[0] >= MAX_STATS && !(unsigned(cmd.ints[0]) & CommandDetail::ExtraSettingsStat))) {
+			if (cmd.ints[0] < 0 || (cmd.ints[0] >= MAX_STATS && !(unsigned(cmd.ints[0]) & (CommandDetail::ExtraSettingsStat | CommandDetail::MemorizableSlotsStat)))) {
 				return Refuse(reason, "no such stat");
 			}
+			if ((unsigned(cmd.ints[0]) & CommandDetail::MemorizableSlotsStat) &&
+			    ((unsigned(cmd.ints[0]) & ~(CommandDetail::MemorizableSlotsStat | 0xFFu)) || cmd.ints[1] < 0 || ieDword(cmd.ints[1]) > CommandDetail::MaxMemorizableSlots)) {
+				return Refuse(reason, "memorizable slots out of range");
+			}
 			return true;
+		case CommandVerb::InventoryItem:
+			{
+				const Actor* actor = cmd.actors.empty() ? nullptr : game.GetActorByGlobalID(cmd.actors[0]);
+				if (!actor || !HasItemIn(actor, cmd.ints[0])) return Refuse(reason, "no item in that slot");
+				// what the inventory and spellbook windows do: mark identified, destroy a scribed scroll
+				if (cmd.ints[3] == 0 && (cmd.ints[1] != int32_t(IE_INV_ITEM_IDENTIFIED) || cmd.ints[2] != int32_t(BitOp::OR))) {
+					return Refuse(reason, "only identifying");
+				}
+				if (cmd.ints[3] != 0 && cmd.ints[3] != 1) return Refuse(reason, "unknown item operation");
+				return true;
+			}
+		case CommandVerb::PlayerSetting:
+			// the record screen's customisation: the AI script, the sound set (plain names only)
+			if (cmd.ints[0] == 0) {
+				if (cmd.ints[1] != SCR_CLASS) return Refuse(reason, "only the class script slot");
+				return true;
+			}
+			if (cmd.ints[0] == 1) {
+				if (cmd.text.size() > 32) return Refuse(reason, "sound set name too long");
+				for (char c : cmd.text) {
+					if (!isalnum(static_cast<unsigned char>(c)) && c != '_' && c != '-') return Refuse(reason, "sound set name");
+				}
+				return true;
+			}
+			return Refuse(reason, "unknown setting");
 		case CommandVerb::TakeClassLevel:
 			// the level-up rules (switch, prerequisites, caps, XP) are checked when applied
 			if (cmd.ints[0] <= 0 || !FifthEditionRules::IsPerClassClass(ieDword(cmd.ints[0]))) {

@@ -347,6 +347,16 @@ Every mutator already produces a `Command` (S3; ARCHITECTURE.md lists them). In 
   the presenter after importing a detail);
 - leaving the container and store windows are commands too (`LeaveContainer` 34, `LeaveStore` 35, from
   `GemRB.LeaveContainer`/`LeaveStore`), as both are simulation state (the open container, the current store);
+- the window audit (§11) moved the remaining GUI mutators a window needs in a session onto commands:
+  `InventoryItem` 36 (ints {slot, value, op, mode}: mode 0 changes item flags, a peer only `IDENTIFIED` with OR;
+  mode 1 removes `value` of the slot, 0 all, e.g. a scribed scroll), `PlayerSetting` 37 (mode 0 the AI script at
+  an index, a peer only `SCR_CLASS`; mode 1 the sound set, a peer only a name of at most 32 characters of
+  `[A-Za-z0-9_-]`), `StoreItem` modes 3 (a store's cure on a party member, the store owner casting) and 4 (a
+  temple donation: no store needed, the reputation increase from `reputatio.2da` as the result), `SetStat`
+  with the `MemorizableSlotsStat` flag (0x2000 | type<<4 | level, a value of at most 255; spell slot counts
+  from the spellbook and level-up), and `UseItem` for the identify scroll (`HasSpecialItem`, a peer only the
+  flags `UI_SILENT|UI_FAKE|UI_NOAURA`, never free charges). `UseItem` with no target used to crash (it now
+  targets the user);
 - verbs that apply locally without a game (chargen) are not available in a client (a "join with this
   character" command is future work, as for lockstep).
 
@@ -368,7 +378,43 @@ code stays; the table says what the mirror must hold for each to be right.
 | journal, world, variables | `GetJournalEntry`, `GetJournalSize`, `GetGameVar`, `CheckVar`, `GetAreaInfo`, `WorldMap_GetDestinationArea`, `GetRumour`, `GameIsBeastKnown`, `GetMazeEntry/Header` | details kind 2 (journal, chapter); world map status and the GUI-read globals as kind 2 entries |
 | mutators | everything marked *command* in ARCHITECTURE.md (S3) | commands over the link (§10) |
 | session | `LoadGame`, `SaveGame`, `EnterGame`, `QuitGame`, `CreatePlayer`, `FillPlayerInfo`, chargen setters | not in a client: the server owns the game (future: server verbs, "join with this character") |
-| remaining todo mutators | `ChangeItemFlag`, `RemoveItem`, `CreateItem`, `ConsolidateLoot`, `ChargeSpells`, `SetMemorizableSpellsCount`, `PrepareSpontaneousCast`, `SetTimer`, `MoveToArea`, `UpdateWorldMap`, `AddNewArea`, `SetJournalEntry`, `SetMaze*`, `EndCutSceneMode`, `GameSetScreenFlags`, `ApplyEffect`/`ApplySpell`/… in game | must become commands before they work in a client (in a client they change only the mirror, which the next detail overwrites) |
+| remaining direct mutators | see *Windows, item by item* below | commands where a window needs them in a session; the rest are host-only or client-local |
+
+### Windows, item by item (M4 audit)
+
+Each window of the M4 list, with what it reads and what its actions do in a client. "Command" means the
+action already goes through `RunPlayerCommand`/`SubmitPlayerCommand` (so a client sends it); "direct" means
+it changes engine objects in place, which in a client changes only the mirror until the next view or detail
+puts the server's state back. Found with a scan of every `GemRB_*` function for mutating calls without a
+command, then the scripts that call them (`GUIScripts/`, `bg2/`, `demo/`).
+
+| window | reads (all mirror data) | actions |
+|---|---|---|
+| portraits (`PortraitWindow.py`, `GUICommonWindows`) | party, HP, states, portraits (view + details) | selection (`GameSelectPC*`: client-local seat state), reorder (`SwapPCs`: command), `GameSetScreenFlags` (GUI-only flags) |
+| action bar, radial menu (`ActionsWindow.py`, CONTROLLER.md) | quick slots, spells, modal state (details kind 1) | quick slots, modal states, item use, casting, attack/talk/move: commands; spontaneous cure/harm (`PrepareSpontaneousCast`), bard song choice (`ApplyEffect ChangeBardSong`), tracking (`ApplyEffect Reveal:Tracks`), EE loot consolidation (`ConsolidateLoot`): **direct** |
+| inventory (`GUIINV.py`, `InventoryCommon.py`) | slots, items, gold (details) | pick up, drop, equip, use, give: commands; identify (`ChangeItemFlag`: now `InventoryItem` 36), identify with a scroll (`HasSpecialItem` use: now `UseItem`), bags (`EnterStore` of a bag): **direct** (a bag is a store the server does not open for the seat) |
+| spellbook (`GUIMG.py`, `GUIPR.py`, `Spellbook.py`) | known, memorised, slots (details) | memorise, unmemorise, learn, forget: commands; scribe a scroll (`LearnSpell` command, `RemoveItem`: now `InventoryItem` 36); slot counts (`SetMemorizableSpellsCount`: now `SetStat` with `MemorizableSlotsStat`); sequencers and contingencies (`ApplyEffect`/`DispelEffect`): **direct** |
+| record screen (`GUIREC.py`, `GUIRECCommon.py`) | stats, class levels, effects (details) | sound set and AI script (`SetPlayerSound`/`SetPlayerScript`: now `PlayerSetting` 37); dual-class (`DualClass.py`: `SetPlayerStat` commands, `SetMemorizableSpellsCount` now a command) |
+| level-up, 5e picker (`LevelUp.py`, `PerClassLevelUp.py`, `LU*.py`) | stats, class levels, XP, slots (details) | stats (`SetPlayerStat` batches), class level (`TakeClassLevel5e`: command), spells (`LearnSpell`: command), slot counts (now commands); proficiencies (`ApplyEffect`/`DispelEffect Proficiency`), HLAs (`ApplyEffect HLA`, `ApplySpell`): **direct** |
+| journal (`GUIJRNL.py`) | entries (details kind 2) | the player's own notes (`SetJournalEntry` with text: the text is a new local TLK string): **direct** |
+| map, world map (`GUIMA.py`, `GUIWMAP.py`) | fog, notes, travel (view + details) | map notes (`MapNote`), travel (`Travel`): commands; `UpdateWorldMap`/`AddNewArea` (bg1/bg2 `Game.py`, chapter scripts): host-only |
+| store (`GUISTORE.py`) | stock, prices (details kind 4) | buy, sell, identify, steal, gold: commands; cures (`ApplySpell` of a store's cure: now `StoreItem` mode 3), donations (`IncreaseReputation`: now `StoreItem` mode 4); bags (`LoadRighthandStore`/`CloseRighthandStore`): **direct** |
+| container (`Container.py`) | contents (details kind 3) | take, put: commands; leave (`LeaveContainer`: now a command) |
+| dialogue (`GUIWORLD.py`) | events 5–7 | choices and buttons (`DialogChoose`); skipping a cutscene (`EndCutSceneMode`): **direct**, host-only in a session |
+| party reform (`PartyReform.py`) | party | `LeaveParty`: **direct**, host-only in a session |
+
+Client-local by design (GUI state, never simulation): selection, `GameControlSetTargetMode`, `GameSetScreenFlags`/
+`GameControlSetScreenFlags`, the radial menu, `SetVar`/`GetVar` of GUI variables, timers of GUI windows
+(`SetTimedEvent`), options and config, sounds, the console's own window. Session operations (`LoadGame`,
+`SaveGame`, `CreatePlayer`, chargen setters, `SetMasterScript`, `GameSetExpansion`, `CreateItem` in chargen,
+`ChargeSpells` at chargen end) are not available in a client.
+
+Still direct and needed in a session (M4 left-overs): effects from the GUI (`ApplyEffect`, `DispelEffect`,
+`RemoveEffects`, `ApplySpell` outside stores: proficiencies, HLAs, bard songs, tracking, sequencers,
+contingencies, kit abilities in `GUICommon`): one `ApplyEffect` verb with an allowlist of the GUI's opcodes and
+the effect's resources would cover them; `PrepareSpontaneousCast`; `ConsolidateLoot`; bags (a right-hand store
+per seat in the store detail); the journal's own notes (the text must travel and become a server string);
+`LeaveParty` and `EndCutSceneMode` (host decisions in a session).
 
 ### GameControl and other C++ GUI code
 
@@ -449,7 +495,7 @@ Measured before and after in Status. Targets, all equivalent in behaviour:
   - Drawing: the mirror's actors are queued for drawing by `Map::QueueForPresentation()` (the tick's
     `GenerateQueues()` would activate, schedule and delete dead actors), sorted again after interpolation.
     Checked with SDL under Xvfb: the demo area with the party and the rabbit, the actors walking smoothly.
-- **M4, the UI on the client world** (done but for the window audit's open items, §11). Single player keeps its direct path: without a
+- **M4, the UI on the client world** (done; the window audit's left-overs are listed in §11). Single player keeps its direct path: without a
   `PresentationClient` nothing changes (two Games per process are not safe: `core`, `gamedata` and the global ID
   counter are process-wide), and the client is a separate process. In the client the GUI windows keep their code
   and read the mirror, which is client-side data filled from views and details:
@@ -495,6 +541,14 @@ Measured before and after in Status. Targets, all equivalent in behaviour:
   contents at a party member's feet are not mirrored (the view lists a pile's first three items); projectile
   explosions, lines and walls are not drawn; mirror NPCs show no portrait in dialogue; the spatial/voice preset
   per sound is not chosen (events do not carry the channel).
+  Window audit (§11, *Windows, item by item*): every window reads the mirror; the actions a window needs that
+  were still direct now go through commands (identify, remove a scribed scroll, spell slot counts, sound set
+  and class script, store cures and donations, identify scrolls). `Test_Commands` covers each with the
+  peer's malicious cases (slot counts over 255 or with extra bits, a cure without a store, free charges, a flag
+  on an empty slot, another script slot, a sound set named `../../etc`) and a scenario tick that applies them
+  through the networked path with matching predictions. Left direct (§11): GUI effects (proficiencies, HLAs,
+  bard song, tracking, sequencers), spontaneous casting, loot consolidation, bags, the journal's own notes,
+  and the host-only `LeaveParty`/`EndCutSceneMode`.
   The CHR import is hardened against hostile sheets (counts fitted to the file, invalid spell pages skipped, at
   least the game's inventory slots), found by fuzzing the import (`FuzzedPartySheetsImportSafely`).
 - **M5, the WebAssembly client** (engine side done; pixels and the GUI scripts not yet).

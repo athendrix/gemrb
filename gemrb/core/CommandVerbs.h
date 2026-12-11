@@ -26,6 +26,12 @@ namespace CommandDetail {
 
 	/** SetCreatureStat's flag for the PCStats extra settings (GemRB.SetPlayerStat). */
 	constexpr unsigned int ExtraSettingsStat = 0x1000;
+	/**
+	 * SetCreatureStat's flag for a spellbook's memorizable slot count (GemRB.SetMemorizableSpellsCount):
+	 * MemorizableSlotsStat | book type << 4 | spell level, the value is the count.
+	 */
+	constexpr unsigned int MemorizableSlotsStat = 0x2000;
+	constexpr ieDword MaxMemorizableSlots = 255;
 	/** A base stat as GemRB.SetPlayerStat sets it (AC, THAC0 and PCStats extras included). */
 	int SetCreatureStat(Actor* actor, unsigned int statID, ieDword value, bool pcf);
 

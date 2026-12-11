@@ -458,6 +458,15 @@ namespace CommandDetail {
 			actor->ToHit.SetBase(value);
 			return 1;
 		}
+		if (statID & MemorizableSlotsStat) {
+			// level-up and the spellbook set the slots (the bonus slots follow the base count)
+			const unsigned int type = (statID >> 4) & 15;
+			const unsigned int level = statID & 15;
+			if ((statID & ~(MemorizableSlotsStat | 0xFF)) || value > MaxMemorizableSlots) return 0;
+			if (!actor->spellbook.GetSpellMemorization(type, level)) return 0;
+			actor->spellbook.SetMemorizableSpellsCount(int(value), int(type), level, false);
+			return 1;
+		}
 		//this is a hack, if more PCStats fields are needed, improve it
 		if (statID & ExtraSettingsStat) {
 			const auto& ps = actor->PCStats;
@@ -607,7 +616,9 @@ namespace {
 				{
 					Actor* actor = FirstActor(game, cmd);
 					if (!actor || cmd.ints[0] < 0) return false;
-					bool used = actor->UseItem(ieDword(cmd.ints[0]), cmd.ints[1], nullptr, ieDword(cmd.ints[2]));
+					// untargeted: on the user (Actor::UseItem needs a target; none crashed it)
+					bool used = actor->UseItem(ieDword(cmd.ints[0]), cmd.ints[1], actor, ieDword(cmd.ints[2]));
+					value = used;
 					RefreshGUI();
 					return used;
 				}
@@ -728,6 +739,41 @@ namespace {
 				if (!core->GetCurrentStore()) return false;
 				core->CloseCurrentStore();
 				return true;
+			case CommandVerb::InventoryItem:
+				{
+					Actor* actor = FirstActor(game, cmd);
+					if (!actor || cmd.ints[0] < 0 || cmd.ints[0] >= actor->inventory.GetSlotCount()) return false;
+					const ieDword slot = ieDword(cmd.ints[0]);
+					if (cmd.ints[3] == 0) {
+						if (cmd.ints[2] < 0 || cmd.ints[2] > int(BitOp::NAND)) return false;
+						value = actor->inventory.ChangeItemFlag(slot, ieDword(cmd.ints[1]), BitOp(cmd.ints[2])) ? 1 : 0;
+					} else if (cmd.ints[3] == 1) {
+						if (cmd.ints[1] < 0 || !actor->inventory.GetSlotItem(slot)) return false;
+						actor->inventory.UnEquipItem(slot, false);
+						CREItem* removed = actor->inventory.RemoveItem(slot, unsigned(cmd.ints[1]));
+						value = removed ? 1 : 0;
+						delete removed;
+					} else {
+						return false;
+					}
+					RefreshGUI();
+					return value != 0;
+				}
+			case CommandVerb::PlayerSetting:
+				{
+					Actor* actor = FirstActor(game, cmd);
+					if (!actor) return false;
+					if (cmd.ints[0] == 0) {
+						if (cmd.ints[1] < 0 || cmd.ints[1] >= MAX_SCRIPTS) return false;
+						actor->SetScript(cmd.resref, cmd.ints[1], true);
+					} else if (cmd.ints[0] == 1) {
+						actor->SetSoundFolder(StringFromUtf8(cmd.text.c_str()));
+					} else {
+						return false;
+					}
+					RefreshGUI();
+					return true;
+				}
 			case CommandVerb::None:
 			case CommandVerb::Count:
 				break;
@@ -776,6 +822,18 @@ int PredictCommand(const Game& game, const Command& cmd)
 			return game.CanPartyRest(static_cast<RestChecks>(cmd.ints[0])) ? 0 : -1;
 		case CommandVerb::SetStat:
 			return 1;
+		case CommandVerb::InventoryItem:
+			{
+				const Actor* actor = cmd.actors.empty() ? nullptr : CommandDetail::FindCommandable(game, cmd.actors[0]);
+				return actor && cmd.ints[0] >= 0 && cmd.ints[0] < actor->inventory.GetSlotCount() && actor->inventory.GetSlotItem(ieDword(cmd.ints[0])) ? 1 : 0;
+			}
+		case CommandVerb::PlayerSetting:
+			return 1;
+		case CommandVerb::UseItem:
+			{
+				const Actor* actor = cmd.actors.empty() ? nullptr : CommandDetail::FindCommandable(game, cmd.actors[0]);
+				return actor && cmd.ints[0] >= 0 && actor->inventory.GetSlotItem(ieDword(cmd.ints[0])) ? 1 : 0;
+			}
 		case CommandVerb::TakeClassLevel:
 			{
 				const Actor* actor = cmd.actors.empty() ? nullptr : CommandDetail::FindCommandable(game, cmd.actors[0]);

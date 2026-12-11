@@ -105,7 +105,9 @@ enum class CommandVerb : uint8_t {
 	/**
 	 * Store resref (text: the right-hand store/bag resref, if any): ints[3] = 0 ChangeStoreItem
 	 * (actors[0], slot ints[0], StoreActionFlags ints[1]); 1 SetPurchasedAmount (slot ints[0],
-	 * amount ints[1], right-hand ints[2]); 2 a failed theft by actors[0] (StealFailed).
+	 * amount ints[1], right-hand ints[2]); 2 a failed theft by actors[0] (StealFailed); 3 the
+	 * store's cure ints[0] on actors[0], cast by the owner if ints[1] (the temple window); 4 a
+	 * donation of ints[0] gold buys reputation (no store needed; result: the increase).
 	 */
 	StoreItem = 25,
 	/** Party gold changes by ints[0]; feedback if ints[1]. */
@@ -156,6 +158,17 @@ enum class CommandVerb : uint8_t {
 	LeaveContainer = 34,
 	/** The store window closes: the current store is saved (to the cache) and closed. */
 	LeaveStore = 35,
+	/**
+	 * actors[0]'s inventory slot ints[0] (an inventory index): ints[3] = 0 its flags change by
+	 * ints[1] with BitOp ints[2] (GemRB.ChangeItemFlag); 1 ints[1] of it (0 all) are destroyed
+	 * (GemRB.RemoveItem: a scribed scroll). Result: 1 when it changed.
+	 */
+	InventoryItem = 36,
+	/**
+	 * A party member's settings: ints[0] = 0 its script ints[1] becomes resref
+	 * (GemRB.SetPlayerScript), 1 its sound set becomes text (GemRB.SetPlayerSound).
+	 */
+	PlayerSetting = 37,
 
 	Count
 };

@@ -128,6 +128,7 @@ TEST(CommandQueue, OrdersByTickSeatAndSequence)
 
 	#include "DeterminismHarness.h"
 
+	#include "../../core/CommandVerbs.h"
 	#include "../../core/Determinism.h"
 	#include "../../core/GUI/GameControl.h"
 	#include "../../core/GameScript/GSUtils.h"
@@ -503,6 +504,19 @@ public:
 						game->RunCommand(std::move(rest));
 						break;
 					}
+				case 22:
+					{
+						// the inventory's identification, the spellbook's scribed scroll gone, the
+						// record screen's sound set and AI script
+						const int slot = int(core->QuerySlot(unsigned(GUISlotOf(pc1, Ruby))));
+						game->RunCommand(PCCommand(CommandVerb::InventoryItem, pc1, slot, IE_INV_ITEM_IDENTIFIED, int32_t(BitOp::OR), 0));
+						game->RunCommand(PCCommand(CommandVerb::InventoryItem, pc1, slot, 0, 0, 1));
+						Command sound = PCCommand(CommandVerb::PlayerSetting, pc0, 1);
+						sound.text = "fighter";
+						game->RunCommand(std::move(sound));
+						game->RunCommand(PCCommand(CommandVerb::PlayerSetting, pc0, 0, SCR_CLASS));
+						break;
+					}
 				default:
 					break;
 			}
@@ -566,7 +580,7 @@ TEST_F(CommandVerbsTest, VerbsChangeTheGame)
 	EXPECT_TRUE(pickedUp);
 	EXPECT_TRUE(passed);
 	EXPECT_TRUE(onGround);
-	EXPECT_EQ(CountItems(pc1, Ruby), rubies1 + 1); // taken back from the pile
+	EXPECT_EQ(CountItems(pc1, Ruby), rubies1); // taken back from the pile, then one destroyed
 	EXPECT_TRUE(learnt);
 	EXPECT_TRUE(memorised);
 	EXPECT_FALSE(pc0->spellbook.KnowSpell(Detect));
@@ -603,7 +617,7 @@ TEST_F(CommandVerbsTest, LocalAndQueuedVerbsReplayAlike)
 	for (const Command& cmd : recorded) {
 		if (cmd.verb >= CommandVerb::PickUpItem) ++verbs;
 	}
-	EXPECT_EQ(verbs, 15u);
+	EXPECT_EQ(verbs, 19u); // including tick 22: InventoryItem x2, PlayerSetting x2
 
 	DeterminismHarness::Scenario replay;
 	replay.ticks = local.ticks;
@@ -699,6 +713,15 @@ TEST_F(CommandVerbsTest, PeerCommandsAreChecked)
 		malicious.emplace_back("gold", peer(gold));
 	}
 	malicious.emplace_back("stat", peer(PCCommand(CommandVerb::SetStat, pc0, 9999, 1)));
+	const int32_t wizardSlots2 = int32_t(CommandDetail::MemorizableSlotsStat | 1u << 4 | 2u); // wizard level 3
+	malicious.emplace_back("too many slots", peer(PCCommand(CommandVerb::SetStat, pc0, wizardSlots2, 1000)));
+	malicious.emplace_back("negative slots", peer(PCCommand(CommandVerb::SetStat, pc0, wizardSlots2, -1)));
+	malicious.emplace_back("slots and more", peer(PCCommand(CommandVerb::SetStat, pc0, wizardSlots2 | 0x4000, 1)));
+	{
+		Command cure = PCCommand(CommandVerb::StoreItem, pc0, 0, 1, 0, 3);
+		cure.resref = "nostore";
+		malicious.emplace_back("cure without a store", peer(cure));
+	}
 	{
 		Command batch(CommandVerb::Batch);
 		std::vector<uint8_t> bytes = SerializeCommands({ script(ScriptOp::ExecuteString, "AddGold(100000)") });
@@ -711,6 +734,19 @@ TEST_F(CommandVerbsTest, PeerCommandsAreChecked)
 	malicious.emplace_back("bad spell level", peer(PCCommand(CommandVerb::MemorizeSpell, pc0, 0, 1000, 0)));
 	malicious.emplace_back("bad slot", peer(PCCommand(CommandVerb::PickUpItem, pc0, 100000)));
 	malicious.emplace_back("drop without hand", peer(PCCommand(CommandVerb::DropItem, pc0, 3)));
+	malicious.emplace_back("flag an empty slot", peer(PCCommand(CommandVerb::InventoryItem, pc0, 100000, IE_INV_ITEM_IDENTIFIED, int32_t(BitOp::OR), 0)));
+	malicious.emplace_back("bad item operation", peer(PCCommand(CommandVerb::InventoryItem, pc0, 0, 0, 0, 7)));
+	malicious.emplace_back("other script slot", peer(PCCommand(CommandVerb::PlayerSetting, pc0, 0, 0)));
+	{
+		Command sound = PCCommand(CommandVerb::PlayerSetting, pc0, 1);
+		sound.text = "../../etc";
+		malicious.emplace_back("sound set path", peer(sound));
+	}
+	for (int slot = 0; slot < pc0->inventory.GetSlotCount(); ++slot) {
+		if (!pc0->inventory.GetSlotItem(ieDword(slot))) continue;
+		malicious.emplace_back("free charges", peer(PCCommand(CommandVerb::UseItem, pc0, slot, 0, UI_NOCHARGE)));
+		break;
+	}
 
 	for (const auto& entry : malicious) {
 		EXPECT_FALSE(ApplyCommand(*game, entry.second)) << entry.first;
@@ -725,6 +761,28 @@ TEST_F(CommandVerbsTest, PeerCommandsAreChecked)
 	EXPECT_TRUE(CheckPeerCommand(*game, action("NIDSpecial3()", stranger->GetGlobalID()), &reason)) << reason;
 	EXPECT_TRUE(CheckPeerCommand(*game, script(ScriptOp::ExecuteString, "MoveToPoint([310.310])"), &reason)) << reason;
 	EXPECT_TRUE(ApplyCommand(*game, action("MoveToPoint([300.300])")));
+	// a level-up's spell slots (GemRB.SetMemorizableSpellsCount) are a stat command
+	EXPECT_TRUE(CheckPeerCommand(*game, peer(PCCommand(CommandVerb::SetStat, pc0, wizardSlots2, 3)), &reason)) << reason;
+	EXPECT_TRUE(ApplyCommand(*game, peer(PCCommand(CommandVerb::SetStat, pc0, wizardSlots2, 3))));
+	EXPECT_EQ(pc0->spellbook.GetMemorizableSpellsCount(1, 2, false), 3);
+	// a temple donation (GemRB.IncreaseReputation) is a store command; its value is predicted
+	Command donate(CommandVerb::StoreItem);
+	donate.ints = { 500, 0, 0, 4 };
+	const int predicted = PredictCommand(*game, donate);
+	int donated = -1;
+	EXPECT_TRUE(ApplyCommand(*game, peer(donate), &donated));
+	EXPECT_EQ(donated, predicted);
+	// an untargeted item use (GemRB.UseItem's TARGET_NONE, GemRB.HasSpecialItem) is on the user
+	for (int slot = 0; slot < pc0->inventory.GetSlotCount(); ++slot) {
+		if (!pc0->inventory.GetSlotItem(ieDword(slot))) continue;
+		const Command use = peer(PCCommand(CommandVerb::UseItem, pc0, slot, 0, UI_SILENT | UI_FAKE));
+		EXPECT_TRUE(CheckPeerCommand(*game, use, &reason)) << reason;
+		EXPECT_EQ(PredictCommand(*game, use), 1);
+		int used = -1;
+		ApplyCommand(*game, use, &used); // it used to dereference a null target
+		EXPECT_TRUE(used == 0 || used == 1);
+		break;
+	}
 	// and the host may run the console
 	Command console = script(ScriptOp::ExecuteString, "SetGlobal(\"S3PEER\",\"GLOBAL\",1)");
 	console.seat = game->GetCommandQueue().hostSeat;
