@@ -331,8 +331,8 @@ int main(int argc, char* argv[])
 		ok = false;
 	}
 	fmt::print("{}: {}/{} checkpoints match the golden hashes through the Valhalla exports; {} host ticks, "
-		   "{} garbage inputs rejected; output digest 0x{:016X}\n",
-		   scenario, matching, golden.size(), host.hostTick, rejections, host.digest);
+		   "{} garbage inputs rejected; last view {} bytes; output digest 0x{:016X}\n",
+		   scenario, matching, golden.size(), host.hostTick, rejections, host.views[0].size(), host.digest);
 #ifdef __wasm__
 	fmt::print("wasm linear memory: {:.1f} MiB\n", double(__builtin_wasm_memory_size(0)) * 65536 / (1024 * 1024));
 #endif

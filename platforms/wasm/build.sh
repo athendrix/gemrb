@@ -3,7 +3,8 @@
 #
 # SPDX-License-Identifier: GPL-2.0-or-later
 
-# Builds gemrb-sim, the headless simulation, for wasm32-wasip1 (fork/ARCHITECTURE.md, S5).
+# Builds gemrb-sim, the headless simulation, for wasm32-wasip1 (fork/ARCHITECTURE.md, S5), and
+# the Valhalla session server module with its smoke driver (fork/VALHALLA.md).
 #
 #   build.sh [BUILD_DIR]        (default: build-wasm next to the source tree)
 #
@@ -43,8 +44,11 @@ cmake -S "$SRC" -B "$BUILD/gemrb" -G Ninja \
 	-DCMAKE_BUILD_TYPE=Release -DUSE_LTO=OFF \
 	-DSIM_ONLY=ON -DSTATIC_LINK=ON \
 	-DZLIB_INCLUDE_DIR="$ZLIB/include" -DZLIB_LIBRARY="$ZLIB/lib/libz.a"
-ninja -C "$BUILD/gemrb" -j "$JOBS" gemrb-sim
-# the module, and a copy without debug information and names
-cp "$BUILD/gemrb/gemrb/sim/gemrb-sim" "$BUILD/gemrb-sim.wasm"
-"$WASI_SDK/bin/llvm-strip" -o "$BUILD/gemrb-sim.stripped.wasm" "$BUILD/gemrb-sim.wasm"
-ls -l "$BUILD/gemrb-sim.wasm" "$BUILD/gemrb-sim.stripped.wasm"
+# the runner, the Valhalla session server module and its smoke driver (fork/VALHALLA.md)
+ninja -C "$BUILD/gemrb" -j "$JOBS" gemrb-sim gemrb-valhalla-server gemrb-valhalla-smoke
+# the modules, and copies without debug information and names
+for module in gemrb-sim gemrb-valhalla-server gemrb-valhalla-smoke; do
+	cp "$BUILD/gemrb/gemrb/sim/$module" "$BUILD/$module.wasm"
+	"$WASI_SDK/bin/llvm-strip" -o "$BUILD/$module.stripped.wasm" "$BUILD/$module.wasm"
+	ls -l "$BUILD/$module.wasm" "$BUILD/$module.stripped.wasm"
+done

@@ -30,6 +30,19 @@ the demo data (`/demo`), the GemRB data directory (`/gemrb`: `override/`, `unhar
 cache (`/cache`) and runs the module; extra arguments go to gemrb-sim (`--sections`, `--scenario party`, ...).
 The exit status is 0 only when all 38 checkpoints match the golden hashes.
 
+`build.sh` also builds the Valhalla session server module `gemrb-valhalla-server.wasm` (a reactor exporting
+`valhalla_server_init`/`valhalla_server_tick`, fork/VALHALLA.md) and its smoke driver
+`gemrb-valhalla-smoke.wasm`, which plays both golden scenarios through those exports against a fake Valhalla
+host linked into the same module:
+
+```sh
+NATIVE=../build/gemrb/sim/gemrb-valhalla-smoke WASMTIME=~/tools/wasmtime/wasmtime \
+	platforms/wasm/run-valhalla-smoke.sh ../build-wasm/gemrb-valhalla-smoke.wasm
+```
+
+With `NATIVE` (and `NATIVE_ARGS="-s PluginsPath=..."` for a dynamic-plugin build) it also runs the native
+driver and checks that both publish byte-identical views and events.
+
 The same configuration builds natively, for comparison:
 `cmake -DSIM_ONLY=ON -DSTATIC_LINK=ON ...`, then `gemrb-sim -c <build>/tester.cfg -s CachePath=/tmp/cache`.
 
