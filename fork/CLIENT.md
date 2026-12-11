@@ -402,6 +402,58 @@ Every mutator already produces a `Command` (S3; ARCHITECTURE.md lists them). In 
   from the spellbook and level-up), and `UseItem` for the identify scroll (`HasSpecialItem`, a peer only the
   flags `UI_SILENT|UI_FAKE|UI_NOAURA`, never free charges). `UseItem` with no target used to crash (it now
   targets the user);
+- the M4 left-overs (§11) are commands too (branch `client-rest`, `core/CommandEffects.cpp`, `CommandGame.cpp`,
+  `CommandItems.cpp`; tests in `tests/core/Test_GUICommands.cpp`):
+  - `ApplyEffect` 38 (`GemRB.ApplyEffect`, `DispelEffect`, `RemoveEffects`; ints {`EffectOp`, p1, p2, timing},
+    resref resource 1, text the opcode name and optional resource 2/3 and source, one per line, each a plain
+    resref). A peer only the GUI's own effects on a creature it commands: `Proficiency` (a proficiency stat,
+    0–5), `HLA` (an ability in `lu<abbr>.2da` of the actor's classes or kit at its level, alignment, count,
+    prerequisites and exclusions as `LUHLASelection` reads them, the batch's earlier picks counted),
+    `ChangeBardSong` (a song the actor knows, by its index), `Reveal:Tracks` (no parameters),
+    `Sequencer:Store`/`CastSpellOnCondition` (only answering a sequencer or contingency an effect offered the
+    actor, `Game::OfferSequencer`: its source, kind, target/condition rows, spells memorised, ready and of a
+    level it takes), `SpellFocus` (iwd2: the `splfocus.2da` bonus for the actor's stat); dispels of
+    `Proficiency`, `CastSpellOnCondition`, `SpellFocus`; `RemoveBySource` of a class ability the actor's
+    `clskills`/`kitlist` tables list. `ApplySpell` (verb 16) from a peer: the actor itself as
+    caster and a spell it has, knows, is due as an HLA or class ability, or gets from an iwd2 feat;
+  - `PrepareSpontaneousCast` 39 (a ready memorisation at level ints[1] of book ints[0] is depleted for a known
+    replacement of the same book and level: checked for every seat) and `ConsolidateLoot` 40 (the actor's
+    explored piles come to its feet; a peer only for an actor it commands);
+  - `Bag` 41: a bag of holding is a store per seat, the right-hand store beside the open store (detail
+    subject `BagSubject(seat)` = `0xFFFD0000 | seat`, kind 4) or the inventory's bag window (the bag becomes the
+    current store). Opening needs the bag item (`SLOT_BAG` type, its STO exists) in the named inventory slot of
+    an actor the seat commands; a store-item command naming a right-hand store must name the seat's own;
+    leaving the store closes the bags beside it. Open bags are not saved (closed on load);
+  - `JournalEntry` 42: the player's own note travels as UTF-8 text (strict UTF-8, no controls but tab and
+    newline, 1–1024 bytes; at most 1024 notes, 128 KiB) and becomes a game string with a strref in
+    `Game::PlayerNoteBase` (0x00E00000) + n, held by `Game`, saved in the sidecar `NOTE` chunk, hashed with the
+    journal (only when there are notes, so the goldens stand), sent in the game detail (kind 2) and resolved
+    by `Interface::GetString`. A peer may add notes only (no strref entries, no deletions);
+  - `LeaveParty` 43 and `EndCutScene` 44: commands in single player, refused from every non-host seat (the
+    `LeaveParty` script action left the peer action allowlist too);
+  - store trades are priced on the server: `StoreItem` modes 5 (buy, sell or identify the selection, steal
+    store item ints[0] with the server's roll), 6 (a drink), 7 (a room), and the cures (3) and donations (4)
+    are paid by the applier (`CommandDetail::StoreItemPrice`/`StoreCurePrice`, ported from `GUISTORE.py`;
+    `GemRB.StoreTrade`, `GemRB.StoreService`);
+- **peer rules for gold and stats** (`CheckPeerCommand`; the host seat keeps full rights, single player is the
+  host):
+  - `PartyGold`: refused from peers (a zero change, feedback only, passes). Gold moves only through `StoreItem`
+    trades the server prices: no unpaid buy, sale, identification or theft (mode 0 moves without payment only
+    between the seat's own inventory bag and the actor carrying it; selections are free), no `StealFailed`
+    (mode 2: the theft's roll is the server's), donations only at a store offering them and never negative;
+    every paid mode checks the store offers the service and the party has the gold, for every seat;
+  - `SetStat`: a party member under the players' control, the PCF flag 0 or 1, and only these stats within
+    bounds: hit points and maximum hit points (≥ 0, at most 255 above the value before, the batch's earlier
+    parts counted), THAC0 0–40, saves 0–40, levels 1–3 0–50, lore and thief skills 0–255, proficiencies 0–5,
+    `IE_FREESLOTS` and racial enemy 0–255, `IE_IDENTIFYMODE` 0, the paper doll's colours 0–255, `IE_XP` only
+    down (dual-classing), `IE_MC_FLAGS` only adding `MC_WAS_*` bits, `IE_CLASS` 0 or the current class
+    (level-up re-applies it) or a dual-class combining the current single class with one more (`classes.2da`
+    `MULTI`), the modal feats' settings (`ExtraSettingsStat` | 0–15) 0–5, spell slot counts
+    (`MemorizableSlotsStat`) 0–255; with 3rd edition rules also the iwd2 skills, unspent skill points, racial
+    enemies 2–8, class levels 0–30, resistances 0–100, and `IE_KIT`/`IE_SPECFLAGS` only adding (one kit,
+    `SPECF_MONKOFF`/`SPECF_PALADINOFF`). Everything else (ability scores, reputation, gold, intoxication, AC,
+    ...) is refused. These are sanity bounds: the level-up arithmetic (how much HP, THAC0, saves a level gives)
+    is not recomputed on the server;
 - verbs that apply locally without a game (chargen) are not available in a client (a "join with this
   character" command is future work, as for lockstep).
 
@@ -436,17 +488,17 @@ command, then the scripts that call them (`GUIScripts/`, `bg2/`, `demo/`).
 | window | reads (all mirror data) | actions |
 |---|---|---|
 | portraits (`PortraitWindow.py`, `GUICommonWindows`) | party, HP, states, portraits (view + details) | selection (`GameSelectPC*`: client-local seat state), reorder (`SwapPCs`: command), `GameSetScreenFlags` (GUI-only flags) |
-| action bar, radial menu (`ActionsWindow.py`, CONTROLLER.md) | quick slots, spells, modal state (details kind 1) | quick slots, modal states, item use, casting, attack/talk/move: commands; spontaneous cure/harm (`PrepareSpontaneousCast`), bard song choice (`ApplyEffect ChangeBardSong`), tracking (`ApplyEffect Reveal:Tracks`), EE loot consolidation (`ConsolidateLoot`): **direct** |
-| inventory (`GUIINV.py`, `InventoryCommon.py`) | slots, items, gold (details) | pick up, drop, equip, use, give: commands; identify (`ChangeItemFlag`: now `InventoryItem` 36), identify with a scroll (`HasSpecialItem` use: now `UseItem`), bags (`EnterStore` of a bag): **direct** (a bag is a store the server does not open for the seat) |
-| spellbook (`GUIMG.py`, `GUIPR.py`, `Spellbook.py`) | known, memorised, slots (details) | memorise, unmemorise, learn, forget: commands; scribe a scroll (`LearnSpell` command, `RemoveItem`: now `InventoryItem` 36); slot counts (`SetMemorizableSpellsCount`: now `SetStat` with `MemorizableSlotsStat`); sequencers and contingencies (`ApplyEffect`/`DispelEffect`): **direct** |
-| record screen (`GUIREC.py`, `GUIRECCommon.py`) | stats, class levels, effects (details) | sound set and AI script (`SetPlayerSound`/`SetPlayerScript`: now `PlayerSetting` 37); dual-class (`DualClass.py`: `SetPlayerStat` commands, `SetMemorizableSpellsCount` now a command) |
-| level-up, 5e picker (`LevelUp.py`, `PerClassLevelUp.py`, `LU*.py`) | stats, class levels, XP, slots (details) | stats (`SetPlayerStat` batches), class level (`TakeClassLevel5e`: command), spells (`LearnSpell`: command), slot counts (now commands); proficiencies (`ApplyEffect`/`DispelEffect Proficiency`), HLAs (`ApplyEffect HLA`, `ApplySpell`): **direct** |
-| journal (`GUIJRNL.py`) | entries (details kind 2) | the player's own notes (`SetJournalEntry` with text: the text is a new local TLK string): **direct** |
+| action bar, radial menu (`ActionsWindow.py`, CONTROLLER.md) | quick slots, spells, modal state (details kind 1) | quick slots, modal states, item use, casting, attack/talk/move: commands; spontaneous cure/harm (`PrepareSpontaneousCast`: now a command, 39), bard song choice (`ApplyEffect ChangeBardSong`: now `ApplyEffect` 38), tracking (`ApplyEffect Reveal:Tracks`: now `ApplyEffect`), EE loot consolidation (`ConsolidateLoot`: now a command, 40) |
+| inventory (`GUIINV.py`, `InventoryCommon.py`) | slots, items, gold (details) | pick up, drop, equip, use, give: commands; identify (`ChangeItemFlag`: now `InventoryItem` 36), identify with a scroll (`HasSpecialItem` use: now `UseItem`), bags (`EnterStore` of a bag: now `Bag` 41, the bag window as the current store) |
+| spellbook (`GUIMG.py`, `GUIPR.py`, `Spellbook.py`) | known, memorised, slots (details) | memorise, unmemorise, learn, forget: commands; scribe a scroll (`LearnSpell` command, `RemoveItem`: now `InventoryItem` 36); slot counts (`SetMemorizableSpellsCount`: now `SetStat` with `MemorizableSlotsStat`); sequencers and contingencies (`ApplyEffect`/`DispelEffect`: now `ApplyEffect` 38, answering the server's sequencer offer) |
+| record screen (`GUIREC.py`, `GUIRECCommon.py`) | stats, class levels, effects (details) | sound set and AI script (`SetPlayerSound`/`SetPlayerScript`: now `PlayerSetting` 37); dual-class (`DualClass.py`: `SetPlayerStat` commands within the peer bounds, `SetMemorizableSpellsCount` now a command, class abilities removed by `ApplyEffect` `RemoveBySource`) |
+| level-up, 5e picker (`LevelUp.py`, `PerClassLevelUp.py`, `LU*.py`) | stats, class levels, XP, slots (details) | stats (`SetPlayerStat` batches), class level (`TakeClassLevel5e`: command), spells (`LearnSpell`: command), slot counts (now commands); proficiencies (`ApplyEffect`/`DispelEffect Proficiency`), HLAs (`ApplyEffect HLA`, `ApplySpell`), kit and class abilities (`GUICommon.AddClassAbilities`): now `ApplyEffect` 38 / `ApplySpell` with the entitlement checks |
+| journal (`GUIJRNL.py`) | entries (details kind 2) | the player's own notes (`SetJournalEntry` with text: now `JournalEntry` 42, a server-side string every seat sees) |
 | map, world map (`GUIMA.py`, `GUIWMAP.py`) | fog, notes, travel (view + details) | map notes (`MapNote`), travel (`Travel`): commands; `UpdateWorldMap`/`AddNewArea` (bg1/bg2 `Game.py`, chapter scripts): host-only |
-| store (`GUISTORE.py`) | stock, prices (details kind 4) | buy, sell, identify, steal, gold: commands; cures (`ApplySpell` of a store's cure: now `StoreItem` mode 3), donations (`IncreaseReputation`: now `StoreItem` mode 4); bags (`LoadRighthandStore`/`CloseRighthandStore`): **direct** |
+| store (`GUISTORE.py`) | stock, prices (details kind 4) | selections: commands; buy, sell, identify, steal (`StoreTrade`), drinks and rooms (`StoreService`): `StoreItem` modes 5–7, priced and paid on the server; cures (`ApplySpell` of a store's cure: `StoreItem` mode 3) and donations (`IncreaseReputation`: mode 4), paid on the server; bags (`LoadRighthandStore`/`CloseRighthandStore`: now `Bag` 41, the seat's right-hand store) |
 | container (`Container.py`) | contents (details kind 3) | take, put: commands; leave (`LeaveContainer`: now a command) |
-| dialogue (`GUIWORLD.py`) | events 5–7 | choices and buttons (`DialogChoose`); skipping a cutscene (`EndCutSceneMode`): **direct**, host-only in a session |
-| party reform (`PartyReform.py`) | party | `LeaveParty`: **direct**, host-only in a session |
+| dialogue (`GUIWORLD.py`) | events 5–7 | choices and buttons (`DialogChoose`); skipping a cutscene (`EndCutSceneMode`: now `EndCutScene` 44, host only in a session) |
+| party reform (`PartyReform.py`) | party | `LeaveParty`: now `LeaveParty` 43, host only in a session |
 
 Client-local by design (GUI state, never simulation): selection, `GameControlSetTargetMode`, `GameSetScreenFlags`/
 `GameControlSetScreenFlags`, the radial menu, `SetVar`/`GetVar` of GUI variables, timers of GUI windows
@@ -454,12 +506,13 @@ Client-local by design (GUI state, never simulation): selection, `GameControlSet
 `SaveGame`, `CreatePlayer`, chargen setters, `SetMasterScript`, `GameSetExpansion`, `CreateItem` in chargen,
 `ChargeSpells` at chargen end) are not available in a client.
 
-Still direct and needed in a session (M4 left-overs): effects from the GUI (`ApplyEffect`, `DispelEffect`,
-`RemoveEffects`, `ApplySpell` outside stores: proficiencies, HLAs, bard songs, tracking, sequencers,
-contingencies, kit abilities in `GUICommon`): one `ApplyEffect` verb with an allowlist of the GUI's opcodes and
-the effect's resources would cover them; `PrepareSpontaneousCast`; `ConsolidateLoot`; bags (a right-hand store
-per seat in the store detail); the journal's own notes (the text must travel and become a server string);
-`LeaveParty` and `EndCutSceneMode` (host decisions in a session).
+The M4 left-overs (effects and spells from the GUI, `PrepareSpontaneousCast`, `ConsolidateLoot`, bags, the
+journal's own notes, `LeaveParty`, `EndCutSceneMode`, and the store's gold) are commands now (§10). What
+remains direct or partial: `GemRB.GetRumour` draws from the simulation's RNG on the GUI side (a rumour after a
+drink or donation); the sequencer window opens on the seat's own GUI event, which a client does not get yet
+(the offer is server state, the `EF_SEQUENCER` event is not sent); the death window's `EndCutSceneMode` is host
+only; open bags are not saved (they close on load); the level-up arithmetic is not recomputed on the server
+(the peer rules bound the stats, §10); `LearnSpell` from a peer still takes any spell resref.
 
 ### GameControl and other C++ GUI code
 

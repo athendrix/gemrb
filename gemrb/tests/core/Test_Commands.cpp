@@ -765,13 +765,19 @@ TEST_F(CommandVerbsTest, PeerCommandsAreChecked)
 	EXPECT_TRUE(CheckPeerCommand(*game, peer(PCCommand(CommandVerb::SetStat, pc0, wizardSlots2, 3)), &reason)) << reason;
 	EXPECT_TRUE(ApplyCommand(*game, peer(PCCommand(CommandVerb::SetStat, pc0, wizardSlots2, 3))));
 	EXPECT_EQ(pc0->spellbook.GetMemorizableSpellsCount(1, 2, false), 3);
-	// a temple donation (GemRB.IncreaseReputation) is a store command; its value is predicted
+	// a temple donation (GemRB.IncreaseReputation) is a store command the party pays; its
+	// value is predicted. A peer donates only at a temple's window (Test_GUICommands)
 	Command donate(CommandVerb::StoreItem);
 	donate.ints = { 500, 0, 0, 4 };
+	EXPECT_FALSE(CheckPeerCommand(*game, peer(donate), &reason));
+	donate.seat = game->GetCommandQueue().hostSeat;
+	game->PartyGold += 500;
+	const ieDword gold = game->PartyGold;
 	const int predicted = PredictCommand(*game, donate);
 	int donated = -1;
-	EXPECT_TRUE(ApplyCommand(*game, peer(donate), &donated));
+	EXPECT_TRUE(ApplyCommand(*game, donate, &donated));
 	EXPECT_EQ(donated, predicted);
+	EXPECT_EQ(game->PartyGold, gold - 500);
 	// an untargeted item use (GemRB.UseItem's TARGET_NONE, GemRB.HasSpecialItem) is on the user
 	for (int slot = 0; slot < pc0->inventory.GetSlotCount(); ++slot) {
 		if (!pc0->inventory.GetSlotItem(ieDword(slot))) continue;

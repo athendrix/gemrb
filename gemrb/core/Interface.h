@@ -349,6 +349,7 @@ private:
 	// Current Store
 	Store* CurrentStore = nullptr;
 	bool presentedStore = false; // CurrentStore is a presentation client's (PresentStore)
+	Store* presentedRighthandStore = nullptr; // the seat's bag beside a store, a presentation client's
 	// Index of current container
 	Container* CurrentContainer = nullptr;
 	bool UseContainer = false;
@@ -624,6 +625,9 @@ public:
 		CurrentStore = store;
 		presentedStore = store != nullptr;
 	}
+	/** The seat's right-hand bag (CommandVerb::Bag) as the server shows it to a presentation client. */
+	void PresentRighthandStore(Store* store) noexcept { presentedRighthandStore = store; }
+	Store* GetPresentedRighthandStore() const noexcept { return presentedRighthandStore; }
 	Store* GetCurrentStore();
 	void CloseCurrentStore();
 	Store* SetCurrentStore(const ResRef& resName, ieDword owner);

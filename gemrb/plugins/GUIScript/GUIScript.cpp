@@ -82,7 +82,6 @@ static std::array<ieDword, 100> GUIAction { ~0U };
 static std::array<ieStrRef, GUIAction.size()> GUITooltip;
 static std::array<ResRef, GUIAction.size()> GUIResRef;
 static std::array<EventNameType, GUIAction.size()> GUIEvent;
-static Store* rhstore = nullptr;
 
 static EffectRef fx_learn_spell_ref = { "Spell:Learn", -1 };
 
@@ -263,6 +262,17 @@ static Command ActorCommand(CommandVerb verb, const Actor* actor, int32_t i0 = 0
 	cmd.actors.push_back(actor->GetGlobalID());
 	cmd.ints = { i0, i1, i2, i3 };
 	return cmd;
+}
+
+// the seat's bag beside the store (CommandVerb::Bag): the server's, shown, in a presentation
+// client; else the game's (stores are cached, so it is a lookup)
+static Store* RightHandStore()
+{
+	if (core->GetPresentationClient()) return core->GetPresentedRighthandStore();
+	const Game* game = core->GetGame();
+	if (!game) return nullptr;
+	const Game::OpenBag* bag = game->GetOpenBag(game->GetCommandQueue().localSeat);
+	return bag && !bag->inventory ? gamedata->GetStore(bag->store) : nullptr;
 }
 
 PyDoc_STRVAR(GemRB_BeginCommandBatch__doc,
@@ -580,7 +590,13 @@ This is mainly a debugging command.\n\
 
 static PyObject* GemRB_EndCutSceneMode(PyObject* /*self*/, PyObject* /*args*/)
 {
-	core->SetCutSceneMode(false);
+	// a command, host only in a session (fork/CLIENT.md §10); at once in a local game, and
+	// without a game (the death window of a game being torn down) as before
+	if (core->GetGame()) {
+		RunPlayerCommand(Command(CommandVerb::EndCutScene));
+	} else {
+		core->SetCutSceneMode(false);
+	}
 	Py_RETURN_NONE;
 }
 
@@ -5188,39 +5204,37 @@ strref is -1, then it will delete the whole journal.\n\
 static PyObject* GemRB_SetJournalEntry(PyObject* /*self*/, PyObject* args)
 {
 	PyObject* pyref = nullptr;
-	ieDword chapter = -1;
+	int chapter = -1;
 	int section = -1;
 	PyObject* feedback = nullptr;
 	PARSE_ARGS(args, "O|iiO", &pyref, &section, &chapter, &feedback);
 
 	GET_GAME();
 
-	ieStrRef strref;
+	// a command (fork/CLIENT.md §10): a note's text travels in it and becomes game state
+	Command cmd(CommandVerb::JournalEntry);
 	if (PyObject_TypeCheck(pyref, &PyLong_Type)) {
-		strref = StrRefFromPy(pyref);
+		const ieStrRef strref = StrRefFromPy(pyref);
 		if (strref == ieStrRef::INVALID) {
 			// delete the whole journal
 			section = -1;
 		}
+		cmd.ints[3] = int32_t(strref);
 	} else {
-		// create new ref and entry
-		String text = PyString_AsStringObj(pyref);
-		strref = core->strings->GetNextStrRef();
-		strref = core->UpdateString(strref, text);
-	}
-
-	ieStrRef msg2 = ieStrRef::INVALID;
-	if (feedback) msg2 = StrRefFromPy(feedback);
-
-	if (section == -1) {
-		//delete one or all entries
-		game->DeleteJournalEntry(strref);
-	} else {
-		if (chapter == ieDword(-1)) {
-			chapter = game->GetGlobal("CHAPTER", -1);
+		Py_ssize_t length = 0;
+		const char* text = PyUnicode_Check(pyref) ? PyUnicode_AsUTF8AndSize(pyref, &length) : nullptr;
+		if (!text) {
+			PyErr_Clear();
+			return RuntimeError("The journal note must be a string!");
 		}
-		game->AddJournalEntry(strref, (JournalSection) section, (ieByte) chapter, msg2);
+		cmd.text.assign(text, size_t(length));
+		if (!Game::ValidPlayerNote(cmd.text)) return RuntimeError("Invalid journal note!");
+		if (section == -1) return RuntimeError("A journal note needs a section!");
 	}
+	cmd.ints[0] = section;
+	cmd.ints[1] = chapter;
+	cmd.ints[2] = feedback ? int32_t(StrRefFromPy(feedback)) : -1;
+	RunPlayerCommand(std::move(cmd));
 
 	Py_RETURN_NONE;
 }
@@ -6843,12 +6857,21 @@ static PyObject* GemRB_EnterStore(PyObject* /*self*/, PyObject* args)
 	PyObject* StoreResRef = nullptr;
 	PARSE_ARGS(args, "O", &StoreResRef);
 
-	//stores are cached, bags could be opened while in shops
-	//so better just switch to the requested store silently
-	//the core will be intelligent enough to not do excess work
-	core->SetCurrentStore(ResRefFromPy(StoreResRef), 0);
+	GET_GAME();
+	// a command (fork/CLIENT.md §10): a bag the selected party member carries, else any store
+	// (the host's scripts); stores are cached, so a bag opened in a shop just switches to it
+	const ResRef name = ResRefFromPy(StoreResRef);
+	const Actor* actor = game->GetSelectedPCSingle(false);
+	const int slot = actor ? actor->inventory.FindItem(name, 0) : -1;
+	Command cmd(CommandVerb::Bag);
+	if (slot >= 0) cmd = ActorCommand(CommandVerb::Bag, actor, slot, 1, 1);
+	cmd.ints[1] = 1;
+	cmd.ints[2] = 1;
+	cmd.resref = name;
+	RunPlayerCommand(std::move(cmd));
 
-	core->SetEventFlag(EF_OPENSTORE);
+	// a presentation client opens the window when the server's store arrives (ClientPresenter)
+	if (!core->GetPresentationClient()) core->SetEventFlag(EF_OPENSTORE);
 	Py_RETURN_NONE;
 }
 
@@ -6897,12 +6920,15 @@ static PyObject* GemRB_LoadRighthandStore(PyObject* /*self*/, PyObject* args)
 	if (!PyArg_ParseTuple(args, "O", &StoreResRef)) {
 		return AttributeError(GemRB_LoadRighthandStore__doc);
 	}
-
-	Store* newrhstore = gamedata->GetStore(ResRefFromPy(StoreResRef));
-	if (rhstore && rhstore != newrhstore) {
-		gamedata->SaveStore(rhstore);
-	}
-	rhstore = newrhstore;
+	GET_GAME();
+	// a command (fork/CLIENT.md §10): the bag the selected party member carries, beside the store
+	const ResRef bag = ResRefFromPy(StoreResRef);
+	const Actor* actor = game->GetSelectedPCSingle(false);
+	const int slot = actor ? actor->inventory.FindItem(bag, 0) : -1;
+	if (slot < 0) return RuntimeError("No such bag!");
+	Command cmd = ActorCommand(CommandVerb::Bag, actor, slot, 1, 0);
+	cmd.resref = bag;
+	RunPlayerCommand(std::move(cmd));
 	Py_RETURN_NONE;
 }
 
@@ -6921,8 +6947,8 @@ If there was no right-hand store opened, the function does nothing.\n\
 
 static PyObject* GemRB_CloseRighthandStore(PyObject* /*self*/, PyObject* /*args*/)
 {
-	gamedata->SaveStore(rhstore);
-	rhstore = nullptr;
+	// always: in a presentation client the server's bag may not have arrived yet
+	RunPlayerCommand(Command(CommandVerb::Bag));
 	Py_RETURN_NONE;
 }
 
@@ -7164,61 +7190,7 @@ returns it in a dictionary.\n\
 **See also:** [EnterStore](EnterStore.md), [GetStoreCure](GetStoreCure.md), [GetStoreDrink](GetStoreDrink.md), [GetRumour](GetRumour.md)\n\
 ");
 
-constexpr Py_ssize_t STORE_BUTTON_COUNT = 7;
-using StoreButtons = std::array<StoreActionType, STORE_BUTTON_COUNT>;
-static EnumArray<StoreType, StoreButtons> storebuttons {
-	StoreButtons { //store
-		       StoreActionType::BuySell,
-		       StoreActionType::Identify | StoreActionType::Optional,
-		       StoreActionType::Steal | StoreActionType::Optional,
-		       StoreActionType::Donate | StoreActionType::Optional,
-		       StoreActionType::Cure | StoreActionType::Optional,
-		       StoreActionType::Drink | StoreActionType::Optional,
-		       StoreActionType::RoomRent | StoreActionType::Optional },
-	StoreButtons { // tavern
-		       StoreActionType::Drink,
-		       StoreActionType::BuySell | StoreActionType::Optional,
-		       StoreActionType::Identify | StoreActionType::Optional,
-		       StoreActionType::Steal | StoreActionType::Optional,
-		       StoreActionType::Donate | StoreActionType::Optional,
-		       StoreActionType::Cure | StoreActionType::Optional,
-		       StoreActionType::RoomRent | StoreActionType::Optional },
-	StoreButtons { // inn
-		       StoreActionType::RoomRent,
-		       StoreActionType::BuySell | StoreActionType::Optional,
-		       StoreActionType::Drink | StoreActionType::Optional,
-		       StoreActionType::Steal | StoreActionType::Optional,
-		       StoreActionType::Identify | StoreActionType::Optional,
-		       StoreActionType::Donate | StoreActionType::Optional,
-		       StoreActionType::Cure | StoreActionType::Optional },
-	StoreButtons { // temple
-		       StoreActionType::Cure,
-		       StoreActionType::Donate | StoreActionType::Optional,
-		       StoreActionType::BuySell | StoreActionType::Optional,
-		       StoreActionType::Identify | StoreActionType::Optional,
-		       StoreActionType::Steal | StoreActionType::Optional,
-		       StoreActionType::Drink | StoreActionType::Optional,
-		       StoreActionType::RoomRent | StoreActionType::Optional },
-	StoreButtons { // iwd container
-		       StoreActionType::BuySell,
-		       StoreActionType::None, StoreActionType::None, StoreActionType::None, StoreActionType::None, StoreActionType::None, StoreActionType::None },
-	StoreButtons { // no need to steal from your own container (original engine had STEAL instead of DRINK)
-		       StoreActionType::BuySell,
-		       StoreActionType::Identify | StoreActionType::Optional,
-		       StoreActionType::Drink | StoreActionType::Optional,
-		       StoreActionType::Cure | StoreActionType::Optional,
-		       StoreActionType::None, StoreActionType::None, StoreActionType::None },
-	StoreButtons { // gemrb specific store type: (temple 2), added steal, removed identify
-		       StoreActionType::BuySell,
-		       StoreActionType::Steal | StoreActionType::Optional,
-		       StoreActionType::Donate | StoreActionType::Optional,
-		       StoreActionType::Cure | StoreActionType::Optional,
-		       StoreActionType::None, StoreActionType::None, StoreActionType::None }
-};
-
-//buy/sell, identify, steal, cure, donate, drink, rent
-static const EnumArray<StoreActionType, StoreActionFlags> storeBits { StoreActionFlags::Buy | StoreActionFlags::Sell, StoreActionFlags::ID, StoreActionFlags::Steal,
-								      StoreActionFlags::Cure, StoreActionFlags::Donate, StoreActionFlags::Drink, StoreActionFlags::Rent };
+constexpr Py_ssize_t STORE_BUTTON_COUNT = Py_ssize_t(CommandDetail::StoreButtonCount);
 
 static PyObject* GemRB_GetStore(PyObject* /*self*/, PyObject* args)
 {
@@ -7229,7 +7201,7 @@ static PyObject* GemRB_GetStore(PyObject* /*self*/, PyObject* args)
 
 	Store* store;
 	if (rh) {
-		store = rhstore;
+		store = RightHandStore();
 	} else {
 		store = core->GetCurrentStore();
 	}
@@ -7265,11 +7237,11 @@ static PyObject* GemRB_GetStore(PyObject* /*self*/, PyObject* args)
 
 	p = PyTuple_New(STORE_BUTTON_COUNT);
 	Py_ssize_t i = 0;
-	for (auto bit : storebuttons[store->Type]) {
+	for (auto bit : CommandDetail::StoreButtons(store->Type)) {
 		if (bool(bit & StoreActionType::Optional)) {
 			bit &= ~StoreActionType::Optional;
 			//check if the type was disabled
-			if (!(store->Flags & storeBits[bit])) {
+			if (!(store->Flags & CommandDetail::StoreButtonBit(bit))) {
 				continue;
 			}
 		} else if (bit == StoreActionType::None) {
@@ -7337,72 +7309,8 @@ static PyObject* GemRB_IsValidStoreItem(PyObject* /*self*/, PyObject* args)
 	if (!store) {
 		return RuntimeError("No current store!");
 	}
-
-	ResRef ItemResRef;
-	ieDword Flags;
-
-	if (type) {
-		const STOItem* si = nullptr;
-		if (type != 2) {
-			si = store->GetItem(Slot, true);
-		} else if (rhstore) {
-			si = rhstore->GetItem(Slot, true);
-		}
-		if (!si) {
-			return PyLong_FromLong(0);
-		}
-		ItemResRef = si->ItemResRef;
-		Flags = si->Flags;
-	} else {
-		const CREItem* si = actor->inventory.GetSlotItem(core->QuerySlot(Slot));
-		if (!si) {
-			return PyLong_FromLong(0);
-		}
-		ItemResRef = si->ItemResRef;
-		Flags = si->Flags;
-	}
-	const Item* item = gamedata->GetItem(ItemResRef, true);
-	if (!item) {
-		Log(ERROR, "GUIScript", "Invalid resource reference: {}", ItemResRef);
-		return PyLong_FromLong(0);
-	}
-
-	StoreActionFlags ret = store->AcceptableItemType(item->ItemType, Flags, type == 0 || type == 2);
-	if (actor->GetBase(IE_PICKPOCKET) <= 0) {
-		ret &= ~StoreActionFlags::Steal;
-	}
-
-	//don't allow putting a bag into itself
-	if (ItemResRef == store->Name) {
-		ret &= ~StoreActionFlags::Sell;
-	}
-	//this is a hack to report on selected items
-	if (Flags & IE_INV_ITEM_SELECTED) {
-		ret |= StoreActionFlags::Select;
-	}
-
-	//don't allow overstuffing bags
-	if (store->Capacity && store->Capacity <= store->GetRealStockSize()) {
-		ret = (ret | StoreActionFlags::Capacity) & ~StoreActionFlags::Sell;
-	}
-
-	//buying into bags respects bags' limitations
-	if (rhstore && type != 0) {
-		StoreActionFlags accept = rhstore->AcceptableItemType(item->ItemType, Flags, true);
-		if (!(accept & StoreActionFlags::Sell)) {
-			ret &= ~StoreActionFlags::Buy;
-		}
-		//probably won't happen in sane games, but doesn't hurt to check
-		if (!(accept & StoreActionFlags::Buy)) {
-			ret &= ~StoreActionFlags::Sell;
-		}
-
-		if (rhstore->Capacity && rhstore->Capacity <= rhstore->GetRealStockSize()) {
-			ret = (ret | StoreActionFlags::Capacity) & ~StoreActionFlags::Buy;
-		}
-	}
-
-	gamedata->FreeItem(item, ItemResRef, false);
+	// the server's rules (CommandDetail::StoreItemActions), so the window shows what it allows
+	StoreActionFlags ret = CommandDetail::StoreItemActions(*store, RightHandStore(), *actor, Slot, type);
 	return PyLong_FromLong(under_t<StoreActionFlags>(ret));
 }
 
@@ -7476,15 +7384,15 @@ static PyObject* GemRB_SetPurchasedAmount(PyObject* /*self*/, PyObject* args)
 		return AttributeError(GemRB_SetPurchasedAmount__doc);
 	}
 	const Store* store = core->GetCurrentStore();
-	if (!store || (type && !rhstore)) {
+	if (!store || (type && !RightHandStore())) {
 		return RuntimeError("No current store!");
 	}
-	if (!(type ? rhstore : store)->GetItem(Slot, true)) {
+	if (!(type ? RightHandStore() : store)->GetItem(Slot, true)) {
 		return RuntimeError("Store item not found!");
 	}
 	Command cmd(CommandVerb::StoreItem);
 	cmd.resref = store->Name;
-	if (rhstore) cmd.text = rhstore->Name.c_str();
+	if (RightHandStore()) cmd.text = RightHandStore()->Name.c_str();
 	cmd.ints = { Slot, tmp, type ? 1 : 0, 1 };
 	RunPlayerCommand(std::move(cmd));
 	Py_RETURN_NONE;
@@ -7534,7 +7442,86 @@ static PyObject* GemRB_ChangeStoreItem(PyObject* /*self*/, PyObject* args)
 
 	Command cmd = ActorCommand(CommandVerb::StoreItem, actor, slot, actint, 0, 0);
 	cmd.resref = store->Name;
-	if (rhstore) cmd.text = rhstore->Name.c_str();
+	if (RightHandStore()) cmd.text = RightHandStore()->Name.c_str();
+	return PyLong_FromLong(RunPlayerCommand(std::move(cmd)));
+}
+
+PyDoc_STRVAR(GemRB_StoreTrade__doc,
+	     "===== StoreTrade =====\n\
+\n\
+**Prototype:** GemRB.StoreTrade (PartyID, action[, index])\n\
+\n\
+**Description:** Buys or sells the selected items (the right-hand bag's, if \n\
+one is open), identifies the selected inventory items, or tries to steal the \n\
+store item index. The server prices the trade and pays it from the party gold; \n\
+the theft's roll is the server's too (a failed one is a StealFailed).\n\
+\n\
+**Parameters:**\n\
+  * PartyID - the PC's position in the party\n\
+  * action - SHOP_BUY, SHOP_SELL, SHOP_ID or SHOP_STEAL\n\
+  * index - the store item to steal\n\
+\n\
+**Return value:** 0 if nothing was traded (or the thief was caught), 1 if a \n\
+theft succeeded but there was no room, 2 on success\n\
+\n\
+**See also:** [ChangeStoreItem](ChangeStoreItem.md), [IsValidStoreItem](IsValidStoreItem.md)");
+
+static PyObject* GemRB_StoreTrade(PyObject* /*self*/, PyObject* args)
+{
+	int globalID;
+	int action;
+	int index = 0;
+	PARSE_ARGS(args, "ii|i", &globalID, &action, &index);
+	GET_GAME();
+	GET_ACTOR_GLOBAL();
+
+	const Store* store = core->GetCurrentStore();
+	if (!store) {
+		return RuntimeError("No current store!");
+	}
+
+	Command cmd = ActorCommand(CommandVerb::StoreItem, actor, index, action, 0, 5);
+	cmd.resref = store->Name;
+	if (RightHandStore()) cmd.text = RightHandStore()->Name.c_str();
+	return PyLong_FromLong(RunPlayerCommand(std::move(cmd)));
+}
+
+PyDoc_STRVAR(GemRB_StoreService__doc,
+	     "===== StoreService =====\n\
+\n\
+**Prototype:** GemRB.StoreService (PartyID, service, index)\n\
+\n\
+**Description:** Buys a drink (service 0) for the PC or rents a room \n\
+(service 1); the server takes the price from the party gold.\n\
+\n\
+**Parameters:**\n\
+  * PartyID - the PC's position in the party\n\
+  * service - 0 a drink, 1 a room\n\
+  * index - the drink's or the room's index\n\
+\n\
+**Return value:** 2 on success, else 0\n\
+\n\
+**See also:** [GetStoreDrink](GetStoreDrink.md), [RestParty](RestParty.md)");
+
+static PyObject* GemRB_StoreService(PyObject* /*self*/, PyObject* args)
+{
+	int globalID;
+	int service;
+	int index;
+	PARSE_ARGS(args, "iii", &globalID, &service, &index);
+	GET_GAME();
+	GET_ACTOR_GLOBAL();
+
+	const Store* store = core->GetCurrentStore();
+	if (!store) {
+		return RuntimeError("No current store!");
+	}
+	if (service != 0 && service != 1) {
+		return AttributeError(GemRB_StoreService__doc);
+	}
+
+	Command cmd = ActorCommand(CommandVerb::StoreItem, actor, index, 0, 0, service ? 7 : 6);
+	cmd.resref = store->Name;
 	return PyLong_FromLong(RunPlayerCommand(std::move(cmd)));
 }
 
@@ -7576,7 +7563,7 @@ static PyObject* GemRB_GetStoreItem(PyObject* /*self*/, PyObject* args)
 	}
 	const Store* store;
 	if (rh) {
-		store = rhstore;
+		store = RightHandStore();
 	} else {
 		store = core->GetCurrentStore();
 	}
@@ -7893,13 +7880,9 @@ static PyObject* GemRB_ConsolidateLoot(PyObject* /*self*/, PyObject* /*args*/)
 {
 	GET_GAME();
 	GET_MAP();
-	Actor* pc = core->GetFirstSelectedPC(true);
-	if (pc) {
-		map->MoveVisibleGroundPiles(pc->Pos);
-		Container* pile = map->GetPile(pc->Pos);
-		core->SetCurrentContainer(pc, pile);
-		pc->CommandActor(GenerateAction("UseContainer()"));
-	}
+	const Actor* pc = core->GetFirstSelectedPC(true);
+	// a command: the piles are simulation state (fork/CLIENT.md §10)
+	if (pc && pc->GetCurrentArea() == map) SubmitPlayerCommand(ActorCommand(CommandVerb::ConsolidateLoot, pc));
 	Py_RETURN_NONE;
 }
 
@@ -8446,9 +8429,10 @@ static PyObject* GemRB_DispelEffect(PyObject* /*self*/, PyObject* args)
 	GET_GAME();
 	GET_ACTOR_GLOBAL();
 
-	work_ref.Name = EffectName;
-	work_ref.opcode = -1;
-	actor->fxqueue.RemoveAllEffectsWithParam(work_ref, Parameter2);
+	// a command, so a client's level-up and sequencer window reach the server (fork/CLIENT.md §10)
+	Command cmd = ActorCommand(CommandVerb::ApplyEffect, actor, int32_t(EffectOp::Dispel), 0, Parameter2);
+	cmd.text = EffectName;
+	RunPlayerCommand(std::move(cmd));
 
 	Py_RETURN_NONE;
 }
@@ -8479,7 +8463,9 @@ static PyObject* GemRB_RemoveEffects(PyObject* /*self*/, PyObject* args)
 	GET_GAME();
 	GET_ACTOR_GLOBAL();
 
-	actor->fxqueue.RemoveAllEffects(ResRefFromPy(SpellResRef));
+	Command cmd = ActorCommand(CommandVerb::ApplyEffect, actor, int32_t(EffectOp::RemoveBySource));
+	cmd.resref = ResRefFromPy(SpellResRef);
+	RunPlayerCommand(std::move(cmd));
 
 	Py_RETURN_NONE;
 }
@@ -10155,16 +10141,8 @@ static PyObject* GemRB_LeaveParty(PyObject* /*self*/, PyObject* args)
 	GET_GAME();
 	GET_ACTOR_GLOBAL();
 
-	if (initDialog) {
-		if (initDialog == 2) {
-			GameScript::SetLeavePartyDialogFile(actor, nullptr);
-		}
-		if (actor->GetBase(IE_HITPOINTS) > 0) {
-			actor->Stop();
-			actor->AddAction("Dialogue([PC])");
-		}
-	}
-	game->LeaveParty(actor, false);
+	// a command, host only in a session (fork/CLIENT.md §10); at once in a local game
+	RunPlayerCommand(ActorCommand(CommandVerb::LeaveParty, actor, initDialog));
 
 	Py_RETURN_NONE;
 }
@@ -10827,9 +10805,12 @@ static PyObject* GemRB_PrepareSpontaneousCast(PyObject* /*self*/, PyObject* args
 	GET_GAME();
 	GET_ACTOR_GLOBAL();
 
-	// deplete original memorisation
-	actor->spellbook.UnmemorizeSpell(ResRefFromPy(spell), true, 2);
-	// set spellinfo to all known spells of desired type
+	// deplete the original memorisation: a command (fork/CLIENT.md §10), applied at once locally
+	Command cmd = ActorCommand(CommandVerb::PrepareSpontaneousCast, actor, type, level);
+	cmd.resref = ResRefFromPy(spell);
+	cmd.text = replacementSpell.c_str();
+	RunPlayerCommand(std::move(cmd));
+	// set spellinfo to all known spells of desired type (the GUI's own list)
 	std::vector<ResRef> data;
 	actor->spellbook.SetCustomSpellInfo(data, ResRef(), 1 << type);
 	SpellExtHeader spelldata {};
@@ -11002,7 +10983,11 @@ static PyObject* GemRB_ApplySpell(PyObject* /*self*/, PyObject* args)
 			Py_RETURN_NONE;
 		}
 	}
-	core->ApplySpell(spellRef, actor, caster, 0);
+	// a command: class abilities and HLAs of a client's level-up reach the server
+	Command cmd = ActorCommand(CommandVerb::ApplySpell, actor);
+	cmd.resref = spellRef;
+	if (caster != actor) cmd.target = caster->GetGlobalID();
+	RunPlayerCommand(std::move(cmd));
 
 	Py_RETURN_NONE;
 }
@@ -11464,21 +11449,16 @@ static PyObject* GemRB_ApplyEffect(PyObject* /*self*/, PyObject* args)
 
 	work_ref.Name = opcodename;
 	work_ref.opcode = -1;
-	auto fx = EffectQueue::CreateEffect(work_ref, param1, param2, timing);
-	if (!fx) {
+	if (EffectQueue::ResolveEffect(work_ref) < 0) {
 		//invalid effect name didn't resolve to opcode
 		return RuntimeError("Invalid effect name!\n");
 	}
-	fx->Resource = ResRefFromPy(resref1);
-	fx->Resource2 = ResRefFromPy(resref2);
-	fx->Resource3 = ResRefFromPy(resref3);
-	fx->SourceRef = ResRefFromPy(source);
-	// fx->SourceType is probably useless here, so we leave it unset
-	//This is a hack...
-	fx->Parameter3 = 1;
-
-	//fx is not freed by this function
-	core->ApplyEffect(std::move(fx), actor, actor);
+	// a command (fork/CLIENT.md §10): the effect is built where it applies, with the
+	// GUI's mark (Parameter3 = 1); fx->SourceType is probably useless here, so it stays unset
+	Command cmd = ActorCommand(CommandVerb::ApplyEffect, actor, int32_t(EffectOp::Apply), param1, param2, timing);
+	cmd.resref = ResRefFromPy(resref1);
+	cmd.text = CommandDetail::MakeEffectText(opcodename, ResRefFromPy(resref2), ResRefFromPy(resref3), ResRefFromPy(source));
+	RunPlayerCommand(std::move(cmd));
 
 	Py_RETURN_NONE;
 }
@@ -12670,6 +12650,8 @@ static PyMethodDef GemRBMethods[] = {
 	METHOD(SpellCast, METH_VARARGS),
 	METHOD(TakeClassLevel5e, METH_VARARGS),
 	METHOD(StealFailed, METH_NOARGS),
+	METHOD(StoreService, METH_VARARGS),
+	METHOD(StoreTrade, METH_VARARGS),
 	METHOD(UnmemorizeSpell, METH_VARARGS),
 	METHOD(UpdateTooltipDelay, METH_VARARGS),
 	METHOD(UpdateVolume, METH_VARARGS),

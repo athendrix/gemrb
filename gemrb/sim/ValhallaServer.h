@@ -136,6 +136,12 @@ namespace Valhalla {
 	{
 		return StoreSubjectBase | seat;
 	}
+	/** A seat's bag of holding beside a store (CommandVerb::Bag): a Store detail, to that seat. */
+	constexpr uint32_t BagSubjectBase = 0xFFFD0000; // + seat
+	constexpr uint32_t BagSubject(uint8_t seat) noexcept
+	{
+		return BagSubjectBase | seat;
+	}
 	constexpr size_t ContainerItemSize = 20; // char[8] resref, u16 expired, u16 usages[3], u32 flags
 
 	enum class VisualFlag : uint8_t {
@@ -293,6 +299,7 @@ namespace Valhalla {
 			int seat = -1;
 			ieDword actor = 0;
 			ieDword target = 0;
+			bool pile = false; // ConsolidateLoot: the pile it makes at the actor's feet
 		};
 		Opener containerOpener;
 		ieDword dialogueInitiator = 0;
@@ -520,6 +527,9 @@ namespace Valhalla {
 		int32_t reputation = 0;
 		uint8_t formation = 0;
 		std::vector<JournalDetail> journal;
+		// the player's journal notes (CommandVerb::JournalEntry): strref → UTF-8 text; an
+		// optional trailing section, sent only when there are notes
+		std::map<uint32_t, std::string> notes;
 	};
 	bool DecodeGameDetail(const std::vector<uint8_t>& bytes, GameDetail& out);
 

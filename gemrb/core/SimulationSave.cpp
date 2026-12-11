@@ -239,6 +239,40 @@ namespace SimulationSave {
 			}
 		}
 
+		// the player's journal notes (CommandVerb::JournalEntry): the GAM keeps only their strrefs
+		void WritePlayerNotes(Writer& w, const Game& game)
+		{
+			if (game.GetPlayerNotes().empty()) return; // no chunk without notes
+			const size_t chunk = w.BeginChunk("NOTE");
+			w.U32(uint32_t(game.GetPlayerNotes().size()));
+			for (const auto& note : game.GetPlayerNotes()) {
+				w.U32(note.first);
+				w.Name(note.second.c_str(), note.second.size());
+			}
+			w.EndChunk(chunk);
+		}
+
+		// untrusted like any file: the note rules, the strref range, the count and size caps
+		size_t ReadPlayerNotes(Reader& r, Game& game)
+		{
+			const uint32_t count = r.U32();
+			if (r.Failed() || count > Game::MaxPlayerNotes) return 0;
+			std::map<ieDword, std::string> notes;
+			size_t total = 0;
+			for (uint32_t i = 0; i < count && !r.Failed(); ++i) {
+				const uint32_t strref = r.U32();
+				std::string text = r.Name();
+				if (r.Failed() || strref < Game::PlayerNoteBase || strref >= Game::PlayerNoteBase + Game::PlayerNoteRange) return 0;
+				if (!Game::ValidPlayerNote(text)) return 0;
+				total += text.size();
+				if (total > Game::MaxPlayerNoteBytes) return 0;
+				notes[strref] = std::move(text);
+			}
+			const size_t read = notes.size();
+			game.SetPlayerNotes(std::move(notes));
+			return read;
+		}
+
 		constexpr uint32_t GameFlagPaused = 1;
 		constexpr uint32_t GameFlagCutscene = 2;
 		constexpr uint32_t GameFlagResting = 4;
@@ -584,6 +618,9 @@ namespace SimulationSave {
 			if (std::memcmp(tag, "CLSL", 4) == 0) {
 				Reader r(data.data() + V1Size + chunks.Pos(), chunkSize);
 				applied += ApplyClassLevelsEntries(ReadClassLevels(r), game);
+			} else if (std::memcmp(tag, "NOTE", 4) == 0) {
+				Reader r(data.data() + V1Size + chunks.Pos(), chunkSize);
+				applied += ReadPlayerNotes(r, game);
 			}
 			chunks.Skip(chunkSize);
 		}
@@ -614,6 +651,7 @@ namespace SimulationSave {
 		WriteClassLevels(w, game);
 		WriteCommands(w, game);
 		WriteHeldItems(w, game);
+		WritePlayerNotes(w, game);
 
 		FileStream str;
 		const path_t path = PathJoin(folder, FileName);

@@ -651,6 +651,27 @@ namespace {
 			}
 			h.Add32(held.second->Flags);
 		}
+		// the sequencers effects offered (only when there are any: older hashes stay valid)
+		if (!game.GetSequencerOffers().empty()) {
+			h.Add32(uint32_t(game.GetSequencerOffers().size()));
+			for (const auto& offer : game.GetSequencerOffers()) {
+				h.Add32(offer.first);
+				AddName(h, offer.second.source);
+				h.Add32(offer.second.level);
+				h.Add32(offer.second.param2);
+			}
+		}
+		// the bags of holding seats have open as stores (likewise only when there are any)
+		if (!game.GetOpenBags().empty()) {
+			h.Add8(0xBA);
+			h.Add32(uint32_t(game.GetOpenBags().size()));
+			for (const auto& bag : game.GetOpenBags()) {
+				h.Add8(bag.first);
+				h.Add32(bag.second.owner);
+				AddName(h, bag.second.store);
+				h.Add8(bag.second.inventory ? 1 : 0);
+			}
+		}
 		if (!core) {
 			h.Add8(0);
 			return;
@@ -696,6 +717,14 @@ namespace {
 			h.Add8(entry->unknown09);
 			h.Add8(entry->Section);
 			h.Add8(entry->Group);
+		}
+		// the player's own notes (only when there are any: older hashes stay valid)
+		if (!game.GetPlayerNotes().empty()) {
+			h.Add32(uint32_t(game.GetPlayerNotes().size()));
+			for (const auto& note : game.GetPlayerNotes()) {
+				h.Add32(note.first);
+				h.AddString(note.second.c_str(), note.second.size(), false);
+			}
 		}
 	}
 

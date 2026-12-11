@@ -1800,6 +1800,102 @@ void Game::SetHeldItem(uint8_t seat, CREItem* item)
 	}
 }
 
+const Game::SequencerOffer* Game::GetSequencerOffer(ieDword actor) const
+{
+	auto it = sequencerOffers.find(actor);
+	return it == sequencerOffers.end() ? nullptr : &it->second;
+}
+
+const Game::OpenBag* Game::GetOpenBag(uint8_t seat) const
+{
+	auto it = openBags.find(seat);
+	return it == openBags.end() ? nullptr : &it->second;
+}
+
+void Game::SetOpenBag(uint8_t seat, const OpenBag* bag)
+{
+	if (bag) {
+		openBags[seat] = *bag;
+	} else {
+		openBags.erase(seat);
+	}
+}
+
+bool Game::ValidPlayerNote(const std::string& text)
+{
+	if (text.empty() || text.size() > MaxJournalNote) return false;
+	size_t i = 0;
+	while (i < text.size()) {
+		const auto c = static_cast<unsigned char>(text[i]);
+		if (c < 0x80) {
+			if ((c < 0x20 && c != '\t' && c != '\n') || c == 0x7F) return false;
+			++i;
+			continue;
+		}
+		size_t length;
+		uint32_t code;
+		if (c >= 0xC2 && c <= 0xDF) {
+			length = 2;
+			code = c & 0x1F;
+		} else if (c >= 0xE0 && c <= 0xEF) {
+			length = 3;
+			code = c & 0x0F;
+		} else if (c >= 0xF0 && c <= 0xF4) {
+			length = 4;
+			code = c & 0x07;
+		} else {
+			return false;
+		}
+		if (text.size() - i < length) return false;
+		for (size_t k = 1; k < length; ++k) {
+			const auto next = static_cast<unsigned char>(text[i + k]);
+			if ((next & 0xC0) != 0x80) return false;
+			code = code << 6 | (next & 0x3F);
+		}
+		// overlong forms, surrogates, past U+10FFFF; the C1 controls
+		if ((length == 3 && code < 0x800) || (length == 4 && (code < 0x10000 || code > 0x10FFFF))) return false;
+		if ((code >= 0xD800 && code <= 0xDFFF) || (code >= 0x80 && code <= 0x9F)) return false;
+		i += length;
+	}
+	return true;
+}
+
+void Game::DeletePlayerNote(ieStrRef strref)
+{
+	if (strref == ieStrRef(-1)) {
+		playerNotes.clear();
+	} else {
+		playerNotes.erase(ieDword(strref));
+	}
+}
+
+ieStrRef Game::AddPlayerNote(std::string text)
+{
+	if (playerNotes.size() >= MaxPlayerNotes || !ValidPlayerNote(text)) return ieStrRef::INVALID;
+	size_t total = text.size();
+	for (const auto& note : playerNotes) {
+		total += note.second.size();
+	}
+	if (total > MaxPlayerNoteBytes) return ieStrRef::INVALID;
+	// the next one after the highest: a function of the game state alone (saves, hashes)
+	ieDword strref = playerNotes.empty() ? PlayerNoteBase : playerNotes.rbegin()->first + 1;
+	// at the end of the range (below the TLK's ALTREF bit) the lowest free one
+	if (strref >= PlayerNoteBase + PlayerNoteRange) {
+		strref = PlayerNoteBase;
+		while (playerNotes.count(strref)) {
+			++strref;
+		}
+	}
+	playerNotes.emplace(strref, std::move(text));
+	return ieStrRef(strref);
+}
+
+const std::string* Game::GetPlayerNote(ieStrRef strref) const
+{
+	auto it = playerNotes.find(ieDword(strref));
+	return it == playerNotes.end() ? nullptr : &it->second;
+}
+
 bool Game::SimulationTick()
 {
 	// everything that changes the game happens in here (S3): open the write window

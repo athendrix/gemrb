@@ -103,6 +103,10 @@ private:
 	void SyncContainers(Map& map, const Valhalla::ViewData& view, const Valhalla::ViewArea& area);
 	void ApplyContainer(const Valhalla::DetailBlob& blob);
 	void ApplyStore(const Valhalla::DetailBlob& blob);
+	/** The seat's bag beside the store (Interface::PresentRighthandStore). */
+	void ApplyBag(const Valhalla::DetailBlob& blob);
+	/** A store detail as a Store of ours; closed when the detail says the store closed. */
+	static std::unique_ptr<Store> DecodeStore(const Valhalla::DetailBlob& blob, bool& closed);
 	void OpenDialogue(const Valhalla::EventData& event);
 	void ShowDialogueState(const Valhalla::EventData& event);
 	void CloseDialogue();
@@ -115,6 +119,7 @@ private:
 	uint32_t shownContainer = 0; // the server's container this seat has open, 0 none
 	std::unordered_map<uint32_t, std::pair<uint16_t, std::string>> pileShown; // pile ID → its view items
 	std::unique_ptr<Store> store; // the store this seat trades with (Interface::PresentStore)
+	std::unique_ptr<Store> bag; // this seat's bag beside it (Interface::PresentRighthandStore)
 	std::vector<Map*> prepared; // maps whose own actors were dropped (they come in views)
 	// projectiles and visual effects shown, keyed by what identifies them across views (area,
 	// resource, owner or caster and target, and the n-th of those alike)

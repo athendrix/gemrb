@@ -46,14 +46,14 @@ namespace {
 	using CommandDetail::ActionName;
 
 	// the script actions the GUI generates (GameControl clicks, the action bar, inventory)
-	constexpr std::array<const char*, 34> PeerActions {
+	constexpr std::array<const char*, 33> PeerActions {
 		"MoveToPoint", "RunToPoint", "AddWayPoint",
 		// talk, defend (protect), attack, the other click verbs (GameControl::PerformActionOn & co.)
 		"NIDSpecial1", "NIDSpecial2", "NIDSpecial3", "NIDSpecial4", "NIDSpecial5", "NIDSpecial6",
 		"NIDSpecial7", "NIDSpecial8", "NIDSpecial9",
 		"BashDoor", "PickPockets", "PickLock", "RemoveTraps", "UseContainer",
 		"Spell", "SpellNoDec", "SpellPoint", "SpellPointNoDec", "UseItem", "UseItemPoint",
-		"Attack", "Interact", "Dialogue", "LeaveParty",
+		"Attack", "Interact", "Dialogue",
 		// GUI buttons run through GemRB.ExecuteString
 		"EquipWeapon", "EquipMostDamagingMelee", "EquipRanged",
 		"NoAction", "Wait", "ProtectPoint", "Hide"
@@ -63,7 +63,6 @@ namespace {
 	constexpr std::array<const char*, 4> PeerVariables { "APPEARANCE", "TutorialLesson", "partyScriptsActive", "Specialist" };
 
 	constexpr size_t MaxPeerText = 512;
-	constexpr int MaxPeerGold = 1000000;
 
 	bool Refuse(std::string* reason, std::string why)
 	{
@@ -172,6 +171,140 @@ namespace {
 		return Refuse(reason, "variable not allowed: " + cmd.text);
 	}
 
+	// the stat's base value before cmd: what an earlier part of its batch set, else the actor's
+	ieDword PreviousStat(const Actor* actor, unsigned int stat, const std::vector<Command>* earlier)
+	{
+		if (earlier) {
+			for (auto it = earlier->rbegin(); it != earlier->rend(); ++it) {
+				if (it->verb == CommandVerb::SetStat && it->ints[0] == int32_t(stat) && !it->actors.empty() && it->actors[0] == actor->GetGlobalID()) {
+					return ieDword(it->ints[1]);
+				}
+			}
+		}
+		if (stat == IE_TOHIT) return ieDword(actor->ToHit.GetBase());
+		return actor->GetBase(stat);
+	}
+
+	bool InRange(int32_t value, int32_t low, int32_t high, std::string* reason)
+	{
+		if (value < low || value > high) return Refuse(reason, "stat value out of range");
+		return true;
+	}
+
+	// GemRB.SetPlayerStat from a non-host seat: only the stats the level-up, dual-class, record
+	// and spellbook windows change during play, on a party member the seat commands, within
+	// bounds (fork/CLIENT.md §10). The level-up arithmetic itself is not redone here.
+	bool CheckPeerStat(const Game& game, const Command& cmd, const std::vector<Command>* earlier, std::string* reason)
+	{
+		const Actor* actor = cmd.actors.size() == 1 ? CommandDetail::FindCommandable(game, cmd.actors[0]) : nullptr;
+		if (!actor || !actor->InParty) return Refuse(reason, "not a party member under the players' control");
+		if (cmd.ints[2] != 0 && cmd.ints[2] != 1) return Refuse(reason, "stat flags");
+		if (cmd.ints[0] < 0) return Refuse(reason, "no such stat");
+		const unsigned int stat = unsigned(cmd.ints[0]);
+		const int32_t value = cmd.ints[1];
+
+		if (stat & CommandDetail::MemorizableSlotsStat) {
+			if ((stat & ~(CommandDetail::MemorizableSlotsStat | 0xFFu)) || value < 0 || ieDword(value) > CommandDetail::MaxMemorizableSlots) {
+				return Refuse(reason, "memorizable slots out of range");
+			}
+			return true;
+		}
+		if (stat & CommandDetail::ExtraSettingsStat) {
+			// the modal feats' levels (Spellbook.py: expertise, power attack, ...)
+			if (stat & ~(CommandDetail::ExtraSettingsStat | 0xFu)) return Refuse(reason, "no such setting");
+			return InRange(value, 0, 5, reason);
+		}
+		if (stat >= MAX_STATS) return Refuse(reason, "no such stat");
+
+		const bool thirdEdition = core->HasFeature(GFFlags::RULES_3ED);
+		const ieDword previous = PreviousStat(actor, stat, earlier);
+		switch (stat) {
+			case IE_HITPOINTS:
+			case IE_MAXHITPOINTS:
+				// a level's (or toughness') gain, or less
+				if (value < 0 || int64_t(value) > int64_t(previous) + 255) return Refuse(reason, "hit points out of range");
+				return true;
+			case IE_TOHIT:
+				return InRange(value, 0, 40, reason);
+			case IE_SAVEVSDEATH:
+			case IE_SAVEVSWANDS:
+			case IE_SAVEVSPOLY:
+			case IE_SAVEVSBREATH:
+			case IE_SAVEVSSPELL:
+				return InRange(value, 0, 40, reason);
+			case IE_LEVEL:
+			case IE_LEVEL2:
+			case IE_LEVEL3:
+				return InRange(value, 0, 50, reason);
+			case IE_LORE:
+			case IE_LOCKPICKING:
+			case IE_STEALTH:
+			case IE_TRAPS:
+			case IE_PICKPOCKET:
+			case IE_TRACKING:
+			case IE_HIDEINSHADOWS:
+			case IE_DETECTILLUSIONS:
+			case IE_SETTRAPS:
+				return InRange(value, 0, 255, reason);
+			case IE_FREESLOTS: // pst's proficiency points
+				return InRange(value, 0, 255, reason);
+			case IE_HATEDRACE:
+				return InRange(value, 0, 255, reason);
+			case IE_IDENTIFYMODE: // the spell's identify mode ends
+				return InRange(value, 0, 0, reason);
+			case IE_XP:
+				// dual-classing resets it; the GUI never adds experience
+				if (value < 0 || ieDword(value) > previous) return Refuse(reason, "experience may only drop");
+				return true;
+			case IE_MC_FLAGS:
+				// dual-classing marks the old class
+				if ((ieDword(value) & previous) != previous || (ieDword(value) & ~previous & ~ieDword(MC_WAS_ANY))) {
+					return Refuse(reason, "only an old class may be marked");
+				}
+				return true;
+			case IE_CLASS:
+				{
+					// level-up re-applies the class (0, then itself); dual-classing combines the
+					// single old class with one new one
+					const ieDword current = actor->GetBase(IE_CLASS);
+					if (value == 0 || ieDword(value) == current || ieDword(value) == previous) return true;
+					const int oldMask = Actor::ClassMultiMask(current);
+					const int newMask = value > 0 ? Actor::ClassMultiMask(ieDword(value)) : -1;
+					if (oldMask != 0 || newMask <= 0 || current > 31 || !(newMask & (1 << (current - 1)))) {
+						return Refuse(reason, "not a dual-class of the current class");
+					}
+					int classes = 0;
+					for (int bits = newMask; bits; bits &= bits - 1) ++classes;
+					if (classes != 2) return Refuse(reason, "not a dual-class of the current class");
+					return true;
+				}
+			default:
+				break;
+		}
+		if (stat >= IE_PROFICIENCYBASTARDSWORD && stat <= IE_PROFICIENCYCLUB && !thirdEdition) {
+			return InRange(value, 0, 5, reason);
+		}
+		if (stat >= IE_METAL_COLOR && stat <= IE_HAIR_COLOR) { // the paper doll's colours
+			return InRange(value, 0, 255, reason);
+		}
+		if (thirdEdition) {
+			// iwd2's level-up: skills, racial enemies, class levels, resistances, kits, flags
+			if (stat >= IE_ALCHEMY && stat <= IE_MAGICDEVICE) return InRange(value, 0, 255, reason);
+			if (stat == IE_UNUSED_SKILLPTS) return InRange(value, 0, 255, reason);
+			if (stat >= IE_HATEDRACE2 && stat <= IE_HATEDRACE8) return InRange(value, 0, 255, reason);
+			if (stat >= IE_LEVELBARBARIAN && stat <= IE_LEVELCLASS13) return InRange(value, 0, 30, reason);
+			if (stat >= IE_RESISTFIRE && stat <= IE_RESISTMISSILE) return InRange(value, 0, 100, reason);
+			if (stat == IE_KIT || stat == IE_SPECFLAGS) {
+				// only adding a kit, or locking a class out (SPECF_MONKOFF, SPECF_PALADINOFF)
+				const ieDword added = ieDword(value) & ~previous;
+				if ((ieDword(value) & previous) != previous) return Refuse(reason, "flags may only be added");
+				if (stat == IE_SPECFLAGS && (added & ~ieDword(SPECF_MONKOFF | SPECF_PALADINOFF))) return Refuse(reason, "flags may only be added");
+				if (stat == IE_KIT && (added & (added - 1))) return Refuse(reason, "one kit at a time");
+				return true;
+			}
+		}
+		return Refuse(reason, "stat not changed by the GUI in play");
+	}
 }
 
 bool IsPeerAllowedAction(const std::string& actionName) noexcept
@@ -182,101 +315,126 @@ bool IsPeerAllowedAction(const std::string& actionName) noexcept
 	return false;
 }
 
-bool CheckPeerCommand(const Game& game, const Command& cmd, std::string* reason)
-{
-	if (cmd.text.size() > MaxPeerText && cmd.verb != CommandVerb::Batch) return Refuse(reason, "text too long");
-	switch (cmd.verb) {
-		case CommandVerb::Action:
-			return CheckPeerAction(game, cmd, reason);
-		case CommandVerb::UseItem:
-			{
-				const Actor* actor = cmd.actors.empty() ? nullptr : game.GetActorByGlobalID(cmd.actors[0]);
-				if (!actor || !HasItemIn(actor, cmd.ints[0])) return Refuse(reason, "no item in that slot");
-				// what the GUI sends (GemRB.UseItem, GemRB.HasSpecialItem): no free charges or hits
-				if (cmd.ints[2] & ~(UI_SILENT | UI_FAKE | UI_NOAURA)) return Refuse(reason, "item use flags");
-				return true;
-			}
-		case CommandVerb::ApplySpell:
-			{
-				Actor* actor = cmd.actors.empty() ? nullptr : game.GetActorByGlobalID(cmd.actors[0]);
-				if (!actor || !HasSpell(actor, cmd.resref)) return Refuse(reason, "spell not available to the actor");
-				return true;
-			}
-		case CommandVerb::PartyGold:
-			if (cmd.ints[0] > MaxPeerGold || cmd.ints[0] < -MaxPeerGold) return Refuse(reason, "gold change out of range");
-			return true;
-		case CommandVerb::SetVariable:
-			return CheckPeerVariable(cmd, reason);
-		case CommandVerb::Script:
-			if (cmd.ints[0] == int32_t(ScriptOp::RevealArea)) return true;
-			if (cmd.ints[0] == int32_t(ScriptOp::ExecuteString)) {
-				Command action = Command::Action(cmd.actors.empty() ? 0 : cmd.actors[0], cmd.text, 0, cmd.target);
-				action.actors = cmd.actors;
-				return CheckPeerAction(game, action, reason);
-			}
-			return Refuse(reason, "host-only script operation");
-		case CommandVerb::SetStat:
-			if (cmd.ints[0] < 0 || (cmd.ints[0] >= MAX_STATS && !(unsigned(cmd.ints[0]) & (CommandDetail::ExtraSettingsStat | CommandDetail::MemorizableSlotsStat)))) {
-				return Refuse(reason, "no such stat");
-			}
-			if ((unsigned(cmd.ints[0]) & CommandDetail::MemorizableSlotsStat) &&
-			    ((unsigned(cmd.ints[0]) & ~(CommandDetail::MemorizableSlotsStat | 0xFFu)) || cmd.ints[1] < 0 || ieDword(cmd.ints[1]) > CommandDetail::MaxMemorizableSlots)) {
-				return Refuse(reason, "memorizable slots out of range");
-			}
-			return true;
-		case CommandVerb::InventoryItem:
-			{
-				const Actor* actor = cmd.actors.empty() ? nullptr : game.GetActorByGlobalID(cmd.actors[0]);
-				if (!actor || !HasItemIn(actor, cmd.ints[0])) return Refuse(reason, "no item in that slot");
-				// what the inventory and spellbook windows do: mark identified, destroy a scribed scroll
-				if (cmd.ints[3] == 0 && (cmd.ints[1] != int32_t(IE_INV_ITEM_IDENTIFIED) || cmd.ints[2] != int32_t(BitOp::OR))) {
-					return Refuse(reason, "only identifying");
-				}
-				if (cmd.ints[3] != 0 && cmd.ints[3] != 1) return Refuse(reason, "unknown item operation");
-				return true;
-			}
-		case CommandVerb::PlayerSetting:
-			// the record screen's customisation: the AI script, the sound set (plain names only)
-			if (cmd.ints[0] == 0) {
-				if (cmd.ints[1] != SCR_CLASS) return Refuse(reason, "only the class script slot");
-				return true;
-			}
-			if (cmd.ints[0] == 1) {
-				if (cmd.text.size() > 32) return Refuse(reason, "sound set name too long");
-				for (char c : cmd.text) {
-					if (!isalnum(static_cast<unsigned char>(c)) && c != '_' && c != '-') return Refuse(reason, "sound set name");
-				}
-				return true;
-			}
-			return Refuse(reason, "unknown setting");
-		case CommandVerb::TakeClassLevel:
-			// the level-up rules (switch, prerequisites, caps, XP) are checked when applied
-			if (cmd.ints[0] <= 0 || !FifthEditionRules::IsPerClassClass(ieDword(cmd.ints[0]))) {
-				return Refuse(reason, "not a class for per-class levels");
-			}
-			if (cmd.actors.empty() || !CommandDetail::FindCommandable(game, cmd.actors[0])) {
-				return Refuse(reason, "no such commandable actor");
-			}
-			return true;
-		case CommandVerb::Batch:
-			{
-				std::vector<uint8_t> bytes(cmd.text.begin(), cmd.text.end());
-				std::vector<Command> parts;
-				if (!DeserializeCommands(bytes, parts)) return Refuse(reason, "malformed batch");
-				for (Command& part : parts) {
-					if (part.verb == CommandVerb::Batch) return Refuse(reason, "nested batch");
-					part.seat = cmd.seat;
-					if (!CheckPeerCommand(game, part, reason)) return false;
-				}
-				return true;
-			}
-		case CommandVerb::None:
-		case CommandVerb::Count:
-			return Refuse(reason, "unknown verb");
-		default:
-			// the other verbs validate their arguments when applied
-			return true;
-	}
+namespace {
+
+	bool CheckPeer(const Game& game, const Command& cmd, const std::vector<Command>* earlier, std::string* reason);
+
 }
 
+bool CheckPeerCommand(const Game& game, const Command& cmd, std::string* reason)
+{
+	return CheckPeer(game, cmd, nullptr, reason);
+}
+
+namespace {
+
+	bool CheckPeer(const Game& game, const Command& cmd, const std::vector<Command>* earlier, std::string* reason)
+	{
+		if (cmd.text.size() > MaxPeerText && cmd.verb != CommandVerb::Batch && cmd.verb != CommandVerb::JournalEntry) return Refuse(reason, "text too long");
+		switch (cmd.verb) {
+			case CommandVerb::Action:
+				return CheckPeerAction(game, cmd, reason);
+			case CommandVerb::UseItem:
+				{
+					const Actor* actor = cmd.actors.empty() ? nullptr : game.GetActorByGlobalID(cmd.actors[0]);
+					if (!actor || !HasItemIn(actor, cmd.ints[0])) return Refuse(reason, "no item in that slot");
+					// what the GUI sends (GemRB.UseItem, GemRB.HasSpecialItem): no free charges or hits
+					if (cmd.ints[2] & ~(UI_SILENT | UI_FAKE | UI_NOAURA)) return Refuse(reason, "item use flags");
+					return true;
+				}
+			case CommandVerb::ApplySpell:
+				return CommandDetail::CheckPeerApplySpell(game, cmd, earlier, reason);
+			case CommandVerb::ApplyEffect:
+				return CommandDetail::CheckPeerEffect(game, cmd, earlier, reason);
+			case CommandVerb::PrepareSpontaneousCast:
+				return CommandDetail::CheckSpontaneousCast(game, cmd, reason);
+			case CommandVerb::Bag:
+				return CommandDetail::CheckBag(game, cmd, false, reason);
+			case CommandVerb::JournalEntry:
+				return CommandDetail::CheckPeerJournalEntry(game, cmd, reason);
+			case CommandVerb::LeaveParty:
+			case CommandVerb::EndCutScene:
+				// they change the party and the game flow for every seat (fork/CLIENT.md §10)
+				return Refuse(reason, "host only");
+			case CommandVerb::StoreItem:
+				return CommandDetail::CheckPeerStoreItem(game, cmd, reason);
+			case CommandVerb::ConsolidateLoot:
+				if (cmd.actors.size() != 1 || cmd.target || !CommandDetail::FindCommandable(game, cmd.actors[0])) {
+					return Refuse(reason, "no such commandable actor");
+				}
+				return true;
+			case CommandVerb::PartyGold:
+				// the stores price their trades on the server; a peer may only show the gold (bg1's feedback)
+				if (cmd.ints[0] != 0) return Refuse(reason, "gold changes only through the stores");
+				return true;
+			case CommandVerb::SetVariable:
+				return CheckPeerVariable(cmd, reason);
+			case CommandVerb::Script:
+				if (cmd.ints[0] == int32_t(ScriptOp::RevealArea)) return true;
+				if (cmd.ints[0] == int32_t(ScriptOp::ExecuteString)) {
+					Command action = Command::Action(cmd.actors.empty() ? 0 : cmd.actors[0], cmd.text, 0, cmd.target);
+					action.actors = cmd.actors;
+					return CheckPeerAction(game, action, reason);
+				}
+				return Refuse(reason, "host-only script operation");
+			case CommandVerb::SetStat:
+				return CheckPeerStat(game, cmd, earlier, reason);
+			case CommandVerb::InventoryItem:
+				{
+					const Actor* actor = cmd.actors.empty() ? nullptr : game.GetActorByGlobalID(cmd.actors[0]);
+					if (!actor || !HasItemIn(actor, cmd.ints[0])) return Refuse(reason, "no item in that slot");
+					// what the inventory and spellbook windows do: mark identified, destroy a scribed scroll
+					if (cmd.ints[3] == 0 && (cmd.ints[1] != int32_t(IE_INV_ITEM_IDENTIFIED) || cmd.ints[2] != int32_t(BitOp::OR))) {
+						return Refuse(reason, "only identifying");
+					}
+					if (cmd.ints[3] != 0 && cmd.ints[3] != 1) return Refuse(reason, "unknown item operation");
+					return true;
+				}
+			case CommandVerb::PlayerSetting:
+				// the record screen's customisation: the AI script, the sound set (plain names only)
+				if (cmd.ints[0] == 0) {
+					if (cmd.ints[1] != SCR_CLASS) return Refuse(reason, "only the class script slot");
+					return true;
+				}
+				if (cmd.ints[0] == 1) {
+					if (cmd.text.size() > 32) return Refuse(reason, "sound set name too long");
+					for (char c : cmd.text) {
+						if (!isalnum(static_cast<unsigned char>(c)) && c != '_' && c != '-') return Refuse(reason, "sound set name");
+					}
+					return true;
+				}
+				return Refuse(reason, "unknown setting");
+			case CommandVerb::TakeClassLevel:
+				// the level-up rules (switch, prerequisites, caps, XP) are checked when applied
+				if (cmd.ints[0] <= 0 || !FifthEditionRules::IsPerClassClass(ieDword(cmd.ints[0]))) {
+					return Refuse(reason, "not a class for per-class levels");
+				}
+				if (cmd.actors.empty() || !CommandDetail::FindCommandable(game, cmd.actors[0])) {
+					return Refuse(reason, "no such commandable actor");
+				}
+				return true;
+			case CommandVerb::Batch:
+				{
+					std::vector<uint8_t> bytes(cmd.text.begin(), cmd.text.end());
+					std::vector<Command> parts;
+					if (!DeserializeCommands(bytes, parts)) return Refuse(reason, "malformed batch");
+					for (size_t i = 0; i < parts.size(); ++i) {
+						Command& part = parts[i];
+						if (part.verb == CommandVerb::Batch) return Refuse(reason, "nested batch");
+						part.seat = cmd.seat;
+						const std::vector<Command> before(parts.begin(), parts.begin() + std::ptrdiff_t(i));
+						if (!CheckPeer(game, part, &before, reason)) return false;
+					}
+					return true;
+				}
+			case CommandVerb::None:
+			case CommandVerb::Count:
+				return Refuse(reason, "unknown verb");
+			default:
+				// the other verbs validate their arguments when applied
+				return true;
+		}
+	}
+
+}
 }

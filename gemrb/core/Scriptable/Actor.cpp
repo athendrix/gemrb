@@ -679,6 +679,17 @@ TableMgr::index_t Actor::GetKitIndex(ieDword kit, ieDword baseclass) const
 	return kitindex;
 }
 
+int Actor::ClassMultiMask(ieDword classID)
+{
+	if (classID == 0 || classcount < 0 || classID > ieDword(classcount) || classID > multiclassIDs.size()) return -1;
+	return multiclassIDs[classID - 1];
+}
+
+TableMgr::index_t Actor::BaseKitIndex() const
+{
+	return GetKitIndex(GetBase(IE_KIT));
+}
+
 bool Actor::IsInCombat() const
 {
 	return objects.LastTarget != 0 || // attacking someone

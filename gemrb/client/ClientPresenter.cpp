@@ -53,6 +53,7 @@ ClientPresenter::~ClientPresenter()
 {
 	// the game owns the mirror actors; the store is ours
 	if (store && core && core->GetCurrentStore() == store.get()) core->PresentStore(nullptr);
+	if (bag && core && core->GetPresentedRighthandStore() == bag.get()) core->PresentRighthandStore(nullptr);
 }
 
 Actor* ClientPresenter::Mirror(uint32_t id) const
@@ -282,6 +283,8 @@ void ClientPresenter::ApplyDetails(const ClientWorld& world, Game& game, const s
 			ApplyContainer(*blob);
 		} else if (blob->kind == uint8_t(Valhalla::DetailKind::Store) && (subject & 0xFFFF0000) == Valhalla::StoreSubjectBase) {
 			ApplyStore(*blob);
+		} else if (blob->kind == uint8_t(Valhalla::DetailKind::Store) && (subject & 0xFFFF0000) == Valhalla::BagSubjectBase) {
+			ApplyBag(*blob);
 		} else if (blob->kind == uint8_t(Valhalla::DetailKind::Game) && subject == 0) {
 			Valhalla::GameDetail detail;
 			if (!Valhalla::DecodeGameDetail(blob->bytes, detail)) continue;
@@ -300,6 +303,7 @@ void ClientPresenter::ApplyDetails(const ClientWorld& world, Game& game, const s
 				journal.push_back(std::move(copy));
 			}
 			game.SetJournal(std::move(journal));
+			game.SetPlayerNotes(std::map<ieDword, std::string>(detail.notes.begin(), detail.notes.end()));
 		}
 	}
 }
@@ -625,27 +629,24 @@ void ClientPresenter::ApplyContainer(const Valhalla::DetailBlob& blob)
 	if (!opening) RaiseGUIEvent(EF_COMMANDS);
 }
 
-void ClientPresenter::ApplyStore(const Valhalla::DetailBlob& blob)
+std::unique_ptr<Store> ClientPresenter::DecodeStore(const Valhalla::DetailBlob& blob, bool& closed)
 {
+	closed = false;
 	Valhalla::StoreDetail detail;
-	if (!Valhalla::DecodeStoreDetail(blob.bytes, detail)) return;
-	const auto release = [this]() {
-		if (store && core->GetCurrentStore() == store.get()) core->PresentStore(nullptr);
-		store.reset();
-	};
+	if (!Valhalla::DecodeStoreDetail(blob.bytes, detail)) return nullptr;
 	if (detail.name.empty() || !PlainResRef(detail.name)) {
-		release(); // the store window closed itself (GemRB.LeaveStore)
-		return;
+		closed = true; // the store window closed itself (GemRB.LeaveStore)
+		return nullptr;
 	}
 	// untrusted bytes, as the party sheets: a bounded stream, the importer's own checks
 	auto sm = MakePluginHolder<StoreMgr>(IE_STO_CLASS_ID);
-	if (!sm || detail.sto.empty()) return;
+	if (!sm || detail.sto.empty()) return nullptr;
 	void* buffer = malloc(detail.sto.size());
-	if (!buffer) return;
+	if (!buffer) return nullptr;
 	memcpy(buffer, detail.sto.data(), detail.sto.size());
-	if (!sm->Open(new MemoryStream("store", buffer, strpos_t(detail.sto.size())))) return;
+	if (!sm->Open(new MemoryStream("store", buffer, strpos_t(detail.sto.size())))) return nullptr;
 	std::unique_ptr<Store> fresh(sm->GetStore(new Store()));
-	if (!fresh) return;
+	if (!fresh) return nullptr;
 	fresh->Name = ResRef(detail.name);
 	fresh->SetOwnerID(detail.owner);
 	// the trade being prepared, as the server has it
@@ -672,11 +673,35 @@ void ClientPresenter::ApplyStore(const Valhalla::DetailBlob& blob)
 		item->triggers = nullptr;
 	}
 	fresh->HasTriggers = false;
+	return fresh;
+}
+
+void ClientPresenter::ApplyStore(const Valhalla::DetailBlob& blob)
+{
+	const auto release = [this]() {
+		if (store && core->GetCurrentStore() == store.get()) core->PresentStore(nullptr);
+		store.reset();
+	};
+	bool closed = false;
+	std::unique_ptr<Store> fresh = DecodeStore(blob, closed);
+	if (closed) release();
+	if (!fresh) return;
 	const bool opening = !store || store->Name != fresh->Name;
 	release();
 	store = std::move(fresh);
 	core->PresentStore(store.get());
 	RaiseGUIEvent(opening ? EF_OPENSTORE : EF_COMMANDS);
+}
+
+void ClientPresenter::ApplyBag(const Valhalla::DetailBlob& blob)
+{
+	bool closed = false;
+	std::unique_ptr<Store> fresh = DecodeStore(blob, closed);
+	if (!fresh && !closed) return;
+	if (bag && core->GetPresentedRighthandStore() == bag.get()) core->PresentRighthandStore(nullptr);
+	bag = std::move(fresh);
+	core->PresentRighthandStore(bag.get());
+	RaiseGUIEvent(EF_COMMANDS);
 }
 
 bool ClientPresenter::PlainResRef(const std::string& name)

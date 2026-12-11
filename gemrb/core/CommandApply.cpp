@@ -17,6 +17,7 @@
 #include "Map.h"
 #include "Rules5e.h"
 #include "Spellbook.h"
+#include "Store.h"
 #include "TileMap.h"
 
 #include "GUI/GameControl.h"
@@ -624,9 +625,12 @@ namespace {
 				}
 			case CommandVerb::ApplySpell:
 				{
-					Actor* actor = FirstActor(game, cmd);
-					if (!actor || cmd.resref.IsEmpty()) return false;
-					core->ApplySpell(cmd.resref, actor, actor, 0);
+					// the host may name any creature (iwd2 gives NPCs their feat spells); a peer was checked
+					Actor* actor = cmd.seat == game.GetCommandQueue().hostSeat && !cmd.actors.empty() ? game.GetActorByGlobalID(cmd.actors[0]) : FirstActor(game, cmd);
+					if (!actor || cmd.resref.IsEmpty() || !CommandDetail::PlainResRef(cmd.resref)) return false;
+					// the caster is target (GemRB.ApplySpell's casterID), else the actor itself
+					Scriptable* caster = cmd.target ? FindScriptable(game, cmd.target) : nullptr;
+					core->ApplySpell(cmd.resref, actor, caster ? caster : actor, 0);
 					RefreshGUI();
 					return true;
 				}
@@ -736,9 +740,34 @@ namespace {
 			case CommandVerb::LeaveContainer:
 				return core->CloseCurrentContainer() == 0;
 			case CommandVerb::LeaveStore:
-				if (!core->GetCurrentStore()) return false;
-				core->CloseCurrentStore();
-				return true;
+				{
+					const Store* store = core->GetCurrentStore();
+					if (!store) return false;
+					const ResRef name = store->Name;
+					core->CloseCurrentStore();
+					CommandDetail::CloseBags(game, name);
+					return true;
+				}
+			case CommandVerb::LeaveParty:
+				{
+					const bool applied = CommandDetail::ApplyLeaveParty(game, cmd);
+					RefreshGUI();
+					return applied;
+				}
+			case CommandVerb::EndCutScene:
+				return CommandDetail::ApplyEndCutScene(cmd);
+			case CommandVerb::JournalEntry:
+				{
+					const bool applied = CommandDetail::ApplyJournalEntry(game, cmd);
+					RefreshGUI();
+					return applied;
+				}
+			case CommandVerb::Bag:
+				{
+					const bool applied = CommandDetail::ApplyBag(game, cmd);
+					RefreshGUI();
+					return applied;
+				}
 			case CommandVerb::InventoryItem:
 				{
 					Actor* actor = FirstActor(game, cmd);
@@ -774,6 +803,22 @@ namespace {
 					RefreshGUI();
 					return true;
 				}
+			case CommandVerb::ApplyEffect:
+				{
+					bool applied = false;
+					value = CommandDetail::ApplyEffectCommand(game, cmd, applied);
+					RefreshGUI();
+					return applied;
+				}
+			case CommandVerb::PrepareSpontaneousCast:
+				{
+					bool applied = false;
+					value = CommandDetail::ApplyPrepareSpontaneousCast(game, cmd, applied);
+					RefreshGUI();
+					return applied;
+				}
+			case CommandVerb::ConsolidateLoot:
+				return CommandDetail::ApplyConsolidateLoot(game, cmd);
 			case CommandVerb::None:
 			case CommandVerb::Count:
 				break;
@@ -829,6 +874,8 @@ int PredictCommand(const Game& game, const Command& cmd)
 			}
 		case CommandVerb::PlayerSetting:
 			return 1;
+		case CommandVerb::PrepareSpontaneousCast:
+			return CommandDetail::PredictPrepareSpontaneousCast(game, cmd);
 		case CommandVerb::UseItem:
 			{
 				const Actor* actor = cmd.actors.empty() ? nullptr : CommandDetail::FindCommandable(game, cmd.actors[0]);

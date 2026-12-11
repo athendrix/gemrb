@@ -106,11 +106,16 @@ enum class CommandVerb : uint8_t {
 	 * Store resref (text: the right-hand store/bag resref, if any): ints[3] = 0 ChangeStoreItem
 	 * (actors[0], slot ints[0], StoreActionFlags ints[1]); 1 SetPurchasedAmount (slot ints[0],
 	 * amount ints[1], right-hand ints[2]); 2 a failed theft by actors[0] (StealFailed); 3 the
-	 * store's cure ints[0] on actors[0], cast by the owner if ints[1] (the temple window); 4 a
-	 * donation of ints[0] gold buys reputation (no store needed; result: the increase).
+	 * store's cure ints[0] on actors[0], cast by the owner if ints[1], paid (the temple window);
+	 * 4 a donation of ints[0] gold, paid, buys reputation (no store needed; result: the
+	 * increase); 5 a trade by actors[0], StoreActionFlags ints[1]: the selection bought, sold or
+	 * identified, or store item ints[0] stolen (the roll is the applier's), priced and paid here
+	 * (CommandDetail::StoreItemPrice; result: ASI_SUCCESS, ASI_PARTIAL for a theft without room,
+	 * else ASI_FAILED); 6 drink ints[0] for actors[0], paid; 7 room ints[0] rented, paid.
+	 * Peers: see CheckPeerCommand (no unpaid trades, no StealFailed).
 	 */
 	StoreItem = 25,
-	/** Party gold changes by ints[0]; feedback if ints[1]. */
+	/** Party gold changes by ints[0]; feedback if ints[1]. Host only (peers pay through StoreItem). */
 	PartyGold = 26,
 	/** World-map travel to area resref, entrance text, direction ints[0] (GemRB.CreateMovement). */
 	Travel = 27,
@@ -170,6 +175,49 @@ enum class CommandVerb : uint8_t {
 	 */
 	PlayerSetting = 37,
 
+	// --- the M4 left-overs (branch client-rest, fork/CLIENT.md §10, §11) ----------------------
+
+	/**
+	 * An effect from the GUI on actors[0] (GemRB.ApplyEffect, DispelEffect, RemoveEffects):
+	 * ints[0] is the EffectOp. Apply: text is the opcode name, then optionally "\n" and
+	 * resource 2, resource 3 and the source resref (one per line); resref is resource 1,
+	 * ints[1] parameter 1, ints[2] parameter 2, ints[3] the timing mode. Dispel: text is the
+	 * opcode name, ints[2] parameter 2 (RemoveAllEffectsWithParam). RemoveBySource: every
+	 * effect whose source is resref. From a non-host seat only the GUI's own uses
+	 * (CheckPeerCommand, fork/CLIENT.md §10).
+	 */
+	ApplyEffect = 38,
+	/**
+	 * Spontaneous casting (GemRB.PrepareSpontaneousCast): actors[0]'s memorised resref of book
+	 * type ints[0] is depleted for the known spell text of the same type and level ints[1].
+	 * Result: 1 when it was depleted.
+	 */
+	PrepareSpontaneousCast = 39,
+	/** actors[0] gathers the visible piles at its feet and opens them (GemRB.ConsolidateLoot). */
+	ConsolidateLoot = 40,
+	/**
+	 * A bag of holding as a store for the seat (GemRB.LoadRighthandStore, CloseRighthandStore,
+	 * EnterStore): ints[1] = 1 opens the bag resref that actors[0] carries in inventory slot
+	 * ints[0], beside the open store (ints[2] = 0, the right-hand store) or as the current
+	 * store (ints[2] = 1, the inventory's bag window); ints[1] = 0 closes the seat's
+	 * right-hand bag. Without an actor, ints[2] = 1 opens store resref (host only).
+	 */
+	Bag = 41,
+	/**
+	 * The journal (GemRB.SetJournalEntry): text (UTF-8, at most MaxJournalNote bytes, see
+	 * Game::ValidPlayerNote) becomes a player note in section ints[0], chapter ints[1] (-1
+	 * the current one), with feedback strref ints[2] (-1 none). Without text, strref ints[3]
+	 * is added to section ints[0], or with ints[0] = -1 deleted (host only).
+	 */
+	JournalEntry = 42,
+	/**
+	 * actors[0] leaves the party (GemRB.LeaveParty, the party reform window), first talking
+	 * if ints[0] (2: with its leave-party dialogue file). Host only.
+	 */
+	LeaveParty = 43,
+	/** The cutscene mode ends (GemRB.EndCutSceneMode, the death window). Host only. */
+	EndCutScene = 44,
+
 	Count
 };
 
@@ -185,6 +233,17 @@ enum class ScriptOp : int32_t {
 	SetMapAnimation = 7,
 	Count
 };
+
+/** The operations of CommandVerb::ApplyEffect (serialised in ints[0]; append only). */
+enum class EffectOp : int32_t {
+	Apply = 0,
+	Dispel = 1,
+	RemoveBySource = 2,
+	Count
+};
+
+/** The longest player note of the journal, in UTF-8 bytes. */
+constexpr size_t MaxJournalNote = 1024;
 
 /** Flags of the Action verb (and of the generic part of others). Serialised; append only. */
 namespace CommandFlag {

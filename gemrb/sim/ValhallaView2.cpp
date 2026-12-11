@@ -11,6 +11,7 @@
 #include "ActorMgr.h"
 #include "CharAnimations.h"
 #include "Game.h"
+#include "GameData.h"
 #include "Interface.h"
 #include "Inventory.h"
 #include "Map.h"
@@ -363,6 +364,16 @@ namespace Valhalla {
 				w.U8(e ? e->Section : 0);
 				w.U8(e ? e->Group : 0);
 			}
+			// the player's notes, after the journal (only when there are any: older details stay alike)
+			const auto& notes = game.GetPlayerNotes();
+			if (!notes.empty()) {
+				w.U16(uint16_t(notes.size())); // at most Game::MaxPlayerNotes
+				for (const auto& note : notes) {
+					w.U32(note.first);
+					w.U16(uint16_t(note.second.size())); // at most MaxJournalNote
+					w.Bytes(note.second.data(), note.second.size());
+				}
+			}
 		}
 
 	}
@@ -467,13 +478,22 @@ namespace Valhalla {
 		const Container* box = core->IsContainerInUse() ? core->GetCurrentContainer() : nullptr;
 		const Actor* opener = containerOpener.actor ? game->GetActorByGlobalID(containerOpener.actor) : nullptr;
 		int boxSeat = -1;
-		if (box && opener && containerOpener.target == box->GetGlobalID()) boxSeat = containerOpener.seat;
+		if (box && opener && (containerOpener.target == box->GetGlobalID() || (containerOpener.pile && box->containerType == IE_CONTAINER_PILE && box->GetCurrentArea() == opener->GetCurrentArea()))) {
+			boxSeat = containerOpener.seat;
+		}
 		// the store, for the seat that started the dialogue that opened it (else the first seat)
 		Store* store = core->GetCurrentStore();
 		int storeSeat = -1;
 		if (store) {
 			const Actor* initiator = dialogueInitiator ? game->GetActorByGlobalID(dialogueInitiator) : nullptr;
 			storeSeat = std::max(0, OwnerOf(initiator));
+			// a bag of holding opened as the store: the seat that opened it
+			for (const auto& bag : game->GetOpenBags()) {
+				if (bag.second.inventory && bag.second.store == store->Name && bag.first < config.seats) {
+					storeSeat = bag.first;
+					break;
+				}
+			}
 		}
 		for (uint8_t seat = 0; seat < config.seats; ++seat) {
 			const uint32_t containerSubject = ContainerSubject(seat);
@@ -485,6 +505,14 @@ namespace Valhalla {
 			if (storeSeat == seat || sentDetails.count(storeSubject)) {
 				StoreDetailBytes(storeSeat == seat ? store : nullptr, bytes);
 				SendDetail(storeSubject, DetailKind::Store, std::move(bytes), seat);
+			}
+			// the seat's bag beside the store (stores are cached: a lookup)
+			const Game::OpenBag* bag = game->GetOpenBag(seat);
+			Store* bagStore = bag && !bag->inventory ? gamedata->GetStore(bag->store) : nullptr;
+			const uint32_t bagSubject = BagSubject(seat);
+			if (bagStore || sentDetails.count(bagSubject)) {
+				StoreDetailBytes(bagStore, bytes);
+				SendDetail(bagSubject, DetailKind::Store, std::move(bytes), seat);
 			}
 		}
 	}

@@ -9,11 +9,15 @@
 #define COMMANDVERBS_H
 
 #include "Command.h"
+#include "Store.h"
+
+#include <array>
 
 namespace GemRB {
 
 class Actor;
 class Game;
+class Item;
 class Scriptable;
 
 namespace CommandDetail {
@@ -41,12 +45,76 @@ namespace CommandDetail {
 	int ApplyContainerItem(Game& game, const Command& cmd, bool& applied);
 	int ApplyStoreItem(Game& game, const Command& cmd, bool& applied);
 	int PredictItemCommand(const Game& game, const Command& cmd);
+	/** Bag's arguments (a bag of holding the actor carries; host: any store); peers keep other stores open. */
+	bool CheckBag(const Game& game, const Command& cmd, bool host, std::string* reason);
+	bool ApplyBag(Game& game, const Command& cmd);
+	/** The store window closed (LeaveStore): the bag windows and the right-hand bags close too. */
+	void CloseBags(Game& game, const ResRef& store);
+	/** StoreItem from a peer: the open store and the seat's own right-hand bag only. */
+	bool CheckPeerStoreItem(const Game& game, const Command& cmd, std::string* reason);
+
+	// the store rules the server applies (GUISTORE.py's, moved so that peers cannot set the prices)
+	constexpr size_t StoreButtonCount = 7;
+	using StoreButtonList = std::array<StoreActionType, StoreButtonCount>;
+	/** The store window's buttons for a store type, in order (Optional ones depend on the store's flags). */
+	GEM_EXPORT const StoreButtonList& StoreButtons(StoreType type);
+	/** The store flag that enables an optional button. */
+	GEM_EXPORT StoreActionFlags StoreButtonBit(StoreActionType action);
+	/** Whether the store's window offers action (a button of its type that its flags allow). */
+	GEM_EXPORT bool StoreOffers(const Store& store, StoreActionType action);
+	/**
+	 * GemRB.IsValidStoreItem: what may be done with an item; type 0 is actor's GUI inventory
+	 * slot, 1 the store's item, 2 the right-hand store's (rhstore) item. None if there is no item.
+	 */
+	GEM_EXPORT StoreActionFlags StoreItemActions(const Store& store, const Store* rhstore, const Actor& actor, int slot, int type);
+	/**
+	 * GUISTORE.GetRealPrice: what one item (usages: its first charge counter) costs when the
+	 * store sells it, or fetches when the store buys it (storeBuys), bartered by the party.
+	 */
+	GEM_EXPORT int StoreItemPrice(const Game& game, const Store& store, const Actor& actor, const Item& item, ieWord usages, bool storeBuys);
+	/** GUISTORE.GetRealCurePrice: the price of the store's cure for patient; -1 if there is no such cure. */
+	GEM_EXPORT int StoreCurePrice(const Store& store, size_t cure, const Actor& patient);
+
+	// CommandGame.cpp
+	/** JournalEntry from a peer: a valid note, section, chapter and feedback; strrefs are host only. */
+	bool CheckPeerJournalEntry(const Game& game, const Command& cmd, std::string* reason);
+	bool ApplyJournalEntry(Game& game, const Command& cmd);
+	bool ApplyLeaveParty(Game& game, const Command& cmd);
+	bool ApplyEndCutScene(const Command& cmd);
 	/** The GUI's dragged item shows what the local seat holds. */
 	void ShowHeldItem(const Game& game);
 
 	// CommandPeer.cpp
 	/** The action name of a script action text ("MoveToPoint([1.2])" → "MoveToPoint"). */
 	std::string ActionName(const std::string& text);
+
+	// CommandEffects.cpp (fork/CLIENT.md §10: the GUI's effects, spontaneous casting, loot)
+	/** A resource name of 1-8 plain characters (no path, no separators). */
+	GEM_EXPORT bool PlainResRef(const std::string& name);
+	GEM_EXPORT bool PlainResRef(const ResRef& name);
+	/** ApplyEffect's text: the opcode name and up to three more resrefs (resource 2, 3, source). */
+	struct EffectText {
+		std::string opcode;
+		ResRef resource2;
+		ResRef resource3;
+		ResRef source;
+	};
+	GEM_EXPORT bool ParseEffectText(const std::string& text, EffectText& out);
+	GEM_EXPORT std::string MakeEffectText(const std::string& opcode, const ResRef& resource2, const ResRef& resource3, const ResRef& source);
+	int ApplyEffectCommand(Game& game, const Command& cmd, bool& applied);
+	/**
+	 * The peer rules of the GUI's effects (ApplyEffect) and of the spells the GUI applies
+	 * (ApplySpell: innates the actor has, HLAs and class abilities it is entitled to).
+	 * earlier: the parts of the same batch before this one (a prerequisite HLA picked in the
+	 * same level-up), or nullptr.
+	 */
+	bool CheckPeerEffect(const Game& game, const Command& cmd, const std::vector<Command>* earlier, std::string* reason);
+	bool CheckPeerApplySpell(const Game& game, const Command& cmd, const std::vector<Command>* earlier, std::string* reason);
+	/** PrepareSpontaneousCast's arguments: a ready memorisation of resref, text known at its level. */
+	bool CheckSpontaneousCast(const Game& game, const Command& cmd, std::string* reason);
+	int ApplyPrepareSpontaneousCast(Game& game, const Command& cmd, bool& applied);
+	int PredictPrepareSpontaneousCast(const Game& game, const Command& cmd);
+	bool ApplyConsolidateLoot(Game& game, const Command& cmd);
 }
 
 }

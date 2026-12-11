@@ -280,10 +280,11 @@ TEST_F(ValhallaViewV2Test, DetailsArriveCompleteAndOnlyWhenChanged)
 
 	// a command changing a stat: that member's detail follows on the same tick, version 2
 	const ieDword pc1 = PC(server, 1);
-	Command setStr(CommandVerb::SetStat);
-	setStr.actors = { pc1 };
-	setStr.ints = { IE_STR, 17, 0, 0 };
-	Send(server, 1, { setStr });
+	// (one a peer may set: a racial enemy, as the level-up window does)
+	Command setStat(CommandVerb::SetStat);
+	setStat.actors = { pc1 };
+	setStat.ints = { IE_HATEDRACE, 17, 0, 0 };
+	Send(server, 1, { setStat });
 	server.HostTick();
 	std::vector<Valhalla::DetailBlob> changed = Details(server, assembler);
 	ASSERT_EQ(changed.size(), 1u);
@@ -291,7 +292,7 @@ TEST_F(ValhallaViewV2Test, DetailsArriveCompleteAndOnlyWhenChanged)
 	EXPECT_EQ(changed[0].version, 2u);
 	Valhalla::ActorDetail detail;
 	ASSERT_TRUE(Valhalla::DecodeActorDetail(changed[0].bytes, detail));
-	EXPECT_EQ(detail.modified[IE_STR], 17u);
+	EXPECT_EQ(detail.modified[IE_HATEDRACE], 17u);
 
 	// what a client does with it: the CHR imports into an actor with the same sheet
 	auto am = GetImporter<ActorMgr>(IE_CRE_CLASS_ID);
@@ -302,7 +303,7 @@ TEST_F(ValhallaViewV2Test, DetailsArriveCompleteAndOnlyWhenChanged)
 	std::unique_ptr<Actor> imported(am->GetActor(1));
 	ASSERT_TRUE(imported);
 	const Actor* original = server.GetGame()->GetPC(1, false);
-	EXPECT_EQ(imported->GetBase(IE_STR), 17u);
+	EXPECT_EQ(imported->GetBase(IE_HATEDRACE), 17u);
 	EXPECT_EQ(imported->GetBase(IE_MAXHITPOINTS), original->GetBase(IE_MAXHITPOINTS));
 	EXPECT_EQ(imported->inventory.GetSlotCount(), original->inventory.GetSlotCount());
 	EXPECT_EQ(imported->GetShortName(), original->GetShortName());
