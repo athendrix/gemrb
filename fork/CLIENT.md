@@ -1,0 +1,365 @@
+# The client: presentation from views and events (S5, client side)
+
+Stage S5 of [ARCHITECTURE.md](ARCHITECTURE.md) split the simulation off as a headless session server
+([VALHALLA.md](VALHALLA.md)): seat commands in, per-seat views and events out. This document designs the other
+half: a GemRB build that **draws the game and runs the UI from views and events** and never reads the server's
+objects. Status of each part is at the end (Status).
+
+Goals, in the user's words: the split should be fast "even on lower end devices", particularly as WebAssembly; the
+simulation stays small and lean and "the visuals derive from it".
+
+## 1. Shape
+
+```
+             commands (S3 wire format)                       views (latest wins) + events (reliable)
+ input ─► GameControl / GUIScript ─► client Game's queue ─► link ─► server (Valhalla::Server) ─► link ─►
+                     ▲                                                                              │
+                     │ reads (unchanged code)                                                       ▼
+            client Game / Map / Actors  ◄──── ClientPresenter ◄──── ClientWorld (decoded mirror) ◄──┘
+            (presentation copies; never ticked)   (engine glue)        (engine-free; tested)
+```
+
+- **Server**: `Valhalla::Server` as today (gemrb/sim), plus view v2 and the detail channel (§4, §5).
+- **Link** (`gemrb/client/ClientLink.h`): how bytes travel. Three implementations:
+  - Valhalla client imports (`view_read`, `event_recv`, `command_send`; SPEC §20.1) for `client.wasm`;
+  - the core/Net TCP transport (`SocketTransport`, reused as is) for a native `gemrb-server` / `gemrb-client` pair,
+    with our own framing (§3);
+  - an in-process loopback (`LoopbackTransport`) for tests.
+- **ClientWorld** (`gemrb/client/ClientWorld.*`, no engine dependency): the decoded mirror. It applies views (full
+  or delta), reassembles details, queues events, and answers "where is actor X at render time t" (interpolation,
+  §7). It can be compared field by field with the server's views; that is the automated check of M3.
+- **ClientPresenter** (`gemrb/client/ClientPresenter.*`, engine glue): turns the ClientWorld into ordinary GemRB
+  objects: a **presentation-only `Game`** whose `Map` is loaded from the local game files and whose `Actor`s,
+  doors, containers and projectiles are created and updated from the mirror. The existing renderer
+  (`GameControl` → `Map::DrawMap`), `GameControl`'s input handling and the GUI scripts then run on it
+  **unchanged**: they read `core->GetGame()`, which in a client is this mirror.
+- **Commands**: the GUI already produces commands (S3). In a client the mirror `Game`'s queue is marked
+  networked and is never applied: each frame the presenter takes what the GUI submitted and sends it over the link.
+
+### Why a mirror made of real engine objects
+
+The renderer, `GameControl` and ~290 `GemRB.*` functions all read `Game`/`Map`/`Actor`. Rewriting them against a
+new data model would touch most of the GUI. Populating the same classes from views changes almost nothing in the
+readers: the work moves to (a) carrying enough state in views/details and (b) keeping simulation code from running
+on the mirror. (b) is cheap: the mirror is never ticked (`Interface::GameLoop()` skips `Game::SimulationTick()` in
+client mode), so scripts, effects, AI, pathfinding and the RNG never run on it; the presenter writes only
+presentation fields (position, orientation, stance, stance clock, appearance) and imported details.
+
+### One process or two; single player
+
+GemRB has process-wide singletons (`core`, `gamedata`, the `Scriptable` global ID counter, the active `Game`):
+two `Game`s in one process would share them, and the server's deterministic global IDs restart per game. A server
+and a client therefore **run in separate processes** (or separate wasm instances, which is Valhalla's model: two
+modules). **Single player keeps the current direct path** (`Interface` + `Game` + `SimulationTick()` in one
+process), which already goes through commands (S3) and is the reference behaviour; the client mode is chosen by
+configuration (`ClientConnect=host:port`, or being built as `client.wasm`). Running single player as
+server + client in one process would need those singletons made per-instance; not worth it while the direct path
+is equivalent and faster (no encode/decode).
+
+## 2. Valhalla client ABI, as used
+
+Valhalla's client module (SPEC §20.1, `guest/sdk-c/valhalla.h`, re-read at `e4924fa`): exports `valhalla_init`,
+`valhalla_update` (60 Hz: read input, `command_send`), `valhalla_render` (draw, `fb_present` RGBA8; no state
+change). Imports: `view_read`/`view_tick` (latest view), `event_recv` (reliable ordered, ≤ 1024 bytes each, ≤ 1024
+pending), `command_send` (≤ `command_max`, latest call per tick wins), `input`/`pointer`/`keys`/`touches`,
+`display_size` (adaptive ROMs; clients may call it in update), `sound_load` (WAV, init only)/`sound_play`/
+`audio_stream_track`/`listener_set`, `asset_*` and the read-only WASI file view of the ROM (§19.2: `path_open`,
+`fd_read`, `fd_readdir` on the ROM root: the game files can be read with ordinary file I/O). There is **no CPython**
+in Valhalla; its SDL2 layer (§19.9) targets single-module ROMs (main loop under Asyncify or SDL3-style callbacks).
+
+Limits that shape the design: `view_max` ≤ 131072 bytes per player and tick (manifest default 4096: set it),
+latest wins; events ≤ 1024 bytes, ≤ 1024 per server tick, ≤ 1024 pending in a client; `command_max` ≤ 1024 bytes
+per player and tick (default 64), one `command_send` per tick, latest wins. `requirements.tick_hz` (1..1000) is
+**one rate for the server tick and the client's update**; render follows the display. Clocks (WASI and
+`wallclock`) advance only per tick (§10.3, §19.2), so a client cannot measure time inside a tick.
+
+Consequences:
+- **Tick rate**: the manifest uses `tick_hz = 60` with `ValhallaTicksPerSimTick = 4` (as the server already
+  defaults to). Then the client's `valhalla_update` runs at 60 Hz, and interpolation (§7) counts host ticks since
+  the last view (`frame()`, 0..3 → alpha 0, ¼, ½, ¾) instead of reading a clock: smooth 60 fps movement, fully
+  determined by the tick counter. With `tick_hz = 15` the client would update at 15 Hz and could not interpolate
+  (no clock between ticks); not recommended. Manifests set `features.real_time = false` and `rom.abi = "0.1"`.
+- **No blocking main loop**: the runtime enables wasm exception handling (exnref), which Binaryen's Asyncify does
+  not support, and GemRB needs exceptions. So GemRB's main loop body (`Interface::Main()`'s `do { … }`) is split
+  into a callable per-frame step (`Interface::RunFrame()`); native keeps its loop around it, `client.wasm` calls it
+  from `valhalla_update` (input, link, presenter) and `valhalla_render` (draw, present).
+- `client.wasm` exports the three functions itself; `valhalla_update` drains `event_recv`, reads `view_read` when
+  `view_tick` changed, and sends the frame's commands as one `SerializeCommands()` list (≤ 64 commands, ≤
+  `command_max`; more wait for the next tick: commands are latest-wins per tick, so the client must not call
+  `command_send` twice in one update).
+- Rendering: GemRB's video drivers are SDL. For wasm the plan is a small **`ValhallaVideo`** driver: GemRB's
+  software blitters into an RGBA buffer in scratch memory, presented with `fb_present`; input from
+  `pointer`/`keys`/`input` (pad → controller mode, CONTROLLER.md). This avoids building SDL2 + Asyncify for a client
+  that already has a per-tick entry point. Valhalla's SDL2 layer (`ports/sdl`: SDL 2.32.8, image, mixer) was
+  considered and not used as is: it has no session glue (`view_read`/`event_recv`/`command_send`), hard-codes a
+  60 Hz tick (`vh_audio.c` `TICK_FRAMES`, `vh_timer.c`), uses a fixed window of `logical_size`, and its
+  `make-rom.sh` builds C++ with `-fno-exceptions` (GemRB needs exceptions); it would need those changed in a copy
+  (the valhalla repo is read-only here).
+- GUI scripts need CPython for WASI (not part of Valhalla; a guest-side library compiled into the ROM). Until it
+  exists the wasm client runs **without GUIScript**: the map, actors, overhead text, selection and mouse/pad
+  commands through `GameControl` (which works without Python since S5's `StartGameControl()`), no windows.
+- Audio: `sound_play` needs WAVs loaded at init; GemRB's sounds are ACM/WAV resources inside BIFs. The interim is
+  `audio_stream_track` with GemRB's own mixer output (a null-thread audio driver that mixes per update).
+
+## 3. Native link protocol (TCP)
+
+For `gemrb-server`/`gemrb-client` over core/Net's `SocketTransport` (message framing, ≤ 1 MiB per message,
+TCP_NODELAY). Each message is a type byte then fields, little-endian, decoded bounds-checked like NetMessage:
+
+| type | direction | fields |
+|---|---|---|
+| `C` hello | client → server | magic `GRBC`, protocol version u16, requested seat u8 (255 any), view versions supported (bitmask u8) |
+| `W` welcome | server → client | seat u8, seats u8, view version u8, host ticks per sim tick u8, session seed u64 |
+| `V` view | server → client | tick u32, base tick u32 (0 = key view), raw length u32, payload: the view, or `ViewDelta` against the base (§4.4) |
+| `E` events | server → client | the tick's events for this seat, each u16 length + bytes (the Valhalla event format) |
+| `K` commands | client → server | a `SerializeCommands()` list (the same bytes `command_send` would carry) |
+| `A` ack | client → server | the newest view tick the client holds (the server's next delta base) |
+| `B` bye | either | reason text |
+
+The server keeps the last 32 views per seat; a view whose base is unknown to the client is answered by `A` with
+tick 0, which makes the next view a key view. Details travel as ordinary events (§5), so TCP and Valhalla carry
+them alike.
+
+## 4. View version 2
+
+Design rules, for low-end devices and for Valhalla's host transport, which already sends each view as
+`LZ4(view XOR last acknowledged view)` (SPEC §20.8):
+
+1. **Fixed-size records in a stable order** (by area order, then the area's actor order, which is the hash order):
+   unchanged state XORs to zeros and compresses to almost nothing; a moving actor changes 4 bytes.
+2. **Quantise** what has more precision than the client can use: positions to u16 (IE areas are < 65536 px), HP to
+   i16, stance clock to u16 (clamped: the client only needs it for one-shot stances, a few seconds), orientation u8.
+3. **Only what the seat may see**: non-party actors only where the party sees them, by the same rule the renderer
+   uses (`IsExplored(pos) && IsActorSeen(actor)`, i.e. the party's shared fog, computed by the tick); doors and
+   containers always (static, cheap after XOR); projectiles and visual effects in the seat's areas.
+4. **Appearance in the record**: everything drawing needs (colours, armour level, weapon/shield/helmet animation
+   refs, translucency) so a client never needs the CRE to draw an actor; the full character sheet goes to the
+   detail channel (§5), only for party members.
+5. **Versioned**: `ValhallaViewVersion=1|2` (default 2); `DecodeView()` reads both; v1 stays as documented.
+
+### 4.1 Header (48 bytes)
+
+| offset | field |
+|---|---|
+| 0 | magic `GRBV` (u32 0x56425247) |
+| 4 | u16 version (2), u16 header size (48) |
+| 8 | u32 total length |
+| 12 | u32 simulation tick, u32 game time |
+| 20 | u64 state hash |
+| 28 | u8 seat, u8 flags (1 paused, 2 cutscene, 4 dialogue, 8 truncated), u8 area count, u8 party size |
+| 32 | u32 party gold |
+| 36 | u8 host ticks per sim tick, u8 seats, u16 section flags (1: fog of the camera area follows the areas) |
+| 40 | u32 the newest sequence number of this seat's commands applied so far (+1; 0 none) |
+| 44 | i16 reputation (×10 as the game keeps it), u16 reserved |
+
+Then the party: 16 bytes per member, as v1.
+
+### 4.2 Areas
+
+Per area a 24-byte header: char[8] name, u16 counts of actors, doors, containers, projectiles, visual effects
+and area-animation states, u16 reserved ×2. Then the records:
+
+| record | bytes | fields |
+|---|---|---|
+| actor | 48 | u32 ID, u16 x, u16 y, u8 orientation, u8 stance, u16 animation ID, i16 HP, i16 max HP, u32 state (`IE_STATE_ID`), u32 short name strref, u8 EA, u8 party slot (255), u8 flags (v1's), u8 armour level, u16 stance ticks (clamped), u8 colours[7] (`IE_COLORS`…, the palette ranges), u8 translucency (`IE_TRANSLUCENT`), char[2] weapon ref, char[2] offhand (shield) ref, char[2] helmet ref, u8 weapon type (`IE_ANI_WEAPON_*`), u8 visual flags (1 avatar removed, 2 invisible/hidden by `IE_AVATARREMOVAL` or state, 4 has overhead text), u8 reserved ×2 |
+| door | 12 | as v1 |
+| container | 44 | u32 ID, u16 index, u16 type, u16 x, u16 y, u32 flags, u16 item count, u16 reserved, char[8] ×3 the first three items (a pile's ground icons) |
+| projectile | 32 | char[8] name, u16 type, u8 orientation, u8 phase, u32 caster, u32 target, u16 x, u16 y, i16 z, u16 destination x, u16 destination y, u16 travel ticks |
+| visual effect | 24 | u32 owner actor ID (0: the area), char[8] resource, u16 x, u16 y, i16 z, u8 phase, u8 flags (1 VEF, 2 static), u16 phase ticks, u16 reserved |
+| area animation | 2 | u16 flags of the area's animation i (`AreaAnimation::Flags`: active, …), in the area's order |
+
+**Fog** (section flag 1, camera area only): u16 width, u16 height (in fog cells), then the explored bitmap and the
+visible bitmap, ⌈w·h/8⌉ bytes each. A BG2 town area is ~160×120 cells: 2 × 2.4 KB, all zeros after XOR unless the
+party moves into new ground. The client does not recompute fog (the explored history lives on the server).
+
+Size: header 48 + party 6×16 + area 24 + 30 actors × 48 + 20 doors × 12 + 10 containers × 44 + fog ≈ 7.5 KB for a
+busy area: far inside `view_max` (64 KiB default).
+
+### 4.3 What the record does not carry
+
+Pixel-exact walk interpolation (the client interpolates, §7), animation frames of looping stances and area
+animations (cosmetic, wall clock, as today), overhead text and sounds (events), selection circles' colours
+(derived from EA and selection), portraits and names beyond the strref (static data and details).
+
+### 4.4 Deltas (native link)
+
+`ViewDelta`: the view XOR the base view (the shorter one zero-padded to the new length), then runs coded as
+`varint zeros, varint literal count, literal bytes`, repeated; header: u32 new length, u32 base length. Decoding
+checks every run against both lengths and refuses output beyond `ValhallaViewMax`. Deterministic and allocation
+free on the hot path (the output buffer is reused). Valhalla's host placement does the same with LZ4, so `client.wasm`
+always reads whole views; only the native link uses `ViewDelta`.
+
+## 5. The detail channel
+
+What the UI needs beyond the view, for **party members** (the whole party, to every seat: seats may look at each
+other's sheets, only owners may change them): inventory, spellbook (known, memorisable, memorised), stats (base and
+modified), effects (portrait icons, the record screen), PC stats (quick slots, kill counts, portraits, sound set),
+and game-wide values (reputation, journal, formation, chapter).
+
+- **Carrier**: events (reliable, ordered: Valhalla's `event_send`, the native link's `E` messages), type 32
+  `Detail`, chunked to ≤ 1024 bytes: u32 subject (actor ID; 0 the game), u32 version, u16 chunk, u16 chunks, u32
+  total length, u8 kind, payload. Reliable and ordered, so a client needs no acknowledgement: it reassembles in
+  order and drops an incomplete version when a newer chunk 0 arrives. Bounded (≤ 256 KiB, ≤ 256 chunks).
+- **Kind 1, party member**: the actor as a CRE (`ActorMgr::PutActor`, the format saves use: base stats,
+  inventory, spellbook, effects, portraits, scripts), then the 256 modified stats (u32 each, so the client shows the
+  server's values instead of re-running effects), then the PC stats the CRE lacks (quick weapon/spell/item slots,
+  quick spell types). The client imports it with `ActorMgr::GetActor()` into the presentation actor.
+- **Kind 2, game**: reputation, formation, journal entries, the chapter variable, party gold (also in the view).
+- **When**: a party member's detail is rebuilt when a command naming it applied this tick, and otherwise one party
+  member per tick round robin; it is sent only if its bytes differ from the last ones sent (the server keeps the
+  last sent bytes per subject). A new or reconnected seat gets everything.
+- **Cost**: one CRE export per tick (~2–6 KB), nothing on the wire when unchanged.
+- Containers, stores and dialogue: a container's contents follow as kind 3 when a party member opens it (the
+  `UseContainer` action); stores as kind 4 (the STO); dialogue is already events (5–7).
+
+## 6. Client world and presenter
+
+### ClientWorld (data)
+
+Per seat: the last view (decoded), the previous one (for interpolation), receive time of each, the pending events,
+and the details reassembled per subject. API: `ApplyView(bytes)`, `ApplyViewDelta(bytes)`, `ApplyEvent(bytes)`,
+`Actor(id)`, `Interpolated(id, alpha)`, `TakeEvents()`, `Detail(subject)`. Every input is untrusted: decoding
+reuses the bounds-checked `DecodeView`/`DecodeEvent`, and a malformed input leaves the world unchanged.
+
+### ClientPresenter (engine objects)
+
+- **Game**: `new Game()` set as `core`'s game, `commands.networked = true`, never ticked. The `Scriptable` ID
+  counter is moved to a high range (`0x40000000`) at start so locally created objects (the map, info points,
+  doors and containers before their IDs are known) never collide with server IDs; presentation actors get **the
+  server's global ID**, so commands built from them by `GameControl` name the right actors and
+  `GetActorByGlobalID()` works.
+- **Areas**: on the camera area's name changing (view, or `AreaChange` event) the presenter loads the area from
+  local files (`Game::GetMap(name, true)`) and **removes the ARE's own actors**: actors come only from views.
+  Doors are matched by index (same ARE, same order) and take the server's ID and open state; containers by index
+  on first sight, piles created at runtime are added at their position (`Map::AddContainer`) with the record's
+  items for ground icons.
+- **Actors**: created on first sight with the record's animation ID and appearance (`Actor::SetBase` of the colour
+  stats, `SetAnimationID`, weapon/offhand/helmet refs, armour level), joined to the party in their party slot,
+  removed when they leave the view. Each frame: interpolated position, orientation, stance (`SetStanceDirect`)
+  and stance clock (`SetStanceTicks`) from the mirror, so `Actor::AdvanceAnimations()` shows the same one-shot
+  frames as the simulation (S2) and looping stances advance by the wall clock as before.
+- **Details**: imported CRE → a fresh `Actor` whose inventory, spellbook, effects and stats replace the
+  presentation actor's (`Actor` swap in party slot and map, between frames, keeping position and ID); then the
+  server's modified stats are written over the recomputed ones.
+- **Projectiles** and **visual effects**: created from the PRO/VVC/VEF resource on first sight, keyed by
+  (owner, resource, index), positioned from the records each tick, dropped when gone (no simulation phase logic on
+  the client: the record's phase and clock drive the frame).
+- **Map queues**: the presenter calls `Map::GenerateQueues()`/`SortQueues()` after updating actors (the tick did
+  this on the server), and sets the explored/visible bitmaps from the fog section.
+
+### What must not run on the mirror
+
+`Game::SimulationTick()`, `Map::UpdateScripts()`, effect application (`RefreshEffects` is called once on import,
+then replaced by the server's modified stats), `Actor::UpdateActorState()`, pathfinding, `GameControl` side
+effects that are not commands (none left after S3 except presentation: selection, camera, cursor). A debug guard
+(`ClientMode` + `SimulationWriteGuard` armed) can flag writes in a test run.
+
+## 7. Interpolation
+
+Views arrive at 15 Hz; the screen runs at 60 Hz (Valhalla) or the display rate (native). The client draws at
+**render time = latest view time − one tick + elapsed**: positions are linear between the previous and the latest
+record (`alpha` = elapsed / tick length, clamped to [0, 1]; under Valhalla elapsed is counted in host ticks
+since the view, natively in milliseconds), so movement is smooth at the cost of one tick (67 ms)
+of display delay. Exceptions: an actor whose step exceeds a jump threshold (teleports, area entry: more than
+2 × the fastest walk per tick), new actors, and paused views (alpha held) snap. Orientation, stance and the stance
+clock switch with the latest record (one-shot stance frames change at ≤ 15 fps anyway). Projectiles interpolate
+the same way; the camera follows interpolated positions. Commands are built from what is drawn (interpolated
+points are only cosmetic; a click's map point is the same on any client).
+
+## 8. Events
+
+| event | client action |
+|---|---|
+| 1 sound, 2 speech | `core->GetAudioPlayback()` (positional when flagged), the speech channel for 2 |
+| 3 text | `displaymsg` into the message window (GemRB markup kept) |
+| 4 overhead text | `Scriptable::overHeadText` on the presentation actor/door/container with that ID (or at the point) |
+| 5 dialogue open, 6 state, 7 close | a client-side dialogue view: the message window shows the state's text and the choices; picking one sends `DialogChoose(serial, index)`; close restores the windows |
+| 16 area change | load the new camera area (§6) |
+| 17 command rejected | log; the message window in debug builds |
+| 18 events dropped | log |
+| 32 detail | reassemble, then import (§5) |
+
+## 9. UI state: where each window reads from
+
+| UI | needs | source |
+|---|---|---|
+| portraits, HP bars, party order, selection | party slots, HP, state flags, portrait resref | view (party + actor records); portrait names from details |
+| action bar, radial menu | quick weapon/spell/item slots, innates, modal state, equipped weapon | details (kind 1) + view (state) |
+| inventory | slots, items, charges, flags, held item, encumbrance | details; item definitions (ITM) from local files |
+| spellbook / priest scroll | known, memorisable, memorised | details; spell definitions (SPL) locally |
+| record screen, level-up | base/modified stats, class levels, XP, proficiencies, effects | details; tables locally |
+| journal | entries | details (kind 2); text from TLK locally |
+| dialogue | text, options, serial | events 5–7 |
+| containers, stores | contents, prices | details kind 3/4 |
+| map, world map | area visited flags, map notes | details kind 2 (world map status), view (fog) |
+| options, save/load | local config; saving is a server operation | local / a future server verb |
+
+Static data (2DA tables, TLK strings, ITM/SPL/BAM/portrait images, WED/TIS/ARE geometry) is always read locally
+from the client's copy of the game; views and details only carry what changes.
+
+## 10. Commands from the UI
+
+Every mutator already produces a `Command` (S3; ARCHITECTURE.md lists them). In a client:
+- `Game::SubmitCommand()` queues into the mirror's `CommandQueue` (networked); the presenter drains it each frame
+  into the link (Valhalla: one `command_send` per update; native: a `K` message);
+- `Game::RunCommand()` (GUI-synchronous verbs) returns `PredictCommand()`'s answer on the mirror, as in lockstep
+  networked play, and the GUI refreshes when the detail arrives (`EF_COMMANDS`/`CommandsApplied` is raised by
+  the presenter after importing a detail);
+- verbs that apply locally without a game (chargen) are not available in a client (a "join with this
+  character" command is future work, as for lockstep).
+
+## 11. Inventory: direct reads of simulation objects
+
+All of these read `core->GetGame()` and its maps and actors. With the presenter they read the **mirror**, so the
+code stays; the table says what the mirror must hold for each to be right.
+
+### GUIScript (`plugins/GUIScript/GUIScript.cpp`, 290 functions)
+
+| group | functions | replaced by |
+|---|---|---|
+| GUI, tables, strings, sprites, sound, config, save listing | `Button_*`, `Control_*`, `View_*`, `Window_*`, `TextArea_*`, `Table_*`, `Symbol_*`, `Load*`, `Get/SetVar`, `GetString`, `GetSprite`, `PlaySound`, `PlayMovie`, `SaveGame_Get*`, `GetSaveGames`, `SetGamma`, `UpdateVolume`, … (~120) | local only, unchanged |
+| party, selection, camera | `GetPartySize`, `GameGetFirstSelected*`, `GameIsPCSelected`, `GetSelected*`, `GameSelectPC*`, `GameControl*`, `GetCurrentArea`, `GetGameTime`, `GameGetPartyGold`, `GameGetReputation`, `GameGetFormation`, `GetPlayerPortrait`, `GetPlayerName`, `GetPlayerStates`, `GetModalState` | view (party, actor records, header) + details for names/portraits; selection is local seat state |
+| stats, record screen | `GetPlayerStat`, `GetPCStats`, `GetPlayerLevel`, `GetAbilityBonus`, `GetCombatDetails`, `GetDamageReduction`, `GetSpellFailure`, `GetClassLevels5e`, `CheckClassLevel5e`, `HasFeat`, `GetMultiClassPenalty`, `CheckFeatCondition`, `GetEffects`, `CountEffects`, `GetPlayerString/Sound/Script`, `GetPlayerActionRow`, `IsDualWielding`, `GetMaxEncumbrance`, `VerbalConstant` | details kind 1 (CRE + modified stats + PC stats) |
+| inventory | `GetSlotItem`, `GetSlots`, `GetSlotType`, `GetInventoryInfo`, `GetEquipmentInfo`, `GetEquippedQuickSlot`, `GetEquippedAmmunition`, `FindItem`, `HasSpecialItem`, `CanUseItemType`, `GetItem` (ITM: local), `IsDraggingItem` | details kind 1; the held item from the seat's details |
+| spellbook | `GetKnownSpell(sCount)`, `GetMemorizedSpell(sCount)`, `GetMemorizableSpellsCount`, `CountSpells`, `GetSpelldata(Index)`, `GetSpell` (SPL: local), `CheckSpecialSpell`, `HasSpecialSpell`, `GetSpellCastOn` | details kind 1 |
+| containers, stores | `GetContainer`, `GetContainerItem`, `GetStore*`, `FindStoreItem`, `IsValidStoreItem` | details kind 3/4 |
+| journal, world, variables | `GetJournalEntry`, `GetJournalSize`, `GetGameVar`, `CheckVar`, `GetAreaInfo`, `WorldMap_GetDestinationArea`, `GetRumour`, `GameIsBeastKnown`, `GetMazeEntry/Header` | details kind 2 (journal, chapter); world map status and the GUI-read globals as kind 2 entries |
+| mutators | everything marked *command* in ARCHITECTURE.md (S3) | commands over the link (§10) |
+| session | `LoadGame`, `SaveGame`, `EnterGame`, `QuitGame`, `CreatePlayer`, `FillPlayerInfo`, chargen setters | not in a client: the server owns the game (future: server verbs, "join with this character") |
+| remaining todo mutators | `ChangeItemFlag`, `RemoveItem`, `CreateItem`, `ConsolidateLoot`, `ChargeSpells`, `SetMemorizableSpellsCount`, `PrepareSpontaneousCast`, `SetTimer`, `MoveToArea`, `UpdateWorldMap`, `AddNewArea`, `SetJournalEntry`, `SetMaze*`, `EndCutSceneMode`, `GameSetScreenFlags`, `ApplyEffect`/`ApplySpell`/… in game | must become commands before they work in a client (in a client they change only the mirror, which the next detail overwrites) |
+
+### GameControl and other C++ GUI code
+
+| reader | what it reads | source in a client |
+|---|---|---|
+| `GameControl::DrawSelf` → `Map::DrawMap` | map tiles, actors (pos, stance, anims), area animations, VVCs, projectiles, piles, fog bitmaps, overhead text, weather | mirror (view records, fog section, events); area geometry locally |
+| `GameControl` hover/targeting (`GetHoverActor`, cursors, `ValidTarget`, highlight) | actor positions, EA, state, door/container/info point shapes, trap flags | view records; geometry locally |
+| `GameControl` click paths | build commands (S3) | unchanged; sent over the link |
+| `DialogHandler` (dialogue) | runs the DLG in the simulation | not on the client: events 5–7 drive a client dialogue view |
+| `PortraitIcons`/portrait window | effects' portrait icons, state flags | details (effects) + view state |
+| `Interface::DraggedItem` | the seat's held item | details (held item) |
+| `MapControl`, `WorldMapControl` | map notes, explored bits, world map | view fog + details kind 2 |
+| `TextArea` (message window) | text events | events 3 |
+
+### Python scripts (`gemrb/GUIScripts`)
+
+The scripts never touch engine objects: every read goes through a `GemRB.*` function above, so their
+classification is the table above. Hot paths to watch: `GUICommonWindows.UpdatePortraitWindow` (per update of every
+portrait), `ActionsWindow.UpdateActionsWindow` (per selection change) and `CommandsApplied` (per applied command).
+
+## 12. Efficiency
+
+Measured before and after in Status. Targets, all equivalent in behaviour:
+- **Client frame**: decode views once per tick (not per frame), interpolate per frame (a few multiplies per
+  visible actor); no per-frame allocation in the presenter (records update existing objects); off-screen actors are
+  not animated beyond their bookkeeping; area loads happen once per area.
+- **Renderer**: profile `Map::DrawMap` and the software blitters; candidates are palette conversions cached per
+  sprite, the common blit (no flags, opaque) as a straight copy, skipping fully fogged tiles, and `-O2`/`-O3`,
+  `wasm-opt -O3` and `-msimd128` for the wasm client.
+- **Server**: view v2 encoding with reserved buffers; one CRE export per tick for details.
+- **Wire**: XOR deltas (native `ViewDelta`, Valhalla's LZ4) on stable fixed-size records.
+
+## Status
+
+- M1 (this document): done.
+- M2–M5: see the sections below as they land.
