@@ -376,7 +376,9 @@ path_t& ResolveCase(path_t& filePath)
 	if (nextItem != path_t::npos) {
 		MutableStringView msv(filePath);
 		ResolveCase(msv, nextItem);
-	} else if (!DirExists(filePath)) { // filePath is a single component
+	} else if (filePath != "." && !DirExists(filePath)) { // filePath is a single component
+		// (not ".": listing "." resolves "." again, forever, where "." itself is inaccessible,
+		// as under WASI without a preopened working directory)
 		// FIXME: we ignore the return value, so this looks like a noop
 #ifdef AMIGA
 		FindMatchInDir("", MutableStringView { filePath });
