@@ -1,0 +1,77 @@
+// SPDX-FileCopyrightText: 2026 Contributors to the GemRB project <https://gemrb.org>
+//
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+// The Valhalla session server ABI (Valhalla docs/SPEC.md §20.1; fork/VALHALLA.md): the imports
+// the server module uses and the exports it defines. The signatures are Valhalla's
+// (guest/sdk-c/valhalla.h); pointers and sizes are i32 in wasm32.
+
+#ifndef SIM_VALHALLAEXPORTS_H
+#define SIM_VALHALLAEXPORTS_H
+
+#include "ValhallaServer.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <string>
+
+#ifdef __wasm__
+	#define VALHALLA_IMPORT(name) __attribute__((import_module("valhalla"), import_name(#name)))
+	#define VALHALLA_EXPORT(name) __attribute__((export_name(#name)))
+#else
+	#define VALHALLA_IMPORT(name)
+	#define VALHALLA_EXPORT(name)
+#endif
+
+extern "C"
+{
+	// host → server (module "valhalla")
+	VALHALLA_IMPORT(log)
+	void vh_log(const char* text, size_t length);
+	VALHALLA_IMPORT(seed)
+	int64_t vh_seed(void);
+	VALHALLA_IMPORT(player_count)
+	int32_t vh_player_count(void);
+	VALHALLA_IMPORT(player_active)
+	int32_t vh_player_active(int32_t player);
+	VALHALLA_IMPORT(command)
+	int32_t vh_command(int32_t player, void* dst, size_t cap);
+	VALHALLA_IMPORT(view_publish)
+	void vh_view_publish(int32_t player, const void* data, size_t length);
+	VALHALLA_IMPORT(event_send)
+	void vh_event_send(int32_t player, const void* data, size_t length);
+	VALHALLA_IMPORT(asset_size)
+	int32_t vh_asset_size(const char* path, size_t length);
+	VALHALLA_IMPORT(asset_read)
+	int32_t vh_asset_read(const char* path, size_t length, void* dst, size_t cap);
+
+	// server → host
+	VALHALLA_EXPORT(valhalla_server_init)
+	void valhalla_server_init(void);
+	VALHALLA_EXPORT(valhalla_server_tick)
+	void valhalla_server_tick(void);
+}
+
+/** The largest server/gemrb.cfg read at init. */
+constexpr int32_t ValhallaMaxConfigSize = 65536;
+/** Valhalla traps on more event_send calls than this in one entry call (MAX_QUEUED_EVENTS). */
+constexpr size_t ValhallaMaxEventsPerCall = 1024;
+
+namespace GemRB {
+namespace Valhalla {
+
+	/** The server behind the exports, once valhalla_server_init() has started it. */
+	Server* ExportedServer();
+
+	/**
+	 * Reads server/gemrb.cfg: KEY = VALUE lines (# comments). The Valhalla* keys configure the
+	 * server (ValhallaTicksPerSimTick, ValhallaViewMax, ValhallaCommandMax, ValhallaHostSeat,
+	 * ValhallaDemoParty, ValhallaAutoUnpause, ValhallaSeed: sets seedGiven); the others are
+	 * engine settings (GamePath, GemRBPath, CachePath...).
+	 */
+	bool ParseServerConfig(const std::string& text, ServerConfig& config, bool& seedGiven, std::string* error);
+
+}
+}
+
+#endif

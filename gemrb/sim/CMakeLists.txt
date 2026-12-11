@@ -27,3 +27,49 @@ IF(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
 		WORKING_DIRECTORY $<TARGET_FILE_DIR:gemrb_core>
 	)
 ENDIF()
+
+# the Valhalla session server around the simulation (fork/VALHALLA.md): the native API
+# (gemrb_valhalla, also linked by the tests), the smoke driver that runs the exports against a
+# fake host, and for wasm32-wasip1 the server module itself (a reactor importing "valhalla")
+ADD_LIBRARY(gemrb_valhalla STATIC ValhallaServer.cpp ValhallaDecode.cpp)
+target_compile_definitions(gemrb_valhalla PRIVATE _USE_MATH_DEFINES)
+TARGET_INCLUDE_DIRECTORIES(gemrb_valhalla PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+IF(NOT STATIC_LINK)
+	TARGET_LINK_LIBRARIES(gemrb_valhalla gemrb_core)
+ENDIF()
+
+FUNCTION(link_valhalla_target target)
+	target_compile_definitions(${target} PRIVATE _USE_MATH_DEFINES)
+	IF(STATIC_LINK)
+		TARGET_LINK_LIBRARIES(${target} gemrb_valhalla -Wl,--whole-archive gemrb_core ${plugins} -Wl,--no-whole-archive ${Iconv_LIBRARY})
+	ELSE()
+		TARGET_LINK_LIBRARIES(${target} gemrb_valhalla gemrb_core)
+	ENDIF()
+	TARGET_LINK_LIBRARIES(${target} Threads::Threads)
+	IF(WIN32)
+		TARGET_LINK_LIBRARIES(${target} shlwapi ws2_32)
+	ENDIF()
+ENDFUNCTION()
+
+ADD_EXECUTABLE(gemrb-valhalla-smoke ValhallaSmoke.cpp ValhallaExports.cpp)
+link_valhalla_target(gemrb-valhalla-smoke)
+
+IF(CMAKE_SYSTEM_NAME STREQUAL "WASI")
+	# server.wasm: no main, the Valhalla imports stay undefined (wasm imports)
+	ADD_EXECUTABLE(gemrb-valhalla-server ValhallaExports.cpp)
+	link_valhalla_target(gemrb-valhalla-server)
+	target_link_options(gemrb-valhalla-server PRIVATE -mexec-model=reactor
+		-Wl,--export=valhalla_server_init,--export=valhalla_server_tick)
+ENDIF()
+
+IF(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
+	FOREACH(scenario party combat)
+		ADD_TEST(NAME gemrb-valhalla-smoke-${scenario}
+			COMMAND gemrb-valhalla-smoke --quiet --scenario ${scenario} -s GameType=demo
+				-s GamePath=${CMAKE_SOURCE_DIR}/demo -s GemRBPath=${CMAKE_SOURCE_DIR}/gemrb
+				-s PluginsPath=${CMAKE_BINARY_DIR}/gemrb/plugins
+				-s CachePath=${CMAKE_CURRENT_BINARY_DIR}/cache-valhalla-${scenario}
+			WORKING_DIRECTORY $<TARGET_FILE_DIR:gemrb_core>
+		)
+	ENDFOREACH()
+ENDIF()

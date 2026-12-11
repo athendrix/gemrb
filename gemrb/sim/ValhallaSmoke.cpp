@@ -1,0 +1,342 @@
+// SPDX-FileCopyrightText: 2026 Contributors to the GemRB project <https://gemrb.org>
+//
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+// gemrb-valhalla-smoke: drives the session server through its Valhalla exports
+// (valhalla_server_init / valhalla_server_tick) with a fake host linked into the same module:
+// the vh_* "imports" are defined here, so natively and under wasmtime the exports run exactly
+// as Valhalla would call them. It plays a golden scenario as seat commands, four host ticks per
+// simulation tick, mixes in garbage input that must be rejected, checks the views and events
+// against Valhalla's limits and the state hashes against the golden table, and prints a digest
+// of everything the server published (equal digests: identical views and events).
+
+#include "Determinism.h"
+#include "GoldenScenarios.h"
+#include "Interface.h"
+#include "StateHash.h"
+#include "ValhallaExports.h"
+
+#include <clocale>
+#include <cstdio>
+#include <cstring>
+#include <fmt/format.h>
+#include <map>
+#include <string>
+#include <vector>
+
+using namespace GemRB;
+
+namespace {
+
+struct FakeHost {
+	int32_t seats = 2;
+	size_t viewMax = 65536;
+	std::string config; // server/gemrb.cfg
+	std::vector<std::vector<uint8_t>> input; // per seat, this host tick
+	std::vector<std::vector<uint8_t>> views; // per seat, latest
+	std::vector<uint64_t> viewTicks; // host tick of the latest view
+	std::vector<std::pair<int32_t, std::vector<uint8_t>>> events; // this host tick's
+	size_t eventCalls = 0;
+	uint64_t hostTick = 0;
+	uint64_t digest = StateHasher::OffsetBasis;
+	std::vector<std::string> traps; // what Valhalla would have trapped on
+	bool trace = false; // print every view and event digest
+
+	void Digest(int32_t player, const void* data, size_t length)
+	{
+		StateHasher h;
+		h.Add64(digest);
+		h.Add64(hostTick);
+		h.AddSigned(player);
+		h.Add64(length);
+		h.AddBytes(data, length);
+		digest = h.Value();
+		if (trace) {
+			StateHasher item;
+			item.AddBytes(data, length);
+			Valhalla::EventData event;
+			std::string what;
+			if (player != -1 || length < Valhalla::ViewHeaderSize) {
+				if (Valhalla::DecodeEvent(static_cast<const uint8_t*>(data), length, event)) {
+					what = fmt::format(" event {} {}{}", int(event.type), event.resource, event.text);
+				}
+			}
+			fmt::print("trace host tick {} player {} bytes {} hash 0x{:016X}{}\n", hostTick, player, length, item.Value(), what);
+		}
+	}
+};
+
+FakeHost host;
+
+}
+
+// the host side of Valhalla's server ABI (SPEC §20.1), with its checks
+extern "C"
+{
+	void vh_log(const char* text, size_t length)
+	{
+		fmt::print(stderr, "[valhalla] {}\n", std::string(text, length));
+	}
+
+	int64_t vh_seed(void)
+	{
+		return int64_t(Determinism::DefaultSeed);
+	}
+
+	int32_t vh_player_count(void)
+	{
+		return host.seats;
+	}
+
+	int32_t vh_player_active(int32_t player)
+	{
+		return player >= 0 && player < host.seats;
+	}
+
+	int32_t vh_command(int32_t player, void* dst, size_t cap)
+	{
+		if (player < 0 || player >= host.seats) return -1;
+		const std::vector<uint8_t>& cmd = host.input[size_t(player)];
+		const size_t n = std::min(cmd.size(), cap);
+		if (n) std::memcpy(dst, cmd.data(), n);
+		return int32_t(cmd.size());
+	}
+
+	void vh_view_publish(int32_t player, const void* data, size_t length)
+	{
+		if (length > host.viewMax) host.traps.push_back(fmt::format("view of {} bytes > view_max", length));
+		if (player < 0 || player >= host.seats) {
+			host.traps.push_back("view_publish: player out of range");
+			return;
+		}
+		const auto* bytes = static_cast<const uint8_t*>(data);
+		host.views[size_t(player)].assign(bytes, bytes + length);
+		host.viewTicks[size_t(player)] = host.hostTick;
+		host.Digest(player, data, length);
+	}
+
+	void vh_event_send(int32_t player, const void* data, size_t length)
+	{
+		if (length > 1024) host.traps.push_back("event_send: events are at most 1024 bytes");
+		if (player < -1 || player >= host.seats) host.traps.push_back("event_send: player out of range");
+		if (++host.eventCalls > 1024) host.traps.push_back("event_send: too many events in one tick");
+		const auto* bytes = static_cast<const uint8_t*>(data);
+		host.events.emplace_back(player, std::vector<uint8_t>(bytes, bytes + length));
+		host.Digest(player, data, length);
+	}
+
+	int32_t vh_asset_size(const char* path, size_t length)
+	{
+		if (std::string(path, length) != "server/gemrb.cfg") return -1;
+		return int32_t(host.config.size());
+	}
+
+	int32_t vh_asset_read(const char* path, size_t length, void* dst, size_t cap)
+	{
+		if (std::string(path, length) != "server/gemrb.cfg") return -1;
+		const size_t n = std::min(host.config.size(), cap);
+		std::memcpy(dst, host.config.data(), n);
+		return int32_t(host.config.size());
+	}
+}
+
+namespace {
+
+void Usage()
+{
+	fmt::print(stderr,
+		   "usage: gemrb-valhalla-smoke [-s KEY=VALUE]... [--scenario party|combat] [--quiet] [--trace]\n"
+		   "  -s, --set KEY=VALUE  a line of the server's server/gemrb.cfg (GamePath, GemRBPath, CachePath...)\n"
+		   "  --scenario NAME      the golden scenario to play through the exports (default: combat)\n"
+		   "  --trace              print a hash of every view and event published\n"
+		   "Exit status 0: every checkpoint matches the golden hashes and the views and events are valid.\n");
+}
+
+std::vector<uint8_t> Serialize(const std::vector<Command>& cmds)
+{
+	return SerializeCommands(cmds);
+}
+
+// garbage a client might send: none of it may reach the simulation
+std::vector<uint8_t> Garbage(unsigned int kind, Game* game, uint8_t seat, bool trusted)
+{
+	switch (kind % 4) {
+		case 0:
+			{
+				// a valid command list cut short
+				std::vector<uint8_t> bytes = Serialize({ Command::Action(game->GetPC(0, false)->GetGlobalID(), "MoveToPoint([100.100])") });
+				bytes.pop_back();
+				return bytes;
+			}
+		case 1:
+			// longer than command_max: the host copies only a part
+			return std::vector<uint8_t>(2000, 0x41);
+		case 2:
+			{
+				// a party member of another seat (only with more than one seat)
+				if (host.seats < 2) return { 0x00 }; // an empty list: nothing
+				const Actor* other = game->GetPC(seat == 0 ? 1 : 0, false);
+				return Serialize({ Command::Action(other->GetGlobalID(), "MoveToPoint([100.100])") });
+			}
+		default:
+			{
+				// a script action no client may send (the trusted host seat may, so not then)
+				if (trusted) return { 0x00 };
+				return Serialize({ Command::Action(game->GetPC(seat, false)->GetGlobalID(), "DestroySelf()") });
+			}
+	}
+}
+
+bool CheckOutputs(Game* game, size_t& rejections)
+{
+	bool ok = true;
+	for (int32_t p = 0; p < host.seats; ++p) {
+		Valhalla::ViewData view;
+		const std::vector<uint8_t>& bytes = host.views[size_t(p)];
+		if (host.viewTicks[size_t(p)] != host.hostTick || !Valhalla::DecodeView(bytes.data(), bytes.size(), view)) {
+			fmt::print(stderr, "host tick {}: no valid view for seat {}\n", host.hostTick, p);
+			return false;
+		}
+		if (view.tick != game->RealTime || view.seat != p || view.areas.empty() || view.party.empty()) {
+			fmt::print(stderr, "host tick {}: seat {}'s view is wrong (tick {}, {} areas)\n", host.hostTick, p, view.tick, view.areas.size());
+			ok = false;
+		}
+		size_t owned = 0;
+		for (const auto& pc : view.party) {
+			owned += (pc.flags & uint8_t(Valhalla::ActorFlag::Owned)) != 0;
+		}
+		if (owned == 0) {
+			fmt::print(stderr, "seat {} owns no party member\n", p);
+			ok = false;
+		}
+	}
+	for (const auto& event : host.events) {
+		Valhalla::EventData decoded;
+		if (!Valhalla::DecodeEvent(event.second.data(), event.second.size(), decoded)) {
+			fmt::print(stderr, "host tick {}: malformed event\n", host.hostTick);
+			ok = false;
+			continue;
+		}
+		if (decoded.type == Valhalla::EventType::CommandRejected) ++rejections;
+	}
+	return ok;
+}
+
+}
+
+int main(int argc, char* argv[])
+{
+	setlocale(LC_ALL, "C");
+	std::string scenario = "combat";
+	bool quiet = false;
+	for (int i = 1; i < argc; ++i) {
+		const std::string arg = argv[i];
+		if ((arg == "-s" || arg == "--set") && i + 1 < argc) {
+			host.config += std::string(argv[++i]) + "\n";
+		} else if (arg == "--scenario" && i + 1 < argc) {
+			scenario = argv[++i];
+		} else if (arg == "--quiet") {
+			quiet = true;
+		} else if (arg == "--trace") {
+			host.trace = true;
+		} else {
+			Usage();
+			return 2;
+		}
+	}
+	if (scenario != "party" && scenario != "combat") {
+		Usage();
+		return 2;
+	}
+	const bool party = scenario == "party";
+	// party: one seat commanding both protagonists, trusted (the scenario's RandomWalk() and
+	// Attack("rabbit1") are no client actions); combat: two untrusted seats, one protagonist each
+	host.seats = party ? 1 : 2;
+	host.config += "ValhallaDemoParty=1\nValhallaAutoUnpause=1\nValhallaTicksPerSimTick=4\n";
+	if (party) host.config += "ValhallaHostSeat=0\n";
+	host.input.assign(size_t(host.seats), {});
+	host.views.assign(size_t(host.seats), {});
+	host.viewTicks.assign(size_t(host.seats), ~0ULL);
+
+	valhalla_server_init();
+	Valhalla::Server* server = Valhalla::ExportedServer();
+	if (!server) {
+		fmt::print(stderr, "valhalla_server_init failed\n");
+		return 1;
+	}
+	Game* game = server->GetGame();
+	if (!party) GoldenScenarios::CombatSetup(game);
+
+	const std::vector<SimHarness::Command> script = party ? GoldenScenarios::PartyCommands() : GoldenScenarios::CombatCommands();
+	const std::vector<uint64_t>& golden = party ? GoldenScenarios::PartyGolden() : GoldenScenarios::CombatGolden();
+	const unsigned int perTick = server->Config().hostTicksPerSimTick;
+
+	std::vector<uint64_t> hashes { ComputeStateHash(*game) };
+	bool ok = true;
+	size_t rejections = 0;
+	size_t garbageSent = 0;
+	unsigned int garbageKind = 0;
+	for (unsigned int tick = 1; tick <= GoldenScenarios::Ticks && ok; ++tick) {
+		for (unsigned int h = 0; h < perTick; ++h) {
+			for (auto& in : host.input) {
+				in.clear();
+			}
+			host.events.clear();
+			host.eventCalls = 0;
+			if (h == 0) {
+				// the scripted commands, as the seats' clients would send them
+				std::map<uint8_t, std::vector<Command>> perSeat;
+				for (const SimHarness::Command& cmd : script) {
+					if (cmd.tick != tick) continue;
+					const Actor* pc = game->GetPC(cmd.pc, false);
+					const Actor* target = cmd.target.empty() ? nullptr : pc->GetCurrentArea()->GetActor(ieVariable(cmd.target), 0);
+					const uint8_t seat = party ? 0 : uint8_t(cmd.pc);
+					perSeat[seat].push_back(Command::Action(pc->GetGlobalID(), cmd.action, 0, target ? target->GetGlobalID() : 0));
+				}
+				for (const auto& entry : perSeat) {
+					host.input[entry.first] = Serialize(entry.second);
+				}
+			} else if (tick % 5 == 0 && tick < GoldenScenarios::Ticks) {
+				// between simulation ticks, now and then: garbage from every seat (not after the
+				// last tick: its rejections are reported with the next one)
+				for (int32_t p = 0; p < host.seats; ++p) {
+					host.input[size_t(p)] = Garbage(garbageKind++, game, uint8_t(p), party);
+					garbageSent += host.input[size_t(p)].size() > 1;
+				}
+			}
+			valhalla_server_tick();
+			if (h == 0 && !CheckOutputs(game, rejections)) ok = false;
+			++host.hostTick;
+		}
+		if (tick % GoldenScenarios::CheckpointEvery == 0 || tick == GoldenScenarios::Ticks) {
+			hashes.push_back(server->StateHash());
+		}
+	}
+
+	size_t matching = 0;
+	for (size_t i = 0; i < hashes.size(); ++i) {
+		const bool same = i < golden.size() && hashes[i] == golden[i];
+		matching += same;
+		if (!quiet || !same) {
+			const unsigned int tick = std::min<unsigned int>(unsigned(i) * GoldenScenarios::CheckpointEvery, GoldenScenarios::Ticks);
+			fmt::print("{} tick {:3} 0x{:016X}{}\n", scenario, tick, hashes[i], same ? "" : "  MISMATCH");
+		}
+	}
+	for (const std::string& trap : host.traps) {
+		fmt::print(stderr, "Valhalla would trap: {}\n", trap);
+	}
+	ok = ok && host.traps.empty() && matching == golden.size() && hashes.size() == golden.size();
+	if (rejections != garbageSent) {
+		fmt::print(stderr, "{} garbage inputs sent, {} rejections reported\n", garbageSent, rejections);
+		ok = false;
+	}
+	fmt::print("{}: {}/{} checkpoints match the golden hashes through the Valhalla exports; {} host ticks, "
+		   "{} garbage inputs rejected; output digest 0x{:016X}\n",
+		   scenario, matching, golden.size(), host.hostTick, rejections, host.digest);
+#ifdef __wasm__
+	fmt::print("wasm linear memory: {:.1f} MiB\n", double(__builtin_wasm_memory_size(0)) * 65536 / (1024 * 1024));
+#endif
+	Valhalla::Server::StopEngine();
+	fmt::print("{}\n", ok ? "ok" : "FAILED");
+	return ok ? 0 : 1;
+}

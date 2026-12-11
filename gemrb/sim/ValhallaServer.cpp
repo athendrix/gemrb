@@ -1,0 +1,754 @@
+// SPDX-FileCopyrightText: 2026 Contributors to the GemRB project <https://gemrb.org>
+//
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+// The Valhalla session server (fork/VALHALLA.md): see ValhallaServer.h.
+
+#include "ValhallaServer.h"
+
+#include "ie_stats.h"
+
+#include "Determinism.h"
+#include "Game.h"
+#include "GameData.h"
+#include "Interface.h"
+#include "Map.h"
+#include "PluginMgr.h"
+#include "Projectile.h"
+#include "RNG.h"
+#include "SaveGameMgr.h"
+#include "SimHarness.h"
+#include "StateHash.h"
+#include "TileMap.h"
+
+#include "GUI/GameControl.h"
+#include "Scriptable/Actor.h"
+#include "Scriptable/Container.h"
+#include "Scriptable/Door.h"
+
+#include <algorithm>
+#include <fmt/format.h>
+#include <memory>
+#include <utility>
+
+namespace GemRB {
+namespace Valhalla {
+
+	namespace {
+
+		std::unique_ptr<Interface>& Engine()
+		{
+			static std::unique_ptr<Interface> engine;
+			return engine;
+		}
+
+		// little-endian, fixed widths
+		class Writer {
+		public:
+			explicit Writer(std::vector<uint8_t>& out)
+				: out(out) {}
+
+			void U8(uint8_t v) { out.push_back(v); }
+			void U16(uint16_t v)
+			{
+				U8(uint8_t(v));
+				U8(uint8_t(v >> 8));
+			}
+			void U32(uint32_t v)
+			{
+				U16(uint16_t(v));
+				U16(uint16_t(v >> 16));
+			}
+			void U64(uint64_t v)
+			{
+				U32(uint32_t(v));
+				U32(uint32_t(v >> 32));
+			}
+			void I32(int32_t v) { U32(uint32_t(v)); }
+			/** A resource name in a fixed 8-byte field, zero padded. */
+			void Name8(const char* name, size_t length)
+			{
+				for (size_t i = 0; i < 8; ++i) {
+					U8(i < length ? uint8_t(name[i]) : 0);
+				}
+			}
+			void Name8(const ResRef& ref) { Name8(ref.c_str(), ref.length()); }
+			/** UTF-8 with a u16 (or u8) length, cut at a character boundary to at most maxBytes. */
+			void Text(const std::string& utf8, size_t maxBytes, bool shortLength = false)
+			{
+				size_t n = std::min(utf8.size(), std::min(maxBytes, size_t(shortLength ? 0xFF : 0xFFFF)));
+				if (n < utf8.size()) {
+					// back off continuation bytes so a cut character is dropped whole
+					while (n > 0 && (uint8_t(utf8[n]) & 0xC0) == 0x80) {
+						--n;
+					}
+				}
+				if (shortLength) {
+					U8(uint8_t(n));
+				} else {
+					U16(uint16_t(n));
+				}
+				out.insert(out.end(), utf8.begin(), utf8.begin() + std::ptrdiff_t(n));
+			}
+			void PatchU8(size_t at, uint8_t v) { out[at] = v; }
+			void PatchU16(size_t at, uint16_t v)
+			{
+				out[at] = uint8_t(v);
+				out[at + 1] = uint8_t(v >> 8);
+			}
+			void PatchU32(size_t at, uint32_t v)
+			{
+				PatchU16(at, uint16_t(v));
+				PatchU16(at + 2, uint16_t(v >> 16));
+			}
+			size_t Size() const noexcept { return out.size(); }
+
+		private:
+			std::vector<uint8_t>& out;
+		};
+
+		uint32_t PackColor(const Color& c)
+		{
+			return uint32_t(c.r) | uint32_t(c.g) << 8 | uint32_t(c.b) << 16 | uint32_t(c.a) << 24;
+		}
+
+		std::vector<uint8_t> EventStart(EventType type, uint32_t tick)
+		{
+			std::vector<uint8_t> bytes;
+			bytes.reserve(64);
+			Writer w(bytes);
+			w.U8(uint8_t(type));
+			w.U8(EventVersion);
+			w.U32(tick);
+			return bytes;
+		}
+
+		// what is left of an event's budget once `used` bytes are written and `reserve` more must fit
+		size_t Budget(size_t used, size_t reserve)
+		{
+			return used + reserve >= MaxEventSize ? 0 : MaxEventSize - used - reserve;
+		}
+
+		std::vector<uint8_t> EncodeEvent(const PresentationEvent& event, uint32_t tick)
+		{
+			std::vector<uint8_t> bytes = EventStart(EventType(event.type), tick);
+			Writer w(bytes);
+			switch (event.type) {
+				case PresentationEventType::Sound:
+				case PresentationEventType::Speech:
+					w.U8(event.spatial ? 1 : 0);
+					w.I32(event.point.x);
+					w.I32(event.point.y);
+					w.Text(event.resource, 32, true);
+					break;
+				case PresentationEventType::Text:
+					w.U32(PackColor(event.color));
+					w.U32(event.speaker);
+					w.Text(ToUTF8(event.text), Budget(w.Size(), 2));
+					break;
+				case PresentationEventType::OverheadText:
+					w.U32(PackColor(event.color));
+					w.U32(event.speaker);
+					w.I32(event.point.x);
+					w.I32(event.point.y);
+					w.Text(ToUTF8(event.text), Budget(w.Size(), 2));
+					break;
+				case PresentationEventType::DialogOpen:
+					w.U32(event.speaker);
+					w.U32(event.target);
+					w.Text(event.resource, 32, true);
+					break;
+				case PresentationEventType::DialogState:
+					{
+						w.U32(event.serial);
+						w.U32(event.speaker);
+						w.U32(event.target);
+						w.U32(uint32_t(event.strref));
+						// the state's text gets up to half the event, the choices share the rest
+						w.Text(ToUTF8(event.text), Budget(w.Size(), 2) / 2);
+						const size_t countAt = w.Size();
+						w.U16(0);
+						uint16_t written = 0;
+						for (size_t i = 0; i < event.choices.size(); ++i) {
+							const size_t left = event.choices.size() - i;
+							const size_t room = Budget(w.Size(), 0) / left;
+							if (room < 6) break; // index and length
+							w.I32(event.choices[i].first);
+							w.Text(ToUTF8(event.choices[i].second), room - 6);
+							++written;
+						}
+						w.PatchU16(countAt, written);
+						break;
+					}
+				case PresentationEventType::DialogClose:
+					break;
+			}
+			return bytes;
+		}
+
+		const Actor* FirstOwnedOrFirst(const Game& game, const std::map<ieDword, uint8_t>& owners, uint8_t seat)
+		{
+			const Actor* first = nullptr;
+			for (int i = 0; i < game.GetPartySize(false); ++i) {
+				const Actor* pc = game.GetPC(size_t(i), false);
+				if (!pc) continue;
+				if (!first) first = pc;
+				auto it = owners.find(pc->GetGlobalID());
+				if (it != owners.end() && it->second == seat) return pc;
+			}
+			return first;
+		}
+
+	}
+
+	std::string ToUTF8(const String& text)
+	{
+		std::string out;
+		out.reserve(text.size());
+		for (size_t i = 0; i < text.size(); ++i) {
+			uint32_t cp = text[i];
+			if (cp >= 0xD800 && cp <= 0xDBFF && i + 1 < text.size() && text[i + 1] >= 0xDC00 && text[i + 1] <= 0xDFFF) {
+				cp = 0x10000 + ((cp - 0xD800) << 10) + (uint32_t(text[i + 1]) - 0xDC00);
+				++i;
+			} else if (cp >= 0xD800 && cp <= 0xDFFF) {
+				cp = 0xFFFD;
+			}
+			if (cp == 0) break; // GemRB strings may carry a terminator
+			if (cp < 0x80) {
+				out.push_back(char(cp));
+			} else if (cp < 0x800) {
+				out.push_back(char(0xC0 | (cp >> 6)));
+				out.push_back(char(0x80 | (cp & 0x3F)));
+			} else if (cp < 0x10000) {
+				out.push_back(char(0xE0 | (cp >> 12)));
+				out.push_back(char(0x80 | ((cp >> 6) & 0x3F)));
+				out.push_back(char(0x80 | (cp & 0x3F)));
+			} else {
+				out.push_back(char(0xF0 | (cp >> 18)));
+				out.push_back(char(0x80 | ((cp >> 12) & 0x3F)));
+				out.push_back(char(0x80 | ((cp >> 6) & 0x3F)));
+				out.push_back(char(0x80 | (cp & 0x3F)));
+			}
+		}
+		return out;
+	}
+
+	// --- engine ------------------------------------------------------------------------------
+
+	bool Server::StartEngine(InterfaceConfig settings, uint64_t seed, std::string* error)
+	{
+		if (core) {
+			if (error) *error = "the engine is already running";
+			return false;
+		}
+		// what makes a run headless and deterministic (as gemrb-sim's main())
+		settings.Set("UseAsLibrary", "1");
+		settings.Set("AudioDriver", "none");
+		settings.Set("VideoDriver", "none");
+		settings.Set("DeterministicMode", "1");
+		settings.Set("DeterministicSeed", fmt::format("{:#x}", seed));
+#ifndef STATIC_LINK
+		settings.Set("SkipPlugin", "GUIScript.so,SDLVideo.so,SDLAudio.so,OpenALAudio.so,TTFImporter.so,PNGImporter.so,"
+					   "OGGReader.so,VLCPlayer.so,BIKPlayer.so,MVEPlayer.so,ACMReader.so,WAVReader.so");
+#endif
+		try {
+			Engine() = std::make_unique<Interface>(LoadFromDictionary(std::move(settings)));
+		} catch (const CoreInitializationException& cie) {
+			if (error) *error = std::string("engine start failed: ") + cie.what();
+			Engine().reset();
+			return false;
+		}
+		// a game loaded and a GameControl started, then unpaused (gemrb-sim's main())
+		auto gamStream = gamedata->GetResourceStream("gem-demo", IE_GAM_CLASS_ID);
+		auto gamMgr = GetImporter<SaveGameMgr>(IE_GAM_CLASS_ID, gamStream);
+		if (!gamMgr) {
+			if (error) *error = "cannot load the demo's gem-demo.gam";
+			return false;
+		}
+		core->SetGame(gamMgr->LoadGame(std::make_unique<Game>(), GAMVersion::GemRB));
+		core->StartGameControl();
+		core->SetPause(PauseState::Off, PF_QUIET | PF_FORCED);
+		core->SetDeterministicMode(true, seed);
+		return true;
+	}
+
+	void Server::StopEngine()
+	{
+		if (!Engine()) return;
+		core->SetGame(nullptr);
+		VideoDriver.reset();
+		Engine().reset();
+		core = nullptr;
+		PluginMgr::Get()->RunCleanup();
+	}
+
+	// --- session -----------------------------------------------------------------------------
+
+	Server::~Server()
+	{
+		if (GetPresentationSink() == this) SetPresentationSink(nullptr);
+		if (game && core && core->GetGame() == game) {
+			game->GetCommandQueue().recorder = nullptr;
+		}
+	}
+
+	bool Server::Start(const ServerConfig& cfg, std::string* error)
+	{
+		if (!core) {
+			if (error) *error = "the engine is not running";
+			return false;
+		}
+		config = cfg;
+		config.seats = std::max<uint8_t>(1, std::min(config.seats, MaxSeats));
+		config.hostTicksPerSimTick = std::max(1u, config.hostTicksPerSimTick);
+		config.viewMax = std::max(MinViewSize, std::min(config.viewMax, MaxViewSize));
+
+		// presentation choices (footstep and voice variants, comment timers drawn when actors
+		// are created...) from the session seed, not the clock, before anything is loaded:
+		// replicated servers and replays then produce the same events
+		RNG::Cosmetic().Seed(config.seed ^ 0xC05E7C1CULL);
+
+		game = nullptr;
+		if (config.demoParty) {
+			game = SimHarness::LoadDemoGame();
+		} else {
+			game = core->GetGame();
+		}
+		if (!game) {
+			if (error) *error = "could not load the game";
+			return false;
+		}
+
+		hash = 0;
+		simTicks = 0;
+		hostTicks = 0;
+		owners.clear();
+		accepted.clear();
+		pendingEvents.clear();
+		events.clear();
+		simEvents = 0;
+		droppedEvents = 0;
+		applied.clear();
+		rejections.assign(config.seats, 0);
+
+		CommandQueue& queue = game->GetCommandQueue();
+		// every player seat is a peer: CheckPeerCommand() runs again when commands apply
+		queue.hostSeat = config.hostSeat;
+		queue.recorder = [this](const Command& cmd) {
+			applied.push_back({ cmd.tick, cmd.seat, cmd.sequence, cmd.verb });
+		};
+		SetPresentationSink(this);
+
+		AssignOwners();
+		hash = ComputeStateHash(*game);
+		cameraAreas.assign(config.seats, ResRef());
+		BuildViews();
+		pendingEvents.clear(); // no AreaChange for the first view
+		return true;
+	}
+
+	void Server::AssignOwners()
+	{
+		// party members nobody owns yet go round-robin by party slot (deterministic)
+		for (int i = 0; i < game->GetPartySize(false); ++i) {
+			const Actor* pc = game->GetPC(size_t(i), false);
+			if (!pc) continue;
+			owners.emplace(pc->GetGlobalID(), uint8_t(i % config.seats));
+		}
+	}
+
+	void Server::SetOwner(const Actor* actor, uint8_t seat)
+	{
+		if (actor && seat < config.seats) owners[actor->GetGlobalID()] = seat;
+	}
+
+	int Server::OwnerOf(const Actor* actor) const
+	{
+		if (!actor || !actor->InParty) return -1;
+		auto it = owners.find(actor->GetGlobalID());
+		return it == owners.end() ? -1 : it->second;
+	}
+
+	bool Server::OwnsActorID(ieDword id, uint8_t seat, std::string* why) const
+	{
+		const Actor* actor = game->GetActorByGlobalID(id);
+		if (!actor) {
+			*why = fmt::format("no actor {}", id);
+			return false;
+		}
+		if (actor->InParty) {
+			if (OwnerOf(actor) == seat) return true;
+			*why = fmt::format("actor {} belongs to another seat", id);
+			return false;
+		}
+		// charmed creatures and summons answer to every seat
+		if (actor->GetStat(IE_EA) <= EA_CHARMED) return true;
+		*why = fmt::format("actor {} is not under the players' control", id);
+		return false;
+	}
+
+	bool Server::CheckOwnership(const Command& cmd, uint8_t seat, std::string* why) const
+	{
+		for (ieDword id : cmd.actors) {
+			if (!OwnsActorID(id, seat, why)) return false;
+		}
+		switch (cmd.verb) {
+			case CommandVerb::DropItem:
+				// the party member handing the item over
+				if (cmd.target && !OwnsActorID(cmd.target, seat, why)) return false;
+				break;
+			case CommandVerb::SwapPCs:
+				for (int i = 0; i < 2; ++i) {
+					const int slot = cmd.ints[size_t(i)];
+					const Actor* pc = slot >= 0 && slot < game->GetPartySize(false) ? game->GetPC(size_t(slot), false) : nullptr;
+					if (!pc || OwnerOf(pc) != seat) {
+						*why = fmt::format("party slot {} is not this seat's", slot);
+						return false;
+					}
+				}
+				break;
+			case CommandVerb::Batch:
+				{
+					std::vector<uint8_t> bytes(cmd.text.begin(), cmd.text.end());
+					std::vector<Command> parts;
+					if (!DeserializeCommands(bytes, parts)) {
+						*why = "malformed batch";
+						return false;
+					}
+					for (const Command& part : parts) {
+						if (part.verb == CommandVerb::Batch) {
+							*why = "nested batch";
+							return false;
+						}
+						if (!CheckOwnership(part, seat, why)) return false;
+					}
+					break;
+				}
+			default:
+				break;
+		}
+		return true;
+	}
+
+	SubmitResult Server::Submit(uint8_t seat, const uint8_t* data, size_t length)
+	{
+		SubmitResult result;
+		if (!game || seat >= config.seats) {
+			result.rejected = 1;
+			return result;
+		}
+		if (length == 0) return result;
+		if (length > config.commandMax) {
+			Reject(seat, 0, RejectReason::TooLong, fmt::format("{} bytes, at most {}", length, config.commandMax));
+			result.rejected = 1;
+			return result;
+		}
+		if (!data) {
+			Reject(seat, 0, RejectReason::Malformed, "no data");
+			result.rejected = 1;
+			return result;
+		}
+
+		const std::vector<uint8_t> bytes(data, data + length); // length ≤ commandMax, checked above
+		std::vector<Command> cmds;
+		if (!DeserializeCommands(bytes, cmds)) {
+			Reject(seat, 0, RejectReason::Malformed, "not a command list");
+			result.rejected = 1;
+			return result;
+		}
+		if (cmds.size() > MaxCommandsPerSubmit) {
+			Reject(seat, 0, RejectReason::TooMany, fmt::format("{} commands, at most {}", cmds.size(), MaxCommandsPerSubmit));
+			result.rejected = cmds.size();
+			return result;
+		}
+
+		for (size_t i = 0; i < cmds.size(); ++i) {
+			Command& cmd = cmds[i];
+			// a player speaks only for its own seat and only for the coming tick
+			cmd.seat = seat;
+			cmd.tick = game->RealTime;
+			cmd.sequence = 0; // stamped when queued
+			std::string why;
+			if (!CheckOwnership(cmd, seat, &why)) {
+				Reject(seat, i, RejectReason::NotOwner, why);
+				++result.rejected;
+				continue;
+			}
+			if (seat != config.hostSeat && !CheckPeerCommand(*game, cmd, &why)) {
+				Reject(seat, i, RejectReason::Refused, why);
+				++result.rejected;
+				continue;
+			}
+			accepted.push_back(std::move(cmd));
+			++result.accepted;
+		}
+		return result;
+	}
+
+	void Server::Reject(uint8_t seat, size_t index, RejectReason reason, const std::string& why)
+	{
+		if (seat >= config.seats) return;
+		if (rejections.size() < config.seats) rejections.resize(config.seats);
+		if (++rejections[seat] > MaxRejectEventsPerSeat) return;
+		std::vector<uint8_t> bytes = EventStart(EventType::CommandRejected, game ? game->RealTime : 0);
+		Writer w(bytes);
+		w.U16(uint16_t(std::min<size_t>(index, 0xFFFF)));
+		w.U8(uint8_t(reason));
+		w.Text(why, 256);
+		AddEvent(seat, std::move(bytes));
+	}
+
+	void Server::AddEvent(int seat, std::vector<uint8_t> bytes)
+	{
+		pendingEvents.push_back({ seat, std::move(bytes) });
+	}
+
+	void Server::Emit(const PresentationEvent& event)
+	{
+		if (simEvents >= MaxEventsPerTick) {
+			++droppedEvents;
+			return;
+		}
+		++simEvents;
+		AddEvent(-1, EncodeEvent(event, game ? game->RealTime : 0));
+	}
+
+	bool Server::HostTick()
+	{
+		if (!game) return false;
+		const bool run = hostTicks % config.hostTicksPerSimTick == 0;
+		++hostTicks;
+		if (run) SimTick();
+		return run;
+	}
+
+	void Server::SimTick()
+	{
+		if (!game) return;
+		applied.clear();
+		// in arrival order; the queue applies them by (tick, seat, sequence)
+		for (Command& cmd : accepted) {
+			SimHarness::InsertNow(game, std::move(cmd));
+		}
+		accepted.clear();
+
+		if (config.autoUnpause) {
+			SimHarness::Tick(game);
+		} else {
+			game->SimulationTick();
+		}
+		++simTicks;
+
+		AssignOwners();
+		hash = ComputeStateHash(*game);
+		BuildViews();
+		if (droppedEvents) {
+			std::vector<uint8_t> bytes = EventStart(EventType::EventsDropped, game->RealTime);
+			Writer(bytes).U32(uint32_t(droppedEvents));
+			AddEvent(-1, std::move(bytes));
+		}
+		events = std::move(pendingEvents);
+		pendingEvents.clear();
+		simEvents = 0;
+		droppedEvents = 0;
+		rejections.assign(config.seats, 0);
+	}
+
+	// --- views -------------------------------------------------------------------------------
+
+	std::vector<Map*> Server::SeatAreas(uint8_t seat) const
+	{
+		std::vector<Map*> areas;
+		const Actor* camera = FirstOwnedOrFirst(*game, owners, seat);
+		Map* first = camera ? camera->GetCurrentArea() : game->GetCurrentArea();
+		if (first) areas.push_back(first);
+		for (int i = 0; i < game->GetPartySize(false); ++i) {
+			const Actor* pc = game->GetPC(size_t(i), false);
+			Map* map = pc ? pc->GetCurrentArea() : nullptr;
+			if (map && std::find(areas.begin(), areas.end(), map) == areas.end()) areas.push_back(map);
+		}
+		return areas;
+	}
+
+	const std::vector<uint8_t>& Server::View(uint8_t seat) const
+	{
+		static const std::vector<uint8_t> none;
+		return seat < views.size() ? views[seat] : none;
+	}
+
+	void Server::BuildViews()
+	{
+		views.resize(config.seats);
+		for (uint8_t seat = 0; seat < config.seats; ++seat) {
+			BuildView(seat, views[seat]);
+			const std::vector<Map*> areas = SeatAreas(seat);
+			const ResRef camera = areas.empty() ? ResRef() : areas[0]->GetScriptRef();
+			if (camera != cameraAreas[seat]) {
+				std::vector<uint8_t> bytes = EventStart(EventType::AreaChange, game->RealTime);
+				Writer w(bytes);
+				w.Name8(cameraAreas[seat]);
+				w.Name8(camera);
+				AddEvent(seat, std::move(bytes));
+				cameraAreas[seat] = camera;
+			}
+		}
+	}
+
+	void Server::BuildView(uint8_t seat, std::vector<uint8_t>& out) const
+	{
+		out.clear();
+		Writer w(out);
+		const std::vector<Map*> areas = SeatAreas(seat);
+		const int partySize = std::min(game->GetPartySize(false), 255);
+		const GameControl* gc = core->GetGameControl();
+
+		uint8_t flags = 0;
+		if (game->IsPaused()) flags |= uint8_t(ViewFlag::Paused);
+		if (game->InCutscene()) flags |= uint8_t(ViewFlag::Cutscene);
+		if (gc && gc->InDialog()) flags |= uint8_t(ViewFlag::Dialogue);
+
+		// header
+		w.U32(ViewMagic);
+		w.U16(ViewVersion);
+		w.U16(uint16_t(ViewHeaderSize));
+		w.U32(0); // length, patched
+		w.U32(game->RealTime);
+		w.U32(game->GameTime);
+		w.U64(hash);
+		w.U8(seat);
+		w.U8(flags); // truncation patched
+		w.U8(0); // area count, patched
+		w.U8(uint8_t(partySize));
+		w.U32(game->PartyGold);
+		w.U8(uint8_t(std::min(config.hostTicksPerSimTick, 255u)));
+		w.U8(config.seats);
+		w.U16(0);
+
+		// the party (always complete: at most 255 × 16 bytes, well inside the smallest view_max)
+		for (int i = 0; i < partySize; ++i) {
+			const Actor* pc = game->GetPC(size_t(i), false);
+			const Map* map = pc ? pc->GetCurrentArea() : nullptr;
+			const int owner = OwnerOf(pc);
+			auto where = std::find(areas.begin(), areas.end(), map);
+			uint8_t pcFlags = 0;
+			if (owner == seat) pcFlags |= uint8_t(ActorFlag::Owned);
+			if (pc && pc->IsSelected()) pcFlags |= uint8_t(ActorFlag::Selected);
+			w.U32(pc ? pc->GetGlobalID() : 0);
+			w.U8(uint8_t(i));
+			w.U8(owner < 0 ? 255 : uint8_t(owner));
+			w.U8(pcFlags);
+			w.U8(where == areas.end() ? 255 : uint8_t(where - areas.begin()));
+			w.Name8(map ? map->GetScriptRef() : ResRef());
+		}
+
+		bool truncated = out.size() > config.viewMax;
+		const auto fits = [&](size_t record) {
+			if (out.size() + record <= config.viewMax) return true;
+			truncated = true;
+			return false;
+		};
+
+		uint8_t areaCount = 0;
+		for (const Map* map : areas) {
+			if (areaCount == 255 || !fits(ViewAreaHeaderSize)) break;
+			++areaCount;
+			const size_t at = w.Size();
+			w.Name8(map->GetScriptRef());
+			w.U16(0);
+			w.U16(0);
+			w.U16(0);
+			w.U16(0);
+
+			uint16_t actors = 0;
+			for (const Actor* actor : map->GetAllActors()) {
+				if (actors == 0xFFFF || !fits(ViewActorSize)) break;
+				const ieDword state = actor->GetStat(IE_STATE_ID);
+				uint8_t actorFlags = 0;
+				if (actor->InParty) actorFlags |= uint8_t(ActorFlag::InParty);
+				if (actor->IsSelected()) actorFlags |= uint8_t(ActorFlag::Selected);
+				if (actor->InParty && OwnerOf(actor) == seat) actorFlags |= uint8_t(ActorFlag::Owned);
+				if (state & STATE_DEAD) actorFlags |= uint8_t(ActorFlag::Dead);
+				if (actor->IsInMovingStance()) actorFlags |= uint8_t(ActorFlag::Moving);
+				w.U32(actor->GetGlobalID());
+				w.I32(actor->Pos.x);
+				w.I32(actor->Pos.y);
+				w.U8(uint8_t(actor->GetOrientation()));
+				w.U8(actor->GetStance());
+				w.U16(uint16_t(actor->GetStat(IE_ANIMATION_ID)));
+				w.I32(int32_t(actor->GetStat(IE_HITPOINTS)));
+				w.I32(int32_t(actor->GetStat(IE_MAXHITPOINTS)));
+				w.U32(state);
+				w.U32(uint32_t(actor->ShortStrRef));
+				w.U8(uint8_t(actor->GetStat(IE_EA)));
+				w.U8(actor->InParty ? uint8_t(actor->InParty - 1) : 255);
+				w.U8(actorFlags);
+				w.U8(0);
+				w.U32(actor->GetStanceTicks());
+				++actors;
+			}
+
+			uint16_t doors = 0;
+			uint16_t containers = 0;
+			const TileMap* tiles = map->GetTileMap();
+			if (tiles) {
+				const auto& doorList = tiles->GetDoors();
+				for (size_t i = 0; i < doorList.size() && i < 0xFFFF; ++i) {
+					if (!fits(ViewDoorSize)) break;
+					const Door* door = doorList[i].get();
+					w.U32(door->GetGlobalID());
+					w.U16(uint16_t(i));
+					w.U8(door->IsOpen() ? 1 : 0);
+					w.U8(0);
+					w.U32(door->Flags);
+					++doors;
+				}
+				const auto& containerList = tiles->GetContainers();
+				for (size_t i = 0; i < containerList.size() && i < 0xFFFF; ++i) {
+					if (!fits(ViewContainerSize)) break;
+					const Container* box = containerList[i].get();
+					w.U32(box->GetGlobalID());
+					w.U16(uint16_t(i));
+					w.U16(box->containerType);
+					w.I32(box->Pos.x);
+					w.I32(box->Pos.y);
+					w.U32(box->Flags);
+					w.U16(uint16_t(std::min(box->inventory.GetSlotCount(), 0xFFFF)));
+					w.U16(0);
+					++containers;
+				}
+			}
+
+			uint16_t projectiles = 0;
+			proIterator iter;
+			map->GetProjectileCount(iter);
+			while (const Projectile* pro = map->GetNextProjectile(iter)) {
+				++iter;
+				if (projectiles == 0xFFFF || !fits(ViewProjectileSize)) break;
+				w.Name8(pro->GetName());
+				w.U16(pro->GetType());
+				w.U8(uint8_t(pro->GetOrientation()));
+				w.U8(0);
+				w.U32(pro->GetCaster());
+				w.U32(pro->GetTargetID());
+				w.I32(pro->GetPos().x);
+				w.I32(pro->GetPos().y);
+				w.I32(pro->GetZPos());
+				w.I32(pro->GetDestination().x);
+				w.I32(pro->GetDestination().y);
+				++projectiles;
+			}
+
+			w.PatchU16(at + 8, actors);
+			w.PatchU16(at + 10, doors);
+			w.PatchU16(at + 12, containers);
+			w.PatchU16(at + 14, projectiles);
+		}
+
+		if (truncated) flags |= uint8_t(ViewFlag::Truncated);
+		w.PatchU32(8, uint32_t(out.size()));
+		w.PatchU8(29, flags);
+		w.PatchU8(30, areaCount);
+	}
+
+}
+}

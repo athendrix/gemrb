@@ -1,0 +1,542 @@
+// SPDX-FileCopyrightText: 2026 Contributors to the GemRB project <https://gemrb.org>
+//
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+// The Valhalla session server (fork/VALHALLA.md) through its native API on the demo game:
+// seat-stamped, validated command intake, per-seat views and events, the host tick rate,
+// determinism across instances, and fuzzed input and output decoding.
+
+#include "LiveGameFixture.h"
+
+#include "../../core/Command.h"
+#include "../../core/Determinism.h"
+#include "../../core/Game.h"
+#include "../../core/Map.h"
+#include "../../core/Scriptable/Actor.h"
+#include "../../core/StateHash.h"
+#include "../../sim/GoldenScenarios.h"
+#include "../../sim/ValhallaServer.h"
+
+#include <algorithm>
+#include <gtest/gtest.h>
+#include <random>
+#include <string>
+#include <vector>
+
+namespace GemRB {
+
+using Valhalla::RejectReason;
+using Valhalla::Server;
+using Valhalla::ServerConfig;
+
+class ValhallaServerTest : public LiveGameTest {
+public:
+	static void SetUpTestSuite()
+	{
+		LiveGameTest::SetUpTestSuite();
+		core->SetDeterministicMode(true, Determinism::DefaultSeed);
+	}
+
+	static void TearDownTestSuite()
+	{
+		core->SetDeterministicMode(false, Determinism::DefaultSeed);
+		LiveGameTest::TearDownTestSuite();
+	}
+
+protected:
+	static ServerConfig TwoSeats()
+	{
+		ServerConfig config;
+		config.seats = 2;
+		config.hostTicksPerSimTick = 1;
+		config.autoUnpause = true;
+		return config;
+	}
+
+	static void Start(Server& server, const ServerConfig& config)
+	{
+		std::string error;
+		ASSERT_TRUE(server.Start(config, &error)) << error;
+	}
+
+	static ieDword PC(const Server& server, size_t slot)
+	{
+		const Actor* pc = server.GetGame()->GetPC(slot, false);
+		return pc ? pc->GetGlobalID() : 0;
+	}
+
+	static ieDword Rabbit(const Server& server)
+	{
+		for (const Actor* actor : server.GetGame()->GetCurrentArea()->GetAllActors()) {
+			if (!actor->InParty) return actor->GetGlobalID();
+		}
+		return 0;
+	}
+
+	static std::vector<uint8_t> Bytes(const std::vector<Command>& cmds)
+	{
+		return SerializeCommands(cmds);
+	}
+
+	static Valhalla::SubmitResult Send(Server& server, uint8_t seat, const std::vector<Command>& cmds)
+	{
+		const std::vector<uint8_t> bytes = Bytes(cmds);
+		return server.Submit(seat, bytes.data(), bytes.size());
+	}
+
+	static std::vector<Valhalla::EventData> SeatEvents(const Server& server, int seat)
+	{
+		std::vector<Valhalla::EventData> out;
+		for (const Valhalla::OutEvent& event : server.Events()) {
+			if (event.seat != -1 && event.seat != seat) continue;
+			Valhalla::EventData decoded;
+			EXPECT_TRUE(Valhalla::DecodeEvent(event.bytes.data(), event.bytes.size(), decoded));
+			out.push_back(decoded);
+		}
+		return out;
+	}
+
+	/** The players' commands the last tick applied (not the server's own auto-unpause). */
+	static std::vector<Valhalla::AppliedCommand> PlayerApplied(const Server& server)
+	{
+		std::vector<Valhalla::AppliedCommand> out;
+		for (const auto& cmd : server.LastApplied()) {
+			if (cmd.seat != Valhalla::ServerSeat) out.push_back(cmd);
+		}
+		return out;
+	}
+
+	static Valhalla::ViewData View(const Server& server, uint8_t seat)
+	{
+		Valhalla::ViewData view;
+		const std::vector<uint8_t>& bytes = server.View(seat);
+		EXPECT_TRUE(Valhalla::DecodeView(bytes.data(), bytes.size(), view));
+		return view;
+	}
+};
+
+TEST_F(ValhallaServerTest, ViewsListTheDemoActors)
+{
+	Server server;
+	Start(server, TwoSeats());
+	server.SimTick();
+	for (uint8_t seat = 0; seat < 2; ++seat) {
+		const Valhalla::ViewData view = View(server, seat);
+		EXPECT_EQ(view.seat, seat);
+		EXPECT_EQ(view.tick, server.GetGame()->RealTime);
+		EXPECT_EQ(view.hash, server.StateHash());
+		EXPECT_EQ(view.hash, ComputeStateHash(*server.GetGame()));
+		EXPECT_EQ(view.seats, 2);
+		EXPECT_EQ(bool(view.flags & uint8_t(Valhalla::ViewFlag::Paused)), server.GetGame()->IsPaused());
+		EXPECT_FALSE(view.flags & uint8_t(Valhalla::ViewFlag::Truncated));
+
+		// the party: both protagonists, each seat owns one
+		ASSERT_EQ(view.party.size(), 2u);
+		for (size_t i = 0; i < 2; ++i) {
+			EXPECT_EQ(view.party[i].id, PC(server, i));
+			EXPECT_EQ(view.party[i].owner, i);
+			EXPECT_EQ(bool(view.party[i].flags & uint8_t(Valhalla::ActorFlag::Owned)), i == seat);
+			EXPECT_EQ(view.party[i].area, 0);
+		}
+
+		// the starting area with every actor in it, at its position
+		ASSERT_EQ(view.areas.size(), 1u);
+		const Map* area = server.GetGame()->GetCurrentArea();
+		const Valhalla::ViewArea& shown = view.areas[0];
+		EXPECT_EQ(shown.name, area->GetScriptRef().c_str());
+		ASSERT_EQ(shown.actors.size(), area->GetAllActors().size());
+		size_t partyMembers = 0;
+		for (size_t i = 0; i < shown.actors.size(); ++i) {
+			const Actor* actor = area->GetAllActors()[i];
+			const Valhalla::ViewActor& a = shown.actors[i];
+			EXPECT_EQ(a.id, actor->GetGlobalID());
+			EXPECT_EQ(a.x, actor->Pos.x);
+			EXPECT_EQ(a.y, actor->Pos.y);
+			EXPECT_EQ(a.hp, int32_t(actor->GetStat(IE_HITPOINTS)));
+			EXPECT_EQ(a.maxHp, int32_t(actor->GetStat(IE_MAXHITPOINTS)));
+			EXPECT_EQ(a.orientation, actor->GetOrientation());
+			EXPECT_EQ(a.stance, actor->GetStance());
+			const bool inParty = a.flags & uint8_t(Valhalla::ActorFlag::InParty);
+			EXPECT_EQ(inParty, actor->InParty != 0);
+			if (inParty) {
+				++partyMembers;
+				EXPECT_EQ(bool(a.flags & uint8_t(Valhalla::ActorFlag::Owned)), a.partySlot == seat);
+			}
+		}
+		EXPECT_EQ(partyMembers, 2u);
+		EXPECT_GT(shown.actors.size(), 2u); // and the rabbits
+	}
+}
+
+TEST_F(ValhallaServerTest, CommandsFromTwoSeatsApplyInSeatOrder)
+{
+	Server server;
+	Start(server, TwoSeats());
+	const uint32_t tick = server.GetGame()->RealTime;
+
+	// seat 1 sends first and claims to be seat 0 at a past tick: the server stamps it anew
+	Command forged = Command::Action(PC(server, 1), "MoveToPoint([700.800])");
+	forged.seat = 0;
+	forged.tick = 3;
+	forged.sequence = 99;
+	EXPECT_EQ(Send(server, 1, { forged }).accepted, 1u);
+	// then seat 0, two commands in one list
+	EXPECT_EQ(Send(server, 0, { Command::Action(PC(server, 0), "MoveToPoint([1200.950])"), Command::Action(PC(server, 0), "MoveToPoint([900.760])") }).accepted, 2u);
+
+	server.SimTick();
+	const auto applied = PlayerApplied(server);
+	ASSERT_EQ(applied.size(), 3u);
+	// (tick, seat, sequence): seat 0's two in the order sent, then seat 1's
+	EXPECT_EQ(applied[0].seat, 0);
+	EXPECT_EQ(applied[1].seat, 0);
+	EXPECT_LT(applied[0].sequence, applied[1].sequence);
+	EXPECT_EQ(applied[2].seat, 1);
+	EXPECT_EQ(applied[2].sequence, 0u);
+	for (const auto& cmd : applied) {
+		EXPECT_EQ(cmd.tick, tick);
+		EXPECT_EQ(cmd.verb, CommandVerb::Action);
+	}
+	// and they did what they said: both walk
+	const Point start0 = server.GetGame()->GetPC(0, false)->Pos;
+	const Point start1 = server.GetGame()->GetPC(1, false)->Pos;
+	for (int i = 0; i < 15; ++i) {
+		server.SimTick();
+	}
+	EXPECT_NE(server.GetGame()->GetPC(0, false)->Pos, start0);
+	EXPECT_NE(server.GetGame()->GetPC(1, false)->Pos, start1);
+	for (int seat = 0; seat < 2; ++seat) {
+		for (const auto& event : SeatEvents(server, seat)) {
+			EXPECT_NE(event.type, Valhalla::EventType::CommandRejected);
+		}
+	}
+}
+
+TEST_F(ValhallaServerTest, RejectsForeignActorsAndForbiddenActions)
+{
+	Server server;
+	Start(server, TwoSeats());
+	const uint64_t before = server.StateHash();
+
+	// seat 0 commanding seat 1's protagonist, both directly and inside a batch
+	EXPECT_EQ(Send(server, 0, { Command::Action(PC(server, 1), "MoveToPoint([700.800])") }).rejected, 1u);
+	Command batch(CommandVerb::Batch);
+	const std::vector<uint8_t> inner = Bytes({ Command::Action(PC(server, 1), "MoveToPoint([700.800])") });
+	batch.text.assign(inner.begin(), inner.end());
+	EXPECT_EQ(Send(server, 0, { batch }).rejected, 1u);
+	// a creature nobody controls, and one that does not exist
+	EXPECT_EQ(Send(server, 1, { Command::Action(Rabbit(server), "MoveToPoint([700.800])") }).rejected, 1u);
+	EXPECT_EQ(Send(server, 1, { Command::Action(123456789, "MoveToPoint([700.800])") }).rejected, 1u);
+	// swapping in another seat's party slot
+	Command swap(CommandVerb::SwapPCs);
+	swap.ints = { 0, 1, 0, 0 };
+	EXPECT_EQ(Send(server, 0, { swap }).rejected, 1u);
+	// script actions no client sends, and object references by name
+	EXPECT_EQ(Send(server, 0, { Command::Action(PC(server, 0), "DestroySelf()") }).rejected, 1u);
+	EXPECT_EQ(Send(server, 0, { Command::Action(PC(server, 0), "Attack(\"rabbit1\")") }).rejected, 1u);
+	// a seat that is not in the session
+	EXPECT_EQ(Send(server, 5, { Command::Action(PC(server, 0), "MoveToPoint([700.800])") }).rejected, 1u);
+	// longer than command_max, and plain garbage
+	const std::vector<uint8_t> big(server.Config().commandMax + 1, 0x01);
+	EXPECT_EQ(server.Submit(0, big.data(), big.size()).rejected, 1u);
+	const uint8_t garbage[] = { 0x05, 0x01, 0x00, 0xFF };
+	EXPECT_EQ(server.Submit(1, garbage, sizeof(garbage)).rejected, 1u);
+
+	server.SimTick();
+	EXPECT_TRUE(PlayerApplied(server).empty());
+
+	// the rejections go to the seat that sent them, with the reason
+	std::vector<RejectReason> seat0;
+	std::vector<RejectReason> seat1;
+	for (const Valhalla::OutEvent& event : server.Events()) {
+		Valhalla::EventData decoded;
+		ASSERT_TRUE(Valhalla::DecodeEvent(event.bytes.data(), event.bytes.size(), decoded));
+		if (decoded.type != Valhalla::EventType::CommandRejected) continue;
+		EXPECT_FALSE(decoded.text.empty());
+		(event.seat == 0 ? seat0 : seat1).push_back(decoded.reason);
+	}
+	EXPECT_EQ(seat0, (std::vector<RejectReason> { RejectReason::NotOwner, RejectReason::NotOwner, RejectReason::NotOwner, RejectReason::Refused, RejectReason::Refused, RejectReason::TooLong }));
+	EXPECT_EQ(seat1, (std::vector<RejectReason> { RejectReason::NotOwner, RejectReason::NotOwner, RejectReason::Malformed }));
+
+	// and nothing of it reached the game: the same as an idle tick
+	Server idle;
+	Start(idle, TwoSeats());
+	EXPECT_EQ(idle.StateHash(), before);
+	idle.SimTick();
+	EXPECT_EQ(idle.StateHash(), server.StateHash());
+}
+
+TEST_F(ValhallaServerTest, RunsAtTheDeclaredHostTickRate)
+{
+	ServerConfig config = TwoSeats();
+	config.hostTicksPerSimTick = 4;
+	Server server;
+	Start(server, config);
+	std::vector<bool> ran;
+	for (int h = 0; h < 9; ++h) {
+		if (h == 1) Send(server, 0, { Command::Action(PC(server, 0), "MoveToPoint([1200.950])") });
+		ran.push_back(server.HostTick());
+		if (h == 4) {
+			// sent at host tick 1, applied with the next simulation tick
+			ASSERT_EQ(PlayerApplied(server).size(), 1u);
+			EXPECT_EQ(PlayerApplied(server)[0].seat, 0);
+		}
+	}
+	EXPECT_EQ(ran, (std::vector<bool> { true, false, false, false, true, false, false, false, true }));
+	EXPECT_EQ(server.SimTicks(), 3u);
+	EXPECT_EQ(server.HostTicks(), 9u);
+	EXPECT_EQ(View(server, 0).hostTicksPerSimTick, 4);
+}
+
+TEST_F(ValhallaServerTest, GoldenScenariosThroughSeatCommands)
+{
+	// the golden hashes, with the scripted commands sent as seat input: the server's intake and
+	// views must not change the simulation
+	for (const bool party : { true, false }) {
+		ServerConfig config = TwoSeats();
+		if (party) {
+			// RandomWalk() and Attack("rabbit1") are no client actions: a trusted single seat
+			config.seats = 1;
+			config.hostSeat = 0;
+		}
+		Server server;
+		Start(server, config);
+		Game* game = server.GetGame();
+		if (!party) GoldenScenarios::CombatSetup(game);
+		const auto script = party ? GoldenScenarios::PartyCommands() : GoldenScenarios::CombatCommands();
+		const auto& golden = party ? GoldenScenarios::PartyGolden() : GoldenScenarios::CombatGolden();
+		std::vector<uint64_t> hashes { ComputeStateHash(*game) };
+		size_t sounds = 0;
+		size_t texts = 0;
+		for (unsigned int tick = 1; tick <= GoldenScenarios::Ticks; ++tick) {
+			for (const SimHarness::Command& cmd : script) {
+				if (cmd.tick != tick) continue;
+				const Actor* pc = game->GetPC(cmd.pc, false);
+				const Actor* target = cmd.target.empty() ? nullptr : pc->GetCurrentArea()->GetActor(ieVariable(cmd.target), 0);
+				const uint8_t seat = party ? 0 : uint8_t(cmd.pc);
+				EXPECT_EQ(Send(server, seat, { Command::Action(pc->GetGlobalID(), cmd.action, 0, target ? target->GetGlobalID() : 0) }).accepted, 1u) << cmd.action;
+			}
+			server.HostTick();
+			for (const auto& event : SeatEvents(server, 0)) {
+				sounds += event.type == Valhalla::EventType::Sound || event.type == Valhalla::EventType::Speech;
+				texts += event.type == Valhalla::EventType::Text || event.type == Valhalla::EventType::OverheadText;
+			}
+			if (tick % GoldenScenarios::CheckpointEvery == 0 || tick == GoldenScenarios::Ticks) {
+				hashes.push_back(server.StateHash());
+			}
+		}
+		EXPECT_EQ(hashes, golden) << (party ? "party" : "combat");
+		if (!party) {
+			// the fight is heard and reported
+			EXPECT_GT(sounds + texts, 0u);
+		}
+	}
+}
+
+TEST_F(ValhallaServerTest, TwoInstancesGiveTheSameViewsEveryTick)
+{
+	struct Tick {
+		uint64_t hash;
+		std::vector<std::vector<uint8_t>> views;
+		std::vector<std::vector<uint8_t>> events;
+	};
+	const auto run = [&](std::vector<Tick>& out) {
+		Server server;
+		Start(server, TwoSeats());
+		GoldenScenarios::CombatSetup(server.GetGame());
+		const ieDword rabbit = Rabbit(server);
+		for (unsigned int tick = 1; tick <= 150; ++tick) {
+			if (tick == 2) Send(server, 0, { Command::Action(PC(server, 0), "NIDSpecial3()", 0, rabbit) });
+			if (tick == 3) Send(server, 1, { Command::Action(PC(server, 1), "MoveToPoint([700.800])") });
+			if (tick == 40) Send(server, 1, { Command::Action(PC(server, 1), "NIDSpecial3()", 0, rabbit) });
+			if (tick % 7 == 0) {
+				const uint8_t junk[] = { 0x02, 0x01, 0x01, 0x80 };
+				server.Submit(uint8_t(tick % 2), junk, sizeof(junk));
+			}
+			server.HostTick();
+			Tick t { server.StateHash(), { server.View(0), server.View(1) }, {} };
+			for (const auto& event : server.Events()) {
+				t.events.push_back(event.bytes);
+				t.events.back().push_back(uint8_t(event.seat));
+			}
+			out.push_back(std::move(t));
+		}
+	};
+	std::vector<Tick> first;
+	std::vector<Tick> second;
+	run(first);
+	run(second);
+	ASSERT_EQ(first.size(), second.size());
+	size_t events = 0;
+	for (size_t i = 0; i < first.size(); ++i) {
+		EXPECT_EQ(first[i].hash, second[i].hash) << "tick " << i + 1;
+		EXPECT_EQ(first[i].views, second[i].views) << "tick " << i + 1;
+		EXPECT_EQ(first[i].events, second[i].events) << "tick " << i + 1;
+		EXPECT_NE(first[i].views[0], first[i].views[1]); // per seat: the seat and its ownership
+		events += first[i].events.size();
+	}
+	EXPECT_GT(events, 0u);
+}
+
+TEST_F(ValhallaServerTest, FuzzedInputNeverReachesTheGameUnchecked)
+{
+	Server server;
+	Start(server, TwoSeats());
+	std::mt19937_64 rng(0x5EED);
+	const std::vector<uint8_t> valid = Bytes({ Command::Action(PC(server, 0), "MoveToPoint([1200.950])"), Command::Action(PC(server, 0), "NIDSpecial3()", 0, Rabbit(server)) });
+
+	size_t accepted = 0;
+	size_t rejected = 0;
+	for (int round = 0; round < 20000; ++round) {
+		std::vector<uint8_t> input;
+		switch (round % 4) {
+			case 0:
+				{
+					// random bytes, random length (some over command_max)
+					input.resize(rng() % 1200);
+					for (uint8_t& b : input) {
+						b = uint8_t(rng());
+					}
+					break;
+				}
+			case 1:
+				{
+					// a valid list with flipped bits
+					input = valid;
+					for (int flips = 1 + int(rng() % 4); flips > 0; --flips) {
+						input[rng() % input.size()] ^= uint8_t(1u << (rng() % 8));
+					}
+					break;
+				}
+			case 2:
+				// a valid list cut short
+				input.assign(valid.begin(), valid.begin() + std::ptrdiff_t(rng() % valid.size()));
+				break;
+			default:
+				{
+					// huge counts and lengths in varints
+					input = { 0xFF, 0xFF, 0xFF, 0xFF, 0x0F, 0x01, 0x00 };
+					for (int i = int(rng() % 16); i > 0; --i) {
+						input.push_back(uint8_t(rng() | 0x80));
+					}
+					break;
+				}
+		}
+		const auto result = server.Submit(uint8_t(rng() % 3), input.data(), input.size());
+		accepted += result.accepted;
+		rejected += result.rejected;
+		if (round % 500 == 499) server.SimTick(); // apply whatever got through, now and then
+	}
+	server.SimTick();
+	EXPECT_GT(rejected, 15000u);
+	// everything accepted passed the seat and peer checks; the game still runs and hashes
+	EXPECT_EQ(server.StateHash(), ComputeStateHash(*server.GetGame()));
+	SUCCEED() << accepted << " mutated commands were valid and accepted";
+}
+
+TEST_F(ValhallaServerTest, FuzzedViewsAndEventsDecodeSafely)
+{
+	Server server;
+	Start(server, TwoSeats());
+	Send(server, 0, { Command::Action(PC(server, 0), "MoveToPoint([1200.950])") });
+	const uint8_t junk[] = { 0x01 };
+	server.Submit(1, junk, sizeof(junk));
+	server.SimTick();
+	const std::vector<uint8_t> view = server.View(0);
+	ASSERT_FALSE(server.Events().empty());
+	const std::vector<uint8_t> event = server.Events()[0].bytes;
+
+	std::mt19937_64 rng(0xFACE);
+	for (int round = 0; round < 20000; ++round) {
+		const bool isView = round % 2 == 0;
+		std::vector<uint8_t> bytes = isView ? view : event;
+		switch ((round / 2) % 3) {
+			case 0:
+				for (int flips = 1 + int(rng() % 4); flips > 0; --flips) {
+					bytes[rng() % bytes.size()] ^= uint8_t(1u << (rng() % 8));
+				}
+				break;
+			case 1:
+				bytes.resize(rng() % bytes.size());
+				break;
+			default:
+				bytes.resize(rng() % 2048);
+				for (uint8_t& b : bytes) {
+					b = uint8_t(rng());
+				}
+				break;
+		}
+		if (isView) {
+			Valhalla::ViewData decoded;
+			if (Valhalla::DecodeView(bytes.data(), bytes.size(), decoded)) {
+				EXPECT_LE(decoded.areas.size(), 255u);
+			}
+		} else {
+			Valhalla::EventData decoded;
+			if (Valhalla::DecodeEvent(bytes.data(), bytes.size(), decoded)) {
+				EXPECT_LE(decoded.choices.size(), bytes.size() / 6);
+			}
+		}
+	}
+	// the unmodified ones decode
+	Valhalla::ViewData decodedView;
+	EXPECT_TRUE(Valhalla::DecodeView(view.data(), view.size(), decodedView));
+	Valhalla::EventData decodedEvent;
+	EXPECT_TRUE(Valhalla::DecodeEvent(event.data(), event.size(), decodedEvent));
+	EXPECT_FALSE(Valhalla::DecodeView(nullptr, 100, decodedView));
+}
+
+TEST_F(ValhallaServerTest, ViewsStayWithinViewMax)
+{
+	ServerConfig config = TwoSeats();
+	config.viewMax = 1; // raised to the smallest view that holds a full party
+	Server server;
+	Start(server, config);
+	EXPECT_EQ(server.Config().viewMax, Valhalla::MinViewSize);
+	server.SimTick();
+	EXPECT_LE(server.View(0).size(), Valhalla::MinViewSize);
+	View(server, 0);
+}
+
+TEST_F(ValhallaServerTest, PauseIsASeatCommand)
+{
+	ServerConfig config = TwoSeats();
+	config.autoUnpause = false;
+	Server server;
+	Start(server, config);
+	Game* game = server.GetGame();
+	const auto setPause = [&](uint8_t seat, bool on) {
+		Command pause(CommandVerb::Pause);
+		pause.ints[0] = on;
+		pause.ints[1] = PF_QUIET;
+		EXPECT_EQ(Send(server, seat, { pause }).accepted, 1u);
+		server.SimTick();
+		for (uint8_t viewer = 0; viewer < 2; ++viewer) {
+			EXPECT_EQ(bool(View(server, viewer).flags & uint8_t(Valhalla::ViewFlag::Paused)), on);
+		}
+	};
+	// the demo pauses itself when its scripts first run; a player unpauses
+	server.SimTick();
+	EXPECT_TRUE(View(server, 0).flags & uint8_t(Valhalla::ViewFlag::Paused));
+	setPause(0, false);
+
+	// one player pausing pauses everyone, as in the original multiplayer
+	setPause(1, true);
+	const uint32_t gameTime = game->GameTime;
+	server.SimTick();
+	server.SimTick();
+	EXPECT_EQ(game->GameTime, gameTime);
+	setPause(0, false);
+	server.SimTick();
+	EXPECT_GT(game->GameTime, gameTime);
+}
+
+TEST(ValhallaText, Utf16ToUtf8)
+{
+	EXPECT_EQ(Valhalla::ToUTF8(u"abc"), "abc");
+	EXPECT_EQ(Valhalla::ToUTF8(u"é中"), "\xC3\xA9\xE4\xB8\xAD");
+	EXPECT_EQ(Valhalla::ToUTF8(String(u"\U0001F600")), "\xF0\x9F\x98\x80");
+	EXPECT_EQ(Valhalla::ToUTF8(String(1, char16_t(0xD800))), "\xEF\xBF\xBD"); // a lone surrogate
+	EXPECT_EQ(Valhalla::ToUTF8(String(u"ab\0cd", 5)), "ab");
+}
+
+}

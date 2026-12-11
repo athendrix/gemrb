@@ -245,6 +245,12 @@ IF (BUILD_TESTING)
     tests/core/System/Test_VFS.cpp
   )
 
+  # the Valhalla session server (sim/, fork/VALHALLA.md), where the headless runner is built
+  IF(TARGET gemrb_valhalla)
+    TARGET_SOURCES(Test_gemrb_core PRIVATE tests/core/Test_ValhallaServer.cpp)
+    TARGET_LINK_LIBRARIES(Test_gemrb_core gemrb_valhalla)
+  ENDIF()
+
   target_compile_definitions(Test_gemrb_core PRIVATE _USE_MATH_DEFINES)
   TARGET_LINK_LIBRARIES(Test_gemrb_core GTest::gtest GTest::gtest_main gemrb_core ${Iconv_LIBRARY})
   IF (WIN32)

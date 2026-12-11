@@ -1,0 +1,342 @@
+// SPDX-FileCopyrightText: 2026 Contributors to the GemRB project <https://gemrb.org>
+//
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+// The Valhalla session server around the headless simulation (fork/VALHALLA.md): player
+// commands in, per-seat views and events out. This is the native C++ API; the wasm exports
+// (ValhallaExports.cpp: valhalla_server_init / valhalla_server_tick) are a thin layer over it,
+// and the tests drive it directly.
+//
+// Every input byte is untrusted: commands are decoded with the bounds-checked
+// DeserializeCommands(), stamped with the submitting seat and the coming tick, checked for seat
+// ownership of every actor they name and by CheckPeerCommand(), and only then queued. Rejected
+// input is reported to the seat as an event, never applied.
+
+#ifndef SIM_VALHALLASERVER_H
+#define SIM_VALHALLASERVER_H
+
+#include "ie_types.h"
+
+#include "Command.h"
+#include "InterfaceConfig.h"
+#include "PresentationEvents.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <map>
+#include <string>
+#include <vector>
+
+namespace GemRB {
+
+class Actor;
+class Game;
+class Map;
+
+namespace Valhalla {
+
+	// --- wire format constants (fork/VALHALLA.md, "Views" and "Events") ----------------------
+
+	constexpr uint32_t ViewMagic = 0x56425247; // "GRBV" little-endian
+	constexpr uint16_t ViewVersion = 1;
+	constexpr size_t ViewHeaderSize = 40;
+	constexpr size_t ViewPartySize = 16;
+	constexpr size_t ViewAreaHeaderSize = 16;
+	constexpr size_t ViewActorSize = 40;
+	constexpr size_t ViewDoorSize = 12;
+	constexpr size_t ViewContainerSize = 24;
+	constexpr size_t ViewProjectileSize = 40;
+
+	constexpr uint8_t EventVersion = 1;
+	constexpr size_t EventHeaderSize = 6; // type, version, tick
+	constexpr size_t MaxEventSize = 1024; // Valhalla's event_send limit (SPEC §20.1)
+	constexpr size_t MaxEventsPerTick = 256; // simulation events per tick; the rest are counted
+	constexpr size_t MaxViewSize = 131072; // Valhalla's largest view_max (SPEC §4)
+	constexpr size_t MinViewSize = ViewHeaderSize + 255 * ViewPartySize; // the header and a full party always fit
+
+	constexpr uint8_t MaxSeats = 16;
+	/** The server's own seat (the auto-unpause of a demo run); never a player's. */
+	constexpr uint8_t ServerSeat = 255;
+	/** CommandQueue::hostSeat when no player seat is trusted (the default). */
+	constexpr uint8_t NoHostSeat = 255;
+	/** Commands one seat may send in one host tick. */
+	constexpr size_t MaxCommandsPerSubmit = 64;
+	/**
+	 * CommandRejected events per seat and simulation tick; further rejections in that tick are
+	 * not reported (Submit() still counts them). With MaxEventsPerTick this keeps a tick's events below Valhalla's
+	 * 1024 per call however much garbage the seats send.
+	 */
+	constexpr size_t MaxRejectEventsPerSeat = 16;
+
+	enum class ViewFlag : uint8_t {
+		Paused = 1u << 0,
+		Cutscene = 1u << 1,
+		Dialogue = 1u << 2,
+		Truncated = 1u << 3 // view_max reached: records were left out
+	};
+
+	enum class ActorFlag : uint8_t {
+		InParty = 1u << 0,
+		Selected = 1u << 1,
+		Owned = 1u << 2, // the viewing seat controls it
+		Dead = 1u << 3,
+		Moving = 1u << 4
+	};
+
+	enum class EventType : uint8_t {
+		// from the simulation (PresentationEventType values)
+		Sound = 1,
+		Speech = 2,
+		Text = 3,
+		OverheadText = 4,
+		DialogOpen = 5,
+		DialogState = 6,
+		DialogClose = 7,
+		// from the server
+		AreaChange = 16, // this seat's camera area changed
+		CommandRejected = 17, // input of this seat was refused
+		EventsDropped = 18 // more than MaxEventsPerTick simulation events in a tick
+	};
+
+	enum class RejectReason : uint8_t {
+		Malformed = 1, // the bytes are not a command list
+		TooLong = 2, // over the server's command size limit
+		TooMany = 3, // more than MaxCommandsPerSubmit commands
+		NotOwner = 4, // an actor is another seat's or nobody's to command
+		Refused = 5, // CheckPeerCommand() refused it
+		NoSeat = 6 // the seat is not in the session
+	};
+
+	struct ServerConfig {
+		/** Engine settings (GamePath, GemRBPath, CachePath...); the headless ones are forced. */
+		InterfaceConfig settings;
+		uint64_t seed = 0;
+		/** Player seats (Valhalla's player_count), 1..MaxSeats. */
+		uint8_t seats = 2;
+		/** Valhalla host ticks per simulation tick: 4 for a 60 Hz session (GemRB runs at 15 Hz). */
+		unsigned int hostTicksPerSimTick = 4;
+		/** Largest view (Valhalla's session.view_max). */
+		size_t viewMax = 65536;
+		/** Largest command list a seat may send per host tick (Valhalla's session.command_max). */
+		size_t commandMax = 1024;
+		/** A trusted seat that skips CheckPeerCommand() (debugging, a scripted host); none by default. */
+		uint8_t hostSeat = NoHostSeat;
+		/** Recruit the demo's two protagonists (the demo game starts without a party). */
+		bool demoParty = true;
+		/** Dismiss every pause at once, as the determinism harness does (golden hash runs). */
+		bool autoUnpause = false;
+	};
+
+	/** What Submit() did with one seat's input. */
+	struct SubmitResult {
+		size_t accepted = 0;
+		size_t rejected = 0;
+	};
+
+	/** One outgoing event: seat -1 is every seat. */
+	struct OutEvent {
+		int seat = -1;
+		std::vector<uint8_t> bytes;
+	};
+
+	/** A command as applied, for tests and logs. */
+	struct AppliedCommand {
+		uint32_t tick;
+		uint8_t seat;
+		uint32_t sequence;
+		CommandVerb verb;
+	};
+
+	class Server final : private PresentationSink {
+	public:
+		Server() = default;
+		~Server() override;
+		Server(const Server&) = delete;
+		Server& operator=(const Server&) = delete;
+
+		/**
+		 * Starts the engine headless and deterministic (what gemrb-sim's main() does): once per
+		 * process. False, with error set, if the engine cannot start.
+		 */
+		static bool StartEngine(InterfaceConfig settings, uint64_t seed, std::string* error);
+		static void StopEngine();
+
+		/** Loads the game (a fresh demo game) on the running engine; resets this server. */
+		bool Start(const ServerConfig& config, std::string* error);
+		bool Started() const noexcept { return game != nullptr; }
+
+		/**
+		 * One seat's input for this host tick: a SerializeCommands() list. Every command is
+		 * stamped for the coming simulation tick and checked; refused ones are reported to the
+		 * seat as CommandRejected events after the next simulation tick.
+		 */
+		SubmitResult Submit(uint8_t seat, const uint8_t* data, size_t length);
+		/** Reports input refused before decoding (e.g. longer than the host's buffer). */
+		void Reject(uint8_t seat, size_t index, RejectReason reason, const std::string& why);
+
+		/** One Valhalla host tick: runs a simulation tick every hostTicksPerSimTick calls (the first one included). */
+		bool HostTick();
+		/** One simulation tick now: queues the accepted commands, runs it, builds the outputs. */
+		void SimTick();
+
+		/** Seat's view after the last simulation tick (or after Start()). */
+		const std::vector<uint8_t>& View(uint8_t seat) const;
+		/** The events of the last simulation tick, in order. */
+		const std::vector<OutEvent>& Events() const noexcept { return events; }
+		uint64_t StateHash() const noexcept { return hash; }
+		uint32_t SimTicks() const noexcept { return simTicks; }
+		uint64_t HostTicks() const noexcept { return hostTicks; }
+		const std::vector<AppliedCommand>& LastApplied() const noexcept { return applied; }
+		const ServerConfig& Config() const noexcept { return config; }
+		Game* GetGame() const noexcept { return game; }
+
+		/** Party member actor is commanded by seat from now on. */
+		void SetOwner(const Actor* actor, uint8_t seat);
+		/** The seat commanding actor: a party member's owner, -1 for nobody. */
+		int OwnerOf(const Actor* actor) const;
+
+	private:
+		void Emit(const PresentationEvent& event) override;
+		void AssignOwners();
+		bool CheckOwnership(const Command& cmd, uint8_t seat, std::string* why) const;
+		bool OwnsActorID(ieDword id, uint8_t seat, std::string* why) const;
+		std::vector<Map*> SeatAreas(uint8_t seat) const;
+		void BuildViews();
+		void BuildView(uint8_t seat, std::vector<uint8_t>& out) const;
+		void AddEvent(int seat, std::vector<uint8_t> bytes);
+
+		ServerConfig config;
+		Game* game = nullptr;
+		uint64_t hash = 0;
+		uint32_t simTicks = 0;
+		uint64_t hostTicks = 0;
+		std::map<ieDword, uint8_t> owners; // party member global ID → seat
+		std::vector<Command> accepted; // waiting for the next simulation tick
+		std::vector<OutEvent> pendingEvents; // rejections reported before the next tick
+		std::vector<OutEvent> events; // the last tick's
+		size_t simEvents = 0; // simulation events this tick
+		size_t droppedEvents = 0;
+		std::vector<std::vector<uint8_t>> views;
+		std::vector<ResRef> cameraAreas; // per seat, for AreaChange
+		std::vector<AppliedCommand> applied;
+		std::vector<size_t> rejections; // per seat, this tick
+	};
+
+	// --- reference decoders (ValhallaDecode.cpp): bounds-checked, for clients and tests -------
+
+	struct ViewPartyMember {
+		uint32_t id = 0;
+		uint8_t slot = 0;
+		uint8_t owner = 255; // seat, 255 for none
+		uint8_t flags = 0; // ActorFlag::Owned, Selected
+		uint8_t area = 255; // index into ViewData::areas, 255 if not listed
+		std::string areaName;
+	};
+
+	struct ViewActor {
+		uint32_t id = 0;
+		int32_t x = 0;
+		int32_t y = 0;
+		uint8_t orientation = 0;
+		uint8_t stance = 0;
+		uint16_t animation = 0;
+		int32_t hp = 0;
+		int32_t maxHp = 0;
+		uint32_t state = 0;
+		uint32_t name = 0; // short name strref
+		uint8_t ea = 0;
+		uint8_t partySlot = 255;
+		uint8_t flags = 0; // ActorFlag
+		uint32_t stanceTicks = 0;
+	};
+
+	struct ViewDoor {
+		uint32_t id = 0;
+		uint16_t index = 0;
+		bool open = false;
+		uint32_t flags = 0;
+	};
+
+	struct ViewContainer {
+		uint32_t id = 0;
+		uint16_t index = 0;
+		uint16_t type = 0;
+		int32_t x = 0;
+		int32_t y = 0;
+		uint32_t flags = 0;
+		uint16_t items = 0;
+	};
+
+	struct ViewProjectile {
+		std::string name;
+		uint16_t type = 0;
+		uint8_t orientation = 0;
+		uint32_t caster = 0;
+		uint32_t target = 0;
+		int32_t x = 0;
+		int32_t y = 0;
+		int32_t z = 0;
+		int32_t destX = 0;
+		int32_t destY = 0;
+	};
+
+	struct ViewArea {
+		std::string name;
+		std::vector<ViewActor> actors;
+		std::vector<ViewDoor> doors;
+		std::vector<ViewContainer> containers;
+		std::vector<ViewProjectile> projectiles;
+	};
+
+	struct ViewData {
+		uint16_t version = 0;
+		uint32_t tick = 0;
+		uint32_t gameTime = 0;
+		uint64_t hash = 0;
+		uint8_t seat = 0;
+		uint8_t flags = 0; // ViewFlag
+		uint32_t partyGold = 0;
+		uint8_t hostTicksPerSimTick = 0;
+		uint8_t seats = 0;
+		std::vector<ViewPartyMember> party;
+		std::vector<ViewArea> areas;
+	};
+
+	/** Decodes a view; false if it is malformed (any length or count out of bounds). */
+	bool DecodeView(const uint8_t* data, size_t size, ViewData& view);
+
+	struct EventData {
+		EventType type = EventType::Sound;
+		uint32_t tick = 0;
+		// Sound, Speech, DialogOpen: resource; Text, OverheadText, DialogState: text (UTF-8)
+		std::string resource;
+		std::string text;
+		uint32_t color = 0;
+		uint32_t speaker = 0;
+		uint32_t target = 0;
+		int32_t x = 0;
+		int32_t y = 0;
+		bool spatial = false;
+		uint32_t serial = 0;
+		uint32_t strref = 0;
+		std::vector<std::pair<int32_t, std::string>> choices;
+		// AreaChange
+		std::string fromArea;
+		std::string toArea;
+		// CommandRejected
+		uint16_t index = 0;
+		RejectReason reason = RejectReason::Malformed;
+		// EventsDropped
+		uint32_t dropped = 0;
+	};
+
+	/** Decodes one event; false if it is malformed or of an unknown type. */
+	bool DecodeEvent(const uint8_t* data, size_t size, EventData& event);
+
+	/** UTF-16 (GemRB's String) to UTF-8; invalid surrogates become U+FFFD. */
+	std::string ToUTF8(const String& text);
+
+}
+}
+
+#endif
