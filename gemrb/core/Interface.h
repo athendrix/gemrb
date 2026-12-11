@@ -348,6 +348,7 @@ private:
 	std::unique_ptr<ItemDragOp> DraggedItem;
 	// Current Store
 	Store* CurrentStore = nullptr;
+	bool presentedStore = false; // CurrentStore is a presentation client's (PresentStore)
 	// Index of current container
 	Container* CurrentContainer = nullptr;
 	bool UseContainer = false;
@@ -591,8 +592,25 @@ public:
 	bool ResolveRandomItem(CREItem* itm) const;
 	ieStrRef GetRumour(const ResRef& resname);
 	Container* GetCurrentContainer();
+	/** The current container's window is (to be) shown: a party member reached it (UseContainer). */
+	bool IsContainerInUse() const noexcept { return CurrentContainer && UseContainer; }
 	int CloseCurrentContainer();
 	void SetCurrentContainer(const Actor* actor, Container* arg, bool flag = false);
+	/**
+	 * A presentation client shows its server's container and store (fork/CLIENT.md): these set
+	 * them without the game's rules (no selection check, no store cache). The store stays the
+	 * caller's: closing it never saves it to the cache.
+	 */
+	void PresentContainer(Container* container, bool inUse) noexcept
+	{
+		CurrentContainer = container;
+		UseContainer = container && inUse;
+	}
+	void PresentStore(Store* store) noexcept
+	{
+		CurrentStore = store;
+		presentedStore = store != nullptr;
+	}
 	Store* GetCurrentStore();
 	void CloseCurrentStore();
 	Store* SetCurrentStore(const ResRef& resName, ieDword owner);

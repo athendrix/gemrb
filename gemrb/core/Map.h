@@ -509,6 +509,13 @@ public:
 	ieDword HasVVCCell(const ResRef& resource, const Point& p) const;
 	void AddVVCell(std::unique_ptr<VEFObject> vvc);
 	void AddVVCell(std::unique_ptr<ScriptedAnimation> vvc);
+	/**
+	 * A presentation client's projectiles and area effects (fork/CLIENT.md): its map never
+	 * ticks, so they come and go as the server's views say.
+	 */
+	Projectile* PresentProjectile(std::unique_ptr<Projectile> pro);
+	void RemovePresentedProjectile(const Projectile* pro);
+	void RemoveVVCell(const VEFObject* vvc);
 	bool CanFree() const;
 	int GetCursor(const Point& p) const;
 	//adds a sparkle puff of colour to a point in the area

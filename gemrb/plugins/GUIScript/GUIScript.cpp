@@ -6856,7 +6856,8 @@ error.\n\
 
 static PyObject* GemRB_LeaveStore(PyObject* /*self*/, PyObject* /*args*/)
 {
-	core->CloseCurrentStore();
+	// a command, so a server's store closes too (fork/CLIENT.md); at once in a local session
+	RunPlayerCommand(Command(CommandVerb::LeaveStore));
 	core->ResetEventFlag(EF_OPENSTORE);
 	core->SetEventFlag(EF_PORTRAIT);
 	Py_RETURN_NONE;
@@ -6929,7 +6930,8 @@ open. This function will also remove empty ground piles.\n\
 
 static PyObject* GemRB_LeaveContainer(PyObject* /*self*/, PyObject* /*args*/)
 {
-	core->CloseCurrentContainer();
+	// a command, so a server's container closes too (fork/CLIENT.md); at once in a local session
+	RunPlayerCommand(Command(CommandVerb::LeaveContainer));
 	Py_RETURN_NONE;
 }
 

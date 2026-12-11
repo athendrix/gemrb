@@ -17,8 +17,10 @@
 #include "InterfaceConfig.h"
 #include "ValhallaServer.h"
 
+#include "GameScript/GSUtils.h"
 #include "Logging/Logging.h"
 #include "Net/SocketTransport.h"
+#include "Scriptable/Actor.h"
 
 #include <chrono>
 #include <clocale>
@@ -44,6 +46,7 @@ void Usage()
 		"  --lockstep       tick once every client acknowledged the last view (else 15 Hz real time)\n"
 		"  --ticks N        stop after N simulation ticks\n"
 		"  --combat         the golden combat scenario's setup (a rabbit next to the party)\n"
+		"  --split          the second party member starts in the demo's other area (ar0110)\n"
 		"  --record F       write the command lists clients sent, by tick\n"
 		"  --replay F       no network: submit a --record file directly, tick by tick\n"
 		"  --hashes F       write the state hash after every tick\n"
@@ -111,6 +114,7 @@ int main(int argc, char* argv[])
 	bool anyInterface = false;
 	unsigned long ticks = 0;
 	bool combat = false;
+	bool split = false;
 	std::string recordFile;
 	std::string replayFile;
 	std::string hashFile;
@@ -151,6 +155,8 @@ int main(int argc, char* argv[])
 				anyInterface = true;
 			} else if (arg == "--combat") {
 				combat = true;
+			} else if (arg == "--split") {
+				split = true;
 			} else {
 				Usage();
 				return 2;
@@ -194,6 +200,16 @@ int main(int argc, char* argv[])
 			return 1;
 		}
 		if (combat) GoldenScenarios::CombatSetup(server.GetGame());
+		if (split) {
+			// a party in two areas: every seat's view carries both (fork/CLIENT.md §4.2)
+			Actor* pc = server.GetGame()->GetPC(1, false);
+			if (!pc) {
+				fprintf(stderr, "gemrb-server: --split needs two party members\n");
+				Valhalla::Server::StopEngine();
+				return 1;
+			}
+			MoveBetweenAreasCore(pc, ResRef("ar0110"), Point(400, 400), -1, true);
+		}
 
 		std::ofstream hashes;
 		if (!hashFile.empty()) hashes.open(hashFile);

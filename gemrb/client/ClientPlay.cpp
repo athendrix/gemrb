@@ -5,10 +5,13 @@
 #include "ClientPlay.h"
 
 #include "Command.h"
+#include "DialogHandler.h"
 #include "Game.h"
 #include "Interface.h"
+#include "ScriptEngine.h"
 
 #include "GUI/GameControl.h"
+#include "GUI/TextArea.h"
 #include "Logging/Logging.h"
 #include "Scriptable/Actor.h"
 
@@ -44,8 +47,12 @@ void ClientPlay::GameEntered(Game& game)
 	queue.networked = true;
 }
 
-void ClientPlay::Script(Game& game, uint32_t tick) const
+void ClientPlay::Script(Game& game, uint32_t tick)
 {
+	if (options.script == "dialogue") {
+		DialogueScript(game, tick);
+		return;
+	}
 	// (ticks counted from the first view shown) what the GUI does for a click, a key or a button:
 	// the same functions, so the same commands
 	if (tick == 0 || tick == 74) core->RequestPause(PauseState::Off, PF_QUIET);
@@ -77,6 +84,69 @@ void ClientPlay::Script(Game& game, uint32_t tick) const
 		default:
 			break;
 	}
+}
+
+void ClientPlay::DialogueScript(Game& game, uint32_t tick)
+{
+	const GameControl* gc = core->GetGameControl();
+	if (!gc || !world.HasView() || world.Latest().areas.empty()) return;
+	// the space bar while the game is paused (the demo's chapter screen pauses its first tick)
+	const bool paused = world.Latest().flags & uint8_t(Valhalla::ViewFlag::Paused);
+	if (paused && !talked) {
+		if (tick % 2 == 0) core->RequestPause(PauseState::Off, PF_QUIET);
+		return;
+	}
+	if (!talked) {
+		// a click on the riddler (its short name is the demo's string 8) with the talk cursor
+		constexpr uint32_t RiddlerName = 8;
+		Actor* pc0 = game.GetPC(0, false);
+		for (const Valhalla::ViewActor& record : world.Latest().areas[0].actors) {
+			if (record.flags & uint8_t(Valhalla::ActorFlag::InParty) || record.name != RiddlerName) continue;
+			Actor* riddler = presenter.Mirror(record.id);
+			if (!pc0 || !riddler) break;
+			gc->TryToTalk(pc0, riddler);
+			talked = true;
+		}
+		return;
+	}
+
+	// answers, by the strrefs of riddler.d: "Who are you?", "What do you mean?", "Fine,
+	// whatever, see you later." (an exit); a state without them takes its button
+	const ClientWorld::Dialogue& dialogue = world.CurrentDialogue();
+	if (!dialogue.shown || dialogue.serial == answeredSerial || !(gc->GetDialogueFlags() & DF_IN_DIALOG)) return;
+	// the state reached the world with this view; its window shows it once the events are presented
+	if (!gc->dialoghandler || gc->dialoghandler->GetChoiceSerial() != dialogue.serial) return;
+	static const uint32_t answers[] = { 11, 20, 23 };
+	TextArea* ta = core->GetMessageTextArea();
+	for (uint32_t want : answers) {
+		for (size_t i = 0; i < dialogue.choiceRefs.size() && ta; ++i) {
+			if (dialogue.choiceRefs[i] != want) continue;
+			// what a click on the option does
+			ta->SelectAvailableOption(i);
+			answeredSerial = dialogue.serial;
+			++dialogueChoices;
+			return;
+		}
+	}
+	if (dialogue.button) {
+		// the continue or end button's handler
+		if (auto gui = core->GetGUIScriptEngine()) gui->RunFunction("GUIWORLD", "CloseContinueWindow");
+		answeredSerial = dialogue.serial;
+		++dialogueChoices;
+	}
+}
+
+std::string ClientPlay::CheckDialogue() const
+{
+	// what the server shows (the view's flag, the events) and what the GUI shows agree
+	const ClientWorld::Dialogue& dialogue = world.CurrentDialogue();
+	const bool viewSays = world.Latest().flags & uint8_t(Valhalla::ViewFlag::Dialogue);
+	if (viewSays != dialogue.open) return "the dialogue events and the view's dialogue flag differ";
+	const GameControl* gc = core->GetGameControl();
+	if (!gc) return std::string();
+	if (bool(gc->GetDialogueFlags() & DF_IN_DIALOG) != dialogue.open) return "the dialogue window does not follow the server's dialogue";
+	if (dialogue.shown && gc->dialoghandler && gc->dialoghandler->GetChoiceSerial() != dialogue.serial) return "the dialogue window's choices name another state";
+	return std::string();
 }
 
 void ClientPlay::SendCommands(Game& game)
@@ -131,8 +201,20 @@ void ClientPlay::Frame(Game* game, tick_t now)
 		if (!options.script.empty()) Script(*game, world.Latest().tick - firstTick);
 		if (options.ticks && world.Latest().tick - firstTick >= options.ticks) running = false;
 	}
-	// sounds, text and overhead text of the ticks the views showed
-	if (world.HasView()) presenter.PresentEvents(world.TakeEvents());
+	// sounds, text, overhead text and dialogue of the ticks the views showed
+	if (world.HasView()) {
+		presenter.PresentEvents(world.TakeEvents());
+		const bool inDialogue = world.CurrentDialogue().open;
+		if (wasInDialogue && !inDialogue) ++dialoguesClosed;
+		wasInDialogue = inDialogue;
+		if (options.check) {
+			const std::string why = CheckDialogue();
+			if (!why.empty()) {
+				Fail("tick " + std::to_string(world.Latest().tick) + ": " + why);
+				return;
+			}
+		}
+	}
 	// party sheets and the game's detail, as they complete (also between views)
 	if (world.HasView()) {
 		const std::vector<uint32_t> changed = world.TakeChangedDetails();

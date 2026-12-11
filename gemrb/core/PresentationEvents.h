@@ -48,6 +48,11 @@ struct PresentationEvent {
 	ieStrRef strref = ieStrRef::INVALID;
 	uint32_t serial = 0; // dialogue choice serial (DialogChoose commands name it)
 	std::vector<std::pair<int, String>> choices; // dialogue options: transition index, text
+	std::vector<ieStrRef> choiceRefs; // the options' strrefs, as choices
+	// DialogState: the state's button instead of (or after) options: 0 none, 1 continue, 2 end;
+	// buttonChoice is the transition it picks (what the GUI's DialogOption variable holds)
+	uint8_t button = 0;
+	int buttonChoice = -1;
 };
 
 class GEM_EXPORT PresentationSink {

@@ -9,6 +9,7 @@
 #include "ie_stats.h"
 
 #include "Determinism.h"
+#include "DialogHandler.h"
 #include "Game.h"
 #include "GameData.h"
 #include "Interface.h"
@@ -101,19 +102,24 @@ namespace Valhalla {
 						w.U32(event.target);
 						w.U32(uint32_t(event.strref));
 						// the state's text gets up to half the event, the choices share the rest
-						w.Text(ToUTF8(event.text), Budget(w.Size(), 2) / 2);
+						// but the button (u8 kind, i32 transition) at the end
+						constexpr size_t buttonBytes = 5;
+						w.Text(ToUTF8(event.text), Budget(w.Size(), 2 + buttonBytes) / 2);
 						const size_t countAt = w.Size();
 						w.U16(0);
 						uint16_t written = 0;
-						for (size_t i = 0; i < event.choices.size(); ++i) {
+						for (size_t i = 0; i < event.choices.size() && i < 0xFFFF; ++i) {
 							const size_t left = event.choices.size() - i;
-							const size_t room = Budget(w.Size(), 0) / left;
-							if (room < 6) break; // index and length
+							const size_t room = Budget(w.Size(), buttonBytes) / left;
+							if (room < 10) break; // index, strref and length
 							w.I32(event.choices[i].first);
-							w.Text(ToUTF8(event.choices[i].second), room - 6);
+							w.U32(i < event.choiceRefs.size() ? uint32_t(event.choiceRefs[i]) : uint32_t(ieStrRef::INVALID));
+							w.Text(ToUTF8(event.choices[i].second), room - 10);
 							++written;
 						}
 						w.PatchU16(countAt, written);
+						w.U8(event.button);
+						w.I32(event.buttonChoice);
 						break;
 					}
 				case PresentationEventType::DialogClose:
@@ -244,6 +250,15 @@ namespace Valhalla {
 		// replicated servers and replays then produce the same events
 		RNG::Cosmetic().Seed(config.seed ^ 0xC05E7C1CULL);
 
+		// a container or store left open by an earlier game of this process is not this one's
+		core->PresentContainer(nullptr, false);
+		if (core->GetCurrentStore()) core->CloseCurrentStore();
+		// nor is its dialogue: choices name the serial counted from this game's start, so a
+		// replay or a replicated server of it accepts the same choices
+		GameControl* gc = core->GetGameControl();
+		if (gc && gc->dialoghandler) gc->dialoghandler->SetChoiceSerial(0);
+		core->GetDictionary().Set("DialogChoose", -3);
+
 		game = nullptr;
 		if (config.demoParty) {
 			game = SimHarness::LoadDemoGame();
@@ -270,6 +285,8 @@ namespace Valhalla {
 		sentDetails.clear();
 		detailDirty.clear();
 		detailTurn = 0;
+		containerOpener = Opener();
+		dialogueInitiator = 0;
 		config.viewVersion = config.viewVersion == ViewVersion ? ViewVersion : ViewVersion2;
 
 		CommandQueue& queue = game->GetCommandQueue();
@@ -281,6 +298,10 @@ namespace Valhalla {
 			// whatever a command names may have changed its sheet
 			detailDirty.insert(detailDirty.end(), cmd.actors.begin(), cmd.actors.end());
 			if (cmd.target) detailDirty.push_back(cmd.target);
+			// a container's contents go to the seat that opened it
+			if (cmd.verb == CommandVerb::Action && (cmd.flags & CommandFlag::OpenContainer) && !cmd.actors.empty()) {
+				containerOpener = { cmd.seat < config.seats ? int(cmd.seat) : -1, cmd.actors[0], cmd.target };
+			}
 		};
 		SetPresentationSink(this);
 
@@ -450,6 +471,8 @@ namespace Valhalla {
 
 	void Server::Emit(const PresentationEvent& event)
 	{
+		// a store opened in a dialogue is the trade of the seat whose party member started it
+		if (event.type == PresentationEventType::DialogOpen) dialogueInitiator = event.speaker;
 		if (simEvents >= MaxEventsPerTick) {
 			++droppedEvents;
 			return;
@@ -485,6 +508,7 @@ namespace Valhalla {
 		++simTicks;
 
 		AssignOwners();
+		OpenDialogue();
 		hash = ComputeStateHash(*game);
 		BuildViews();
 		if (config.details) BuildDetails(false);
@@ -498,6 +522,24 @@ namespace Valhalla {
 		simEvents = 0;
 		droppedEvents = 0;
 		rejections.assign(config.seats, 0);
+	}
+
+	void Server::OpenDialogue()
+	{
+		// what the GUI does once a dialogue started (Interface::HandleGUIBehaviour): the opening
+		// choice, a command for the next tick from the server's own seat (a headless server has
+		// no GUI, and its clients only show the dialogue: fork/CLIENT.md §8)
+		const GameControl* gc = core->GetGameControl();
+		if (!gc || !gc->dialoghandler || !(gc->GetDialogueFlags() & DF_IN_DIALOG)) return;
+		auto& vars = core->GetDictionary();
+		if (int(vars.Get("DialogChoose", -3)) != -1) return;
+		vars.Set("DialogChoose", -3);
+		Command cmd(CommandVerb::DialogChoose);
+		cmd.seat = ServerSeat;
+		cmd.ints[0] = -1;
+		cmd.ints[1] = int32_t(gc->dialoghandler->GetChoiceSerial());
+		cmd.ints[2] = 1;
+		accepted.push_back(std::move(cmd));
 	}
 
 	// --- views -------------------------------------------------------------------------------

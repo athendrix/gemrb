@@ -17,6 +17,8 @@
 #include "PluginMgr.h"
 #include "Projectile.h"
 #include "ScriptedAnimation.h"
+#include "Store.h"
+#include "StoreMgr.h"
 #include "TileMap.h"
 #include "VEFObject.h"
 #include "ValhallaServer.h"
@@ -231,7 +233,7 @@ namespace Valhalla {
 				w.Name8(pro->GetName());
 				w.U16(pro->GetType());
 				w.U8(uint8_t(pro->GetOrientation()));
-				w.U8(0);
+				w.U8(uint8_t(pro->GetState())); // the phase
 				w.U32(pro->GetCaster());
 				w.U32(pro->GetTargetID());
 				w.U16(Coord(pro->GetPos().x));
@@ -365,7 +367,129 @@ namespace Valhalla {
 
 	}
 
-	void Server::SendDetail(uint32_t subject, DetailKind kind, std::vector<uint8_t> bytes)
+	namespace {
+
+		/** The container detail: format 1, opener, the container (0: none open), its items. */
+		void ContainerDetailBytes(const Actor* opener, const Container* box, std::vector<uint8_t>& out)
+		{
+			out.clear();
+			Writer w(out);
+			w.U8(1);
+			w.U32(box && opener ? opener->GetGlobalID() : 0);
+			w.U32(box ? box->GetGlobalID() : 0);
+			uint16_t index = 0xFFFF;
+			const Map* map = box ? box->GetCurrentArea() : nullptr;
+			if (map && map->GetTileMap()) {
+				const auto& list = map->GetTileMap()->GetContainers();
+				for (size_t i = 0; i < list.size() && i < 0xFFFF; ++i) {
+					if (list[i].get() == box) index = uint16_t(i);
+				}
+			}
+			w.U16(index);
+			w.Name8(map ? map->GetScriptRef() : ResRef());
+			w.U16(box ? box->containerType : 0);
+			w.U32(box ? box->Flags : 0);
+			// every item, bounded by the detail's size
+			const size_t room = (MaxDetailSize - out.size() - 2) / ContainerItemSize;
+			const int slots = box ? box->inventory.GetSlotCount() : 0;
+			const size_t count = std::min({ size_t(std::max(slots, 0)), room, size_t(0xFFFF) });
+			w.U16(uint16_t(count));
+			for (size_t i = 0; i < count; ++i) {
+				const CREItem* item = box->inventory.GetSlotItem(ieDword(i));
+				w.Name8(item ? item->ItemResRef : ResRef());
+				w.U16(item ? item->Expired : 0);
+				for (int k = 0; k < 3; ++k) {
+					w.U16(item ? item->Usages[k] : 0);
+				}
+				w.U32(item ? item->Flags : 0);
+			}
+		}
+
+		/**
+		 * The store detail: format 1, owner, name, the STO export, which items are available, and
+		 * per item the amount being bought and whether it is selected.
+		 */
+		void StoreDetailBytes(Store* store, std::vector<uint8_t>& out)
+		{
+			out.clear();
+			Writer w(out);
+			w.U8(1);
+			std::vector<uint8_t> sto;
+			if (store) {
+				auto sm = MakePluginHolder<StoreMgr>(IE_STO_CLASS_ID);
+				// the largest STO layout (V9 header, V1.1 items) bounds the export
+				const size_t capacity = 156 + 84 + store->drinks.size() * 20 + store->cures.size() * 12 +
+					store->purchased_categories.size() * 4 + store->items.size() * 88 + 0x100;
+				if (sm && capacity <= MaxDetailSize) {
+					void* buffer = calloc(capacity, 1);
+					if (buffer) {
+						MemoryStream stream("store", buffer, strpos_t(capacity)); // owns buffer
+						if (sm->PutStore(&stream, store) && stream.GetPos() <= capacity) {
+							const auto* bytes = static_cast<const uint8_t*>(buffer);
+							sto.assign(bytes, bytes + stream.GetPos());
+						}
+					}
+				}
+			}
+			const bool open = store && !sto.empty();
+			w.U32(open ? store->GetOwnerID() : 0);
+			w.Name8(open ? store->Name : ResRef());
+			w.U32(uint32_t(sto.size()));
+			w.Bytes(sto.data(), sto.size());
+			// availability: the triggers are simulation state, evaluated here
+			const size_t count = open ? std::min<size_t>(store->items.size(), 0xFFFF) : 0;
+			std::vector<uint8_t> available((count + 7) / 8, 0);
+			if (open) {
+				const int stock = store->GetRealStockSize();
+				for (int i = 0; i < stock; ++i) {
+					const STOItem* item = store->GetItem(unsigned(i), true);
+					const auto at = std::find(store->items.begin(), store->items.end(), item);
+					const size_t k = size_t(at - store->items.begin());
+					if (item && k < count) available[k / 8] |= uint8_t(1u << (k % 8));
+				}
+			}
+			w.U16(uint16_t(count));
+			w.Bytes(available.data(), available.size());
+			// the trade being prepared, which the STO import forgets
+			for (size_t k = 0; k < count; ++k) {
+				w.U16(store->items[k]->PurchasedAmount);
+				w.U8((store->items[k]->Flags & IE_INV_ITEM_SELECTED) ? 1 : 0);
+			}
+		}
+
+	}
+
+	void Server::BuildSeatDetails()
+	{
+		// the open container goes to the seat whose party member opened it; a closed one once,
+		// to whoever had it (the detail is sent only when its bytes change)
+		std::vector<uint8_t> bytes;
+		const Container* box = core->IsContainerInUse() ? core->GetCurrentContainer() : nullptr;
+		const Actor* opener = containerOpener.actor ? game->GetActorByGlobalID(containerOpener.actor) : nullptr;
+		int boxSeat = -1;
+		if (box && opener && containerOpener.target == box->GetGlobalID()) boxSeat = containerOpener.seat;
+		// the store, for the seat that started the dialogue that opened it (else the first seat)
+		Store* store = core->GetCurrentStore();
+		int storeSeat = -1;
+		if (store) {
+			const Actor* initiator = dialogueInitiator ? game->GetActorByGlobalID(dialogueInitiator) : nullptr;
+			storeSeat = std::max(0, OwnerOf(initiator));
+		}
+		for (uint8_t seat = 0; seat < config.seats; ++seat) {
+			const uint32_t containerSubject = ContainerSubject(seat);
+			if (boxSeat == seat || sentDetails.count(containerSubject)) {
+				ContainerDetailBytes(opener, boxSeat == seat ? box : nullptr, bytes);
+				SendDetail(containerSubject, DetailKind::Container, std::move(bytes), seat);
+			}
+			const uint32_t storeSubject = StoreSubject(seat);
+			if (storeSeat == seat || sentDetails.count(storeSubject)) {
+				StoreDetailBytes(storeSeat == seat ? store : nullptr, bytes);
+				SendDetail(storeSubject, DetailKind::Store, std::move(bytes), seat);
+			}
+		}
+	}
+
+	void Server::SendDetail(uint32_t subject, DetailKind kind, std::vector<uint8_t> bytes, int seat)
 	{
 		SentDetail& sent = sentDetails[subject];
 		if (sent.version != 0 && sent.bytes == bytes) return;
@@ -388,7 +512,7 @@ namespace Valhalla {
 			const size_t from = c * DetailChunkPayload;
 			const size_t n = std::min(DetailChunkPayload, bytes.size() - from);
 			w.Bytes(bytes.data() + from, n);
-			AddEvent(-1, std::move(event));
+			AddEvent(seat, std::move(event));
 			++detailsSent;
 		}
 		detailBytesSent += bytes.size();
@@ -417,6 +541,7 @@ namespace Valhalla {
 		detailDirty.clear();
 		GameDetailBytes(*game, bytes);
 		SendDetail(0, DetailKind::Game, std::move(bytes));
+		BuildSeatDetails();
 	}
 
 }

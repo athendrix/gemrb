@@ -119,8 +119,23 @@ namespace Valhalla {
 
 	enum class DetailKind : uint8_t {
 		PartyMember = 1, // CHR export, modified stats
-		Game = 2 // reputation, formation, journal
+		Game = 2, // reputation, formation, journal
+		Container = 3, // the container a seat's party member opened, to that seat
+		Store = 4 // the store a seat's party member is trading with, to that seat
 	};
+
+	/** Detail subjects that are not actors (server global IDs stay below these). */
+	constexpr uint32_t ContainerSubjectBase = 0xFFFF0000; // + seat
+	constexpr uint32_t StoreSubjectBase = 0xFFFE0000; // + seat
+	constexpr uint32_t ContainerSubject(uint8_t seat) noexcept
+	{
+		return ContainerSubjectBase | seat;
+	}
+	constexpr uint32_t StoreSubject(uint8_t seat) noexcept
+	{
+		return StoreSubjectBase | seat;
+	}
+	constexpr size_t ContainerItemSize = 20; // char[8] resref, u16 expired, u16 usages[3], u32 flags
 
 	enum class VisualFlag : uint8_t {
 		AvatarRemoved = 1u << 0,
@@ -237,6 +252,7 @@ namespace Valhalla {
 	private:
 		void Emit(const PresentationEvent& event) override;
 		void AssignOwners();
+		void OpenDialogue();
 		bool CheckOwnership(const Command& cmd, uint8_t seat, std::string* why) const;
 		bool OwnsActorID(ieDword id, uint8_t seat, std::string* why) const;
 		std::vector<Map*> SeatAreas(uint8_t seat) const;
@@ -245,7 +261,8 @@ namespace Valhalla {
 		void BuildViewV2(uint8_t seat, std::vector<uint8_t>& out) const;
 		void AddEvent(int seat, std::vector<uint8_t> bytes);
 		void BuildDetails(bool all);
-		void SendDetail(uint32_t subject, DetailKind kind, std::vector<uint8_t> bytes);
+		void BuildSeatDetails();
+		void SendDetail(uint32_t subject, DetailKind kind, std::vector<uint8_t> bytes, int seat = -1);
 
 		ServerConfig config;
 		Game* game = nullptr;
@@ -269,6 +286,15 @@ namespace Valhalla {
 		};
 		std::map<uint32_t, SentDetail> sentDetails; // per subject (actor ID, 0 the game)
 		std::vector<ieDword> detailDirty; // actors named by commands this tick
+		// who opened the current container (the last OpenContainer command) and who started
+		// the current dialogue (its stores open for that seat): the container and store details
+		struct Opener {
+			int seat = -1;
+			ieDword actor = 0;
+			ieDword target = 0;
+		};
+		Opener containerOpener;
+		ieDword dialogueInitiator = 0;
 		uint32_t detailTurn = 0; // round robin over the party
 
 	public:
@@ -348,6 +374,7 @@ namespace Valhalla {
 		int32_t destX = 0;
 		int32_t destY = 0;
 		uint16_t travelTicks = 0; // version 2
+		uint8_t phase = 0; // version 2: ProjectileState
 	};
 
 	struct ViewVfx {
@@ -416,6 +443,9 @@ namespace Valhalla {
 		uint32_t serial = 0;
 		uint32_t strref = 0;
 		std::vector<std::pair<int32_t, std::string>> choices;
+		std::vector<uint32_t> choiceRefs; // DialogState: the choices' strrefs
+		uint8_t button = 0; // DialogState: 0 none, 1 continue, 2 end
+		int32_t buttonChoice = -1; // the transition the button picks
 		// AreaChange
 		std::string fromArea;
 		std::string toArea;
@@ -490,6 +520,36 @@ namespace Valhalla {
 		std::vector<JournalDetail> journal;
 	};
 	bool DecodeGameDetail(const std::vector<uint8_t>& bytes, GameDetail& out);
+
+	struct ContainerItemDetail {
+		std::string resref;
+		uint16_t expired = 0;
+		uint16_t usages[3] = {};
+		uint32_t flags = 0;
+	};
+	/** The container a seat has open (DetailKind::Container); container 0: none. */
+	struct ContainerDetail {
+		uint32_t opener = 0;
+		uint32_t container = 0;
+		uint16_t index = 0xFFFF; // in its area's container list
+		std::string area;
+		uint16_t type = 0;
+		uint32_t flags = 0;
+		std::vector<ContainerItemDetail> items;
+	};
+	bool DecodeContainerDetail(const std::vector<uint8_t>& bytes, ContainerDetail& out);
+
+	/** The store a seat trades with (DetailKind::Store); an empty name: none. */
+	struct StoreDetail {
+		uint32_t owner = 0; // the store owner's global ID
+		std::string name;
+		std::vector<uint8_t> sto; // the STO file as the server holds it (stock, prices)
+		std::vector<bool> available; // per item of the STO: its availability trigger holds
+		// per item: the trade being prepared (an STO import forgets it)
+		std::vector<uint16_t> purchased; // PurchasedAmount
+		std::vector<bool> selected; // IE_INV_ITEM_SELECTED
+	};
+	bool DecodeStoreDetail(const std::vector<uint8_t>& bytes, StoreDetail& out);
 
 	/**
 	 * View deltas for links without their own (fork/CLIENT.md §4.4): the view XOR the base view

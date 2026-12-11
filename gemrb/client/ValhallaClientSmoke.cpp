@@ -165,6 +165,7 @@ int main(int argc, char* argv[])
 		Stats frames; // what a 60 Hz frame costs: a render, plus a view update every framesPerView frames
 		size_t viewBytes = 0;
 		uint64_t hostTick = 0;
+		size_t mostAreas = 0; // in one view (party members in other areas)
 		for (const Record& record : records) {
 			const auto u = std::chrono::steady_clock::now();
 			const uint64_t nowMs = hostTick * 1000 / 60;
@@ -178,6 +179,7 @@ int main(int argc, char* argv[])
 			}
 			const double updateMs = Since(u);
 			updates.Add(updateMs);
+			mostAreas = std::max(mostAreas, client.World().Latest().areas.size());
 			viewBytes += record.view.size();
 			if (check) {
 				const std::string why = client.Check();
@@ -201,7 +203,7 @@ int main(int argc, char* argv[])
 		fmt::print("  view update: {}\n", updates.Describe());
 		fmt::print("  render:      {}\n", renders.Describe());
 		fmt::print("  frame:       {}\n", frames.Describe());
-		if (check && status == 0) fmt::print("  the mirror matched all {} views\n", records.size());
+		if (check && status == 0) fmt::print("  the mirror matched all {} views, up to {} areas in one\n", records.size(), mostAreas);
 	}
 	Valhalla::Server::StopEngine();
 	return status;

@@ -95,6 +95,16 @@ Store* STOImporter::GetStore(Store* s)
 		memset(s->unknown3, 0, 80);
 	}
 
+	// no section can hold more records than the file has bytes for (stores also arrive from
+	// a session server over the network: fork/CLIENT.md)
+	const uint64_t size = str->Size();
+	if (uint64_t(s->PurchasedCategoriesCount) * 4 > size || uint64_t(shopType) * 28 > size ||
+	    uint64_t(s->DrinksCount) * 20 > size || uint64_t(s->CuresCount) * 12 > size) {
+		Log(ERROR, "STOImporter", "Store counts exceed the file size!");
+		delete s;
+		return nullptr;
+	}
+
 	s->purchased_categories.resize(s->PurchasedCategoriesCount);
 	s->items.resize(shopType);
 	s->drinks.resize(s->DrinksCount);

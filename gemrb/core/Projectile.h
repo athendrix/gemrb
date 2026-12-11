@@ -316,6 +316,13 @@ public:
 	bool FailedIDS(const Actor* target) const;
 	bool IsWaitingForTrigger() const;
 	void SetState(ProjectileState newState) { state = newState; };
+	ProjectileState GetState() const { return state; }
+	/**
+	 * A presentation client's projectile (fork/CLIENT.md): placed where the server's is, in its
+	 * state, drawn by the travel clock ticks; it never updates itself. The first call makes
+	 * the travel animations.
+	 */
+	void Present(Map* map, const Point& pos, int z, const Point& dest, orient_t face, ProjectileState newState, unsigned int ticks);
 	void SetTarget(ieDword t, bool fake);
 	void SetTarget(const Point& p);
 	bool PointInRadius(const Point& p) const;

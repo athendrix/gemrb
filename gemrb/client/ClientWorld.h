@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <deque>
 #include <map>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -55,6 +56,28 @@ public:
 	/** The render fraction for a local time: elapsed since the latest view over one tick, clamped. */
 	float Alpha(uint64_t nowMs, unsigned int tickMs) const;
 
+	/**
+	 * The dialogue the server shows (events 5–7; fork/CLIENT.md §8): who talks, the state's
+	 * text and the options whose conditions the server evaluated, and the button (continue or
+	 * end) with the transition it picks. Choices name the serial (DialogChoose commands).
+	 */
+	struct Dialogue {
+		bool open = false;
+		std::string resource;
+		uint32_t initiator = 0; // the party member who started it (DialogOpen's speaker)
+		uint32_t partner = 0; // whom it talks to (DialogOpen's target)
+		bool shown = false; // a state arrived since it opened
+		uint32_t serial = 0;
+		uint32_t speaker = 0; // the state's speaker (the partner, or a linked dialogue's owner)
+		uint32_t strref = 0xFFFFFFFF;
+		std::string text;
+		std::vector<std::pair<int32_t, std::string>> choices; // transition index, text
+		std::vector<uint32_t> choiceRefs;
+		uint8_t button = 0; // 0 none, 1 continue, 2 end
+		int32_t buttonChoice = -1;
+	};
+	const Dialogue& CurrentDialogue() const noexcept { return dialogue; }
+
 	/** Events (other than details) in arrival order since the last call. */
 	std::vector<Valhalla::EventData> TakeEvents();
 	/** The newest complete detail of subject (actor ID, 0 the game), or nullptr. */
@@ -84,6 +107,7 @@ private:
 	uint64_t latestArrival = 0;
 	uint64_t views = 0;
 
+	Dialogue dialogue;
 	std::deque<Valhalla::EventData> pending;
 	Valhalla::DetailAssembler assembler;
 	std::map<uint32_t, Valhalla::DetailBlob> details;

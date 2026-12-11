@@ -58,6 +58,32 @@ bool ClientWorld::ApplyEvent(const uint8_t* data, size_t size)
 		}
 		return true;
 	}
+	switch (event.type) {
+		case Valhalla::EventType::DialogOpen:
+			if (!dialogue.open) dialogue = Dialogue();
+			dialogue.open = true; // again for a linked dialogue: the state follows
+			dialogue.resource = event.resource;
+			dialogue.initiator = event.speaker;
+			dialogue.partner = event.target;
+			break;
+		case Valhalla::EventType::DialogState:
+			dialogue.open = true;
+			dialogue.shown = true;
+			dialogue.serial = event.serial;
+			dialogue.speaker = event.speaker;
+			dialogue.strref = event.strref;
+			dialogue.text = event.text;
+			dialogue.choices = event.choices;
+			dialogue.choiceRefs = event.choiceRefs;
+			dialogue.button = event.button;
+			dialogue.buttonChoice = event.buttonChoice;
+			break;
+		case Valhalla::EventType::DialogClose:
+			dialogue = Dialogue();
+			break;
+		default:
+			break;
+	}
 	if (pending.size() >= MaxPendingEvents) pending.pop_front();
 	pending.push_back(std::move(event));
 	return true;

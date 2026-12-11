@@ -209,8 +209,22 @@ and game-wide values (reputation, journal, formation, chapter).
   member per tick round robin; it is sent only if its bytes differ from the last ones sent (the server keeps the
   last sent bytes per subject). A new or reconnected seat gets everything.
 - **Cost**: one CRE export per tick (~2–6 KB), nothing on the wire when unchanged.
-- Containers, stores and dialogue: a container's contents follow as kind 3 when a party member opens it (the
-  `UseContainer` action); stores as kind 4 (the STO); dialogue is already events (5–7).
+- **Per-seat subjects**: details that only one seat may see are sent with that seat's events only (`AddEvent`
+  to the seat): subject `0xFFFF0000 | seat` for the container, `0xFFFE0000 | seat` for the store (server global
+  IDs stay below these). A closed one is sent once more, empty, to whoever had it.
+- **Kind 3, container** (to the seat whose party member opened it: the `Action` command with
+  `CommandFlag::OpenContainer`, once `UseContainer` reached it, `Interface::IsContainerInUse()`): u8 format (1),
+  u32 opener actor, u32 container ID (0: closed, then no items), u16 index in the ARE's container list (0xFFFF a
+  pile made at runtime), char[8] area, u16 type, u32 flags, u16 item count, then 20 bytes per item: char[8]
+  resref, u16 expiry, u16 usages ×3, u32 flags. Exact length; at most `MaxDetailSize`.
+- **Kind 4, store** (to the seat of the party member that started the dialogue that opened it, else seat 0):
+  u8 format (1), u32 owner ID, char[8] name (empty: closed, then nothing else), u32 STO length, the STO as
+  `StoreMgr::PutStore` writes it (stock, prices, markups, drinks, cures), u16 item count, the availability bitmap
+  (⌈count/8⌉ bytes: the item's availability triggers hold, evaluated on the server), then per item u16 amount
+  being bought and u8 selected (the trade being prepared, which an STO import forgets). The client imports the
+  STO with the STO importer (bounded stream; the importer refuses counts larger than the file), drops the
+  unavailable items and clears the triggers, so nothing is evaluated on the client.
+- Dialogue is events (5–7, §8).
 
 ## 6. Client world and presenter
 
@@ -228,11 +242,14 @@ reuses the bounds-checked `DecodeView`/`DecodeEvent`, and a malformed input leav
   doors and containers before their IDs are known) never collide with server IDs; presentation actors get **the
   server's global ID**, so commands built from them by `GameControl` name the right actors and
   `GetActorByGlobalID()` works.
-- **Areas**: on the camera area's name changing (view, or `AreaChange` event) the presenter loads the area from
-  local files (`Game::GetMap(name, true)`) and **removes the ARE's own actors**: actors come only from views.
+- **Areas**: every area of the view (the camera's first, then those of party members elsewhere) is loaded from
+  local files once (`ClientPresenter::PrepareMap`: `Game::GetMap(name, true)`), and **the ARE's own actors are
+  removed**: actors come only from views. Each mirror actor lives on the map its record's area names and moves
+  between maps with it, so party members in other areas keep portrait, hit points and sheet.
   Doors are matched by index (same ARE, same order) and take the server's ID and open state; containers by index
-  on first sight, piles created at runtime are added at their position (`Map::AddContainer`) with the record's
-  items for ground icons.
+  on first sight (taking the server's ID), piles created at runtime are added at their position
+  (`Map::AddContainer`) with the record's items for ground icons; piles the server no longer has are removed
+  (unless the view was truncated). Area animations take the low 16 bits of their flags (active, …) in order.
 - **Actors**: created on first sight with the record's animation ID and appearance (`Actor::SetBase` of the colour
   stats, `SetAnimationID`, weapon/offhand/helmet refs, armour level), joined to the party in their party slot,
   removed when they leave the view. Each frame: interpolated position, orientation, stance (`SetStanceDirect`)
@@ -242,8 +259,13 @@ reuses the bounds-checked `DecodeView`/`DecodeEvent`, and a malformed input leav
   presentation actor's (`Actor` swap in party slot and map, between frames, keeping position and ID); then the
   server's modified stats are written over the recomputed ones.
 - **Projectiles** and **visual effects**: created from the PRO/VVC/VEF resource on first sight, keyed by
-  (owner, resource, index), positioned from the records each tick, dropped when gone (no simulation phase logic on
-  the client: the record's phase and clock drive the frame).
+  (area, resource, caster/target or owner, index), positioned from the records each tick, dropped when gone (no
+  simulation phase logic on the client: the record's phase and clock drive the frame). A projectile is shown
+  with `Projectile::Present` (`Map::PresentProjectile`: travel and shadow animations, position, height,
+  destination, orientation, the S2 clock); it interpolates between its last two positions. Explosions, line and
+  wall projectiles are not drawn yet (their state is the server's; the record says only `EXPIRED`). Visual effects
+  on actors go through `Actor::AddVVCell`, on the area as `VEFObject`s; their phase, phase ticks, delay, height
+  and position follow the record (`Actor::RemoveVVCell`, `Map::RemoveVVCell` drop them).
 - **Map queues**: the presenter calls `Map::GenerateQueues()`/`SortQueues()` after updating actors (the tick did
   this on the server), and sets the explored/visible bitmaps from the fog section.
 
@@ -273,12 +295,30 @@ points are only cosmetic; a click's map point is the same on any client).
 | 1 sound, 2 speech | `core->GetAudioPlayback()` (positional when flagged), the speech channel for 2 |
 | 3 text | `displaymsg` into the message window (GemRB markup kept) |
 | 4 overhead text | `Scriptable::overHeadText` on the presentation actor/door/container with that ID (or at the point) |
-| 5 dialogue open, 6 state, 7 close | a client-side dialogue view: the message window shows the state's text and the choices; picking one sends `DialogChoose(serial, index)`; close restores the windows |
+| 5 dialogue open, 6 state, 7 close | a client-side dialogue view: the message window shows the state's text and the choices; picking one sends `DialogChoose(serial, index)`; close restores the windows (details below) |
 | 16 area change | load the new camera area (§6) |
 | 17 command rejected | log; the message window in debug builds |
 | 18 events dropped | log |
 | 32 detail | reassemble, then import (§5) |
 
+**Dialogue** (M4). The server runs the DLG; the client only shows it. Event 6 (`DialogState`): u32 serial
+(`DialogHandler`'s choice serial), u32 speaker, u32 partner, u32 state strref, text (up to half the event), u16 choice count, per choice i32 transition index, u32
+the transition's text strref and its text (≥ 10 bytes each; choices that do not fit are left out), then u8 button
+(0 none, 1 continue, 2 end: a state whose only way on is a transition without text) and i32 the transition the
+button takes. The options are already filtered by the server (their conditions are simulation state); the serial
+names the state, so a choice made for an older state is refused.
+- Opening: a headless server has no GUI to send the opening choice (`Interface::HandleGUIBehaviour`); the server
+  does it itself after each tick (`Server::OpenDialogue`): when a dialogue started and the `DialogChoose`
+  variable asks for the opening state, it queues `DialogChoose{-1, serial, 1}` from `ServerSeat` (255) for the
+  next tick, so replays and other servers do the same. `Server::Start` resets the choice serial and that
+  variable (they live in process-wide objects).
+- Client (`ClientPresenter::OpenDialogue/ShowDialogueState/CloseDialogue`): opening sets `DF_IN_DIALOG`,
+  disables the `NOT_DLG` views and runs `GUIWORLD.DialogStarted`; a state sets the handler's serial
+  (`DialogHandler::SetChoiceSerial`), the speaker's portrait and the numbered options in the message window, whose
+  selection submits `DialogChoose` (`Interface::SubmitDialogChoice`); a button state sets `DialogOption` and the
+  continue/end window flag, so the GUI's own button (`GUIWORLD.CloseContinueWindow`) sends the choice; closing
+  restores the windows (`GUIWORLD.DialogEnded`). `ClientWorld::CurrentDialogue()` keeps the decoded state for
+  scripts and checks.
 ## 9. UI state: where each window reads from
 
 | UI | needs | source |
@@ -289,8 +329,8 @@ points are only cosmetic; a click's map point is the same on any client).
 | spellbook / priest scroll | known, memorisable, memorised | details; spell definitions (SPL) locally |
 | record screen, level-up | base/modified stats, class levels, XP, proficiencies, effects | details; tables locally |
 | journal | entries | details (kind 2); text from TLK locally |
-| dialogue | text, options, serial | events 5–7 |
-| containers, stores | contents, prices | details kind 3/4 |
+| dialogue | text, options, serial, button | events 5–7 (§8) |
+| containers, stores | contents, prices, availability, the prepared trade | details kind 3/4 (§5) |
 | map, world map | area visited flags, map notes | details kind 2 (world map status), view (fog) |
 | options, save/load | local config; saving is a server operation | local / a future server verb |
 
@@ -305,6 +345,8 @@ Every mutator already produces a `Command` (S3; ARCHITECTURE.md lists them). In 
 - `Game::RunCommand()` (GUI-synchronous verbs) returns `PredictCommand()`'s answer on the mirror, as in lockstep
   networked play, and the GUI refreshes when the detail arrives (`EF_COMMANDS`/`CommandsApplied` is raised by
   the presenter after importing a detail);
+- leaving the container and store windows are commands too (`LeaveContainer` 34, `LeaveStore` 35, from
+  `GemRB.LeaveContainer`/`LeaveStore`), as both are simulation state (the open container, the current store);
 - verbs that apply locally without a game (chargen) are not available in a client (a "join with this
   character" command is future work, as for lockstep).
 
@@ -407,7 +449,7 @@ Measured before and after in Status. Targets, all equivalent in behaviour:
   - Drawing: the mirror's actors are queued for drawing by `Map::QueueForPresentation()` (the tick's
     `GenerateQueues()` would activate, schedule and delete dead actors), sorted again after interpolation.
     Checked with SDL under Xvfb: the demo area with the party and the rabbit, the actors walking smoothly.
-- **M4, the UI on the client world** (first part done). Single player keeps its direct path: without a
+- **M4, the UI on the client world** (done but for the window audit's open items, §11). Single player keeps its direct path: without a
   `PresentationClient` nothing changes (two Games per process are not safe: `core`, `gamedata` and the global ID
   counter are process-wide), and the client is a separate process. In the client the GUI windows keep their code
   and read the mirror, which is client-side data filled from views and details:
@@ -421,10 +463,38 @@ Measured before and after in Status. Targets, all equivalent in behaviour:
   - message window, overhead text, sounds and speech: events (`ClientPresenter::PresentEvents`; resource names
     must be plain 1–8 character names, so a server cannot point the client at a path);
   - every action: the GUI's own code queues commands (`CommandQueue::networked`), which the client sends.
-  Not yet: dialogue (the DialogOpen/State/Close events are decoded but do not drive the dialogue windows; the GUI
-  needs a client-side `DialogHandler` fed from them), containers and stores (their contents need a detail kind),
-  projectiles and visual effects on the mirror, area animation flags, party members outside the camera's area,
-  and choosing the spatial/voice preset per sound (the events do not carry the channel).
+  - dialogue (§8): the server sends the state with its options already evaluated, the choice strrefs and the
+    continue/end button; the client's message window and continue/end window show them and send `DialogChoose`;
+    the server opens a started dialogue itself (`Server::OpenDialogue`, a `ServerSeat` command);
+  - containers and stores (§5, kinds 3 and 4): the contents to the seat that opened the container, the store's
+    STO with availability and the prepared trade to the trading seat; `Interface::PresentContainer`/
+    `PresentStore` set them on the client without the game's rules (the presented store is never saved to the
+    cache); taking, putting, buying and selling were already commands, leaving the windows now are too;
+  - projectiles (with their phase), visual effects and area animation flags on the mirror (§6);
+  - party members in other areas: every area of the view is loaded and mirrored, actors live on their record's
+    map (`ClientPresenter::Check` verifies every area).
+  Tests: `ClientLinkTest.DialogueReachesTheClientAndItsChoicesMatchTheDirectFeed` (the riddler: eight states,
+  six answers chosen by strref from what the client world shows, a continue and an end button, `Riddles` = 2,
+  and the same lists fed directly give the same hashes every tick), `ContainerContentsReachTheOpenerAnd…`
+  (Container001: the opener's seat gets the items, the other seat nothing; taking the item and leaving are
+  commands; same hashes), `StoreStockReachesTheTraderAnd…` (a cached STO opened by `SetCurrentStore`: the
+  imported copy matches the server's store item for item, a selection comes back as a new detail; same hashes),
+  `FuzzedDialoguesContainersAndStoresDecodeSafely` (9 000 mutated dialogue states, container and store details,
+  then 3 000 mutated STOs through the importer). ctest `gemrb-client-dialogue`: a separate `gemrb-client`
+  process talks to the riddler through `GameControl::TryToTalk`, answers three times through the message
+  window's options and the GUI's continue/end button, sees the dialogue close; the recorded lists replayed
+  directly give identical hashes. ctest `gemrb-client-split-party` (`gemrb-server --split`: the second party
+  member starts in ar0110): every view carries both areas and the mirror holds each actor on its own map.
+  Found and fixed on the way: the STO importer trusted its counts (a hostile store allocated gigabytes; it now
+  refuses counts larger than the file), `GameControl::SetCutSceneMode` and `Interface::SetCutSceneMode`
+  needed windows (a headless server crashed starting any dialogue), `Interface::GetWorldMap` and
+  `MoveBetweenAreasCore` needed a world map (a headless server crashed moving a party member between areas),
+  and the dialogue serial and `DialogChoose` variable leaked from one server to the next in a process.
+  Limits: one container and one store open per server (the engine's `CurrentContainer`/`CurrentStore`); the
+  store goes to the seat of the dialogue's initiator, else seat 0; bags (right-hand stores) and piles' full
+  contents at a party member's feet are not mirrored (the view lists a pile's first three items); projectile
+  explosions, lines and walls are not drawn; mirror NPCs show no portrait in dialogue; the spatial/voice preset
+  per sound is not chosen (events do not carry the channel).
   The CHR import is hardened against hostile sheets (counts fitted to the file, invalid spell pages skipped, at
   least the game's inventory slots), found by fuzzing the import (`FuzzedPartySheetsImportSafely`).
 - **M5, the WebAssembly client** (engine side done; pixels and the GUI scripts not yet).

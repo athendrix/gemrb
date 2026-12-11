@@ -32,6 +32,7 @@
 #include "PluginLoader.h"
 #include "PluginMgr.h"
 #include "PresentationClient.h"
+#include "PresentationEvents.h"
 #include "ProjectileServer.h"
 #include "RNG.h"
 #include "ResourceSource.h"
@@ -1396,6 +1397,7 @@ WorldMap* Interface::GetWorldMap() const
 
 WorldMap* Interface::GetWorldMap(const ResRef& area) const
 {
+	if (!worldmap) return nullptr; // a session server loads no world map
 	size_t index = worldmap->FindAndSetCurrentMap(area);
 	return worldmap->GetWorldMap(index);
 }
@@ -2546,7 +2548,7 @@ void Interface::SetCutSceneMode(bool active)
 	ToggleViewsVisible(!active, "HIDE_CUT");
 
 	if (active) {
-		GetGUIScriptEngine()->RunFunction("GUICommonWindows", "CloseTopWindow");
+		if (GetGUIScriptEngine()) GetGUIScriptEngine()->RunFunction("GUICommonWindows", "CloseTopWindow");
 	} else {
 		SetCutSceneRunner(nullptr);
 	}
@@ -3601,7 +3603,8 @@ int Interface::CloseCurrentContainer()
 void Interface::SetCurrentContainer(const Actor* actor, Container* arg, bool flag)
 {
 	//abort action if the first selected PC isn't the original actor
-	if (actor != GetFirstSelectedPC(false)) {
+	// (a session server has no selection of its own: the seat that sent the command chose)
+	if (actor != GetFirstSelectedPC(false) && !GetPresentationSink()) {
 		CurrentContainer = nullptr;
 		return;
 	}
@@ -3616,7 +3619,8 @@ Store* Interface::GetCurrentStore()
 
 void Interface::CloseCurrentStore()
 {
-	gamedata->SaveStore(CurrentStore);
+	if (!presentedStore) gamedata->SaveStore(CurrentStore);
+	presentedStore = false;
 	CurrentStore = nullptr;
 	vars.Set("BARTER_PC", 0);
 }
@@ -3624,7 +3628,7 @@ void Interface::CloseCurrentStore()
 Store* Interface::SetCurrentStore(const ResRef& resName, ieDword owner)
 {
 	if (CurrentStore) {
-		if (CurrentStore->Name == resName) {
+		if (CurrentStore->Name == resName && !presentedStore) {
 			return CurrentStore;
 		}
 

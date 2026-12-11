@@ -37,6 +37,11 @@ public:
 	bool DialogChoose(unsigned int choose);
 	/** Changes whenever the dialogue shows another state: a choice command names the serial it was made at. */
 	unsigned int GetChoiceSerial() const noexcept { return choiceSerial; }
+	/**
+	 * A presentation client's handler runs no dialogue: it shows the server's (fork/CLIENT.md
+	 * §8), and its choices must name the serial of the state the server showed.
+	 */
+	void SetChoiceSerial(unsigned int serial) noexcept { choiceSerial = serial; }
 
 private:
 	/** this function safely retrieves an Actor by ID */

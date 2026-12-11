@@ -150,6 +150,13 @@ enum class CommandVerb : uint8_t {
 	 */
 	TakeClassLevel = 33,
 
+	// --- the client's windows (branch client-ui, fork/CLIENT.md) -------------------------------
+
+	/** The container window closes: the current container is closed (an empty pile is removed). */
+	LeaveContainer = 34,
+	/** The store window closes: the current store is saved (to the cache) and closed. */
+	LeaveStore = 35,
+
 	Count
 };
 

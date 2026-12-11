@@ -11,9 +11,12 @@
 #     state hashes tick for tick.
 #  3. the Valhalla client's engine side (gemrb-valhalla-client-smoke) fed the direct run's views
 #     must mirror every one of them.
-# usage: client-server-check.sh SERVER CLIENT TESTER_CFG WORKDIR TICKS [VALHALLA_CLIENT_SMOKE]
+#  With SCRIPT dialogue the client talks to the demo's riddler instead and answers through the
+#  dialogue window (its options and buttons); it must make three choices and see the dialogue close.
+# usage: client-server-check.sh SERVER CLIENT TESTER_CFG WORKDIR TICKS [VALHALLA_CLIENT_SMOKE|-] [SCRIPT]
 set -eu
-server=$1 client=$2 cfg=$3 work=$4 ticks=$5 smoke=${6:-}
+server=$1 client=$2 cfg=$3 work=$4 ticks=$5 smoke=${6:-} script=${7:-combat}
+if [ "$smoke" = "-" ]; then smoke=; fi
 rm -rf "$work"
 mkdir -p "$work"
 
@@ -34,11 +37,16 @@ done
 port=$(cat "$work/port")
 
 status=0
-"$client" --connect "127.0.0.1:$port" --seat 0 --check --script combat --ticks "$ticks" -c "$work/client.cfg" 2> "$work/client.log" || status=$?
+"$client" --connect "127.0.0.1:$port" --seat 0 --check --script "$script" --ticks "$ticks" -c "$work/client.cfg" 2> "$work/client.log" || status=$?
 grep 'gemrb-client:' "$work/client.log" || true
 if [ $status -ne 0 ]; then tail -20 "$work/client.log"; exit 1; fi
 # the party's sheets came over the detail channel and became the mirror's party members
 if ! grep -q ', 2 party sheets imported' "$work/client.log"; then echo "the party's details were not imported"; exit 1; fi
+# the dialogue was shown and answered through its window, then closed
+if [ "$script" = dialogue ] && ! grep -q ', 3 dialogue choices, 1 dialogues closed' "$work/client.log"; then
+	echo "the dialogue was not played through the dialogue window"
+	exit 1
+fi
 wait $pid
 trap - EXIT
 
@@ -61,4 +69,4 @@ fi
 if [ -n "$smoke" ]; then
 	"$smoke" -c "$cfg" -s CachePath="$work/cache-smoke" --views "$work/views.gvd" --check 2> "$work/smoke.log"
 fi
-echo "client-server check: $ticks ticks, $(wc -l < "$work/commands") command lists, identical state hashes"
+echo "client-server check ($script): $ticks ticks, $(wc -l < "$work/commands") command lists, identical state hashes"

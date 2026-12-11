@@ -6,7 +6,7 @@
 // usual (video, audio, the GUI scripts); once the GUI enters a game, that game becomes the
 // mirror of the server's views and the GUI's commands go to the server.
 //
-//   gemrb-client --connect HOST:PORT [--seat N] [--check] [--script combat] [--ticks N] [gemrb options]
+//   gemrb-client --connect HOST:PORT [--seat N] [--check] [--script combat|dialogue] [--ticks N] [gemrb options]
 //
 // --check compares the mirror with every view (exit status 1 at the first difference), and
 // --script plays the cross-process check's commands through the GUI's own functions.
@@ -30,7 +30,7 @@ using namespace GemRB;
 
 static void Usage()
 {
-	fprintf(stderr, "usage: gemrb-client --connect HOST:PORT [--seat N] [--check] [--script combat] [--ticks N] [gemrb options]\n");
+	fprintf(stderr, "usage: gemrb-client --connect HOST:PORT [--seat N] [--check] [--script combat|dialogue] [--ticks N] [gemrb options]\n");
 }
 
 int main(int argc, char* argv[])
@@ -65,7 +65,7 @@ int main(int argc, char* argv[])
 	std::string host;
 	uint16_t port = 0;
 	if (address.empty() || !NetPlay::ParseAddress(address, host, port) || (seat > 15 && seat != ClientNet::AnySeat) ||
-	    (!options.script.empty() && options.script != "combat")) {
+	    (!options.script.empty() && options.script != "combat" && options.script != "dialogue")) {
 		Usage();
 		return 2;
 	}
@@ -91,8 +91,9 @@ int main(int argc, char* argv[])
 		gemrb.Main();
 		const bool failed = play->Failed();
 		if (options.check) {
-			fprintf(stderr, "gemrb-client: %llu views checked, %zu party sheets imported%s%s\n", (unsigned long long) play->ViewsChecked(),
-				play->Presenter().Imported(), failed ? ", failed: " : "", failed ? play->Error().c_str() : "");
+			fprintf(stderr, "gemrb-client: %llu views checked, %zu party sheets imported, %zu dialogue choices, %zu dialogues closed%s%s\n",
+				(unsigned long long) play->ViewsChecked(), play->Presenter().Imported(), play->DialogueChoices(), play->DialoguesClosed(),
+				failed ? ", failed: " : "", failed ? play->Error().c_str() : "");
 		}
 		if (failed) status = 1;
 		std::vector<uint32_t> times = play->FrameTimes();

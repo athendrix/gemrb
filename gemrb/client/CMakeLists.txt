@@ -43,6 +43,18 @@ IF(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING AND UNIX)
 			${CMAKE_BINARY_DIR}/tester.cfg ${CMAKE_CURRENT_BINARY_DIR}/check 120 $<TARGET_FILE:gemrb-valhalla-client-smoke>
 		WORKING_DIRECTORY $<TARGET_FILE_DIR:gemrb_core>
 	)
+	# the same with the dialogue window: talking to the riddler, answering, the dialogue closing
+	ADD_TEST(NAME gemrb-client-dialogue
+		COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/client-server-check.sh $<TARGET_FILE:gemrb-server> $<TARGET_FILE:gemrb-client>
+			${CMAKE_BINARY_DIR}/tester.cfg ${CMAKE_CURRENT_BINARY_DIR}/check-dialogue 200 - dialogue
+		WORKING_DIRECTORY $<TARGET_FILE_DIR:gemrb_core>
+	)
+	# a party in two areas: the views carry both, the mirror holds each actor on its own map
+	ADD_TEST(NAME gemrb-client-split-party
+		COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/split-party-check.sh $<TARGET_FILE:gemrb-server> $<TARGET_FILE:gemrb-valhalla-client-smoke>
+			${CMAKE_BINARY_DIR}/tester.cfg ${CMAKE_CURRENT_BINARY_DIR}/check-split 60
+		WORKING_DIRECTORY $<TARGET_FILE_DIR:gemrb_core>
+	)
 ENDIF()
 ENDIF() # NOT SIM_ONLY
 

@@ -13,8 +13,11 @@
 #define CLIENT_CLIENTPRESENTER_H
 
 #include "ClientWorld.h"
+#include "Projectile.h"
+#include "Region.h"
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -24,6 +27,10 @@ namespace GemRB {
 class Actor;
 class Game;
 class Map;
+class Projectile;
+class ScriptedAnimation;
+class Store;
+class VEFObject;
 
 class ClientPresenter {
 public:
@@ -50,7 +57,9 @@ public:
 	/**
 	 * Events as the engine presents them: sounds and speech (only plain resource names are
 	 * played), message window lines, overhead text on the mirror actors, refused commands as
-	 * feedback. Dialogue events are not presented yet (fork/CLIENT.md, status).
+	 * feedback. Dialogue events drive the GUI's dialogue: the message window lists the options
+	 * the server evaluated, the continue and end buttons pick the state's button transition,
+	 * and every pick is a DialogChoose command naming the server's serial.
 	 */
 	void PresentEvents(const std::vector<Valhalla::EventData>& events);
 	/** A resource name a server may make the client open: 1 to 8 of [A-Za-z0-9_#!$@-]. */
@@ -61,22 +70,64 @@ public:
 	std::string Check(const ClientWorld& world, const Game& game) const;
 
 	size_t Mirrors() const noexcept { return mirrors.size(); }
+	/** Projectiles and visual effects shown now (all the view's areas). */
+	size_t Projectiles() const noexcept { return projectiles.size(); }
+	size_t VisualEffects() const noexcept { return effects.size(); }
 	/** Party members made from their detail. */
 	size_t Imported() const noexcept { return imported.size(); }
 	Actor* Mirror(uint32_t id) const;
+	/** The server's container this seat has open (0 none), the store it trades with (or nullptr). */
+	uint32_t ShownContainer() const noexcept { return shownContainer; }
+	const Store* ShownStore() const noexcept { return store.get(); }
 
 private:
 	Actor* Create(const Valhalla::ViewActor& record, Map& map) const;
 	void Update(Actor& actor, const Valhalla::ViewActor& record) const;
 	void Remove(Game& game, uint32_t id);
-	void EnterArea(Game& game, const std::string& name);
-	void SyncParty(Game& game, const Valhalla::ViewArea& area, const ClientWorld& world);
+	Map* PrepareMap(Game& game, const std::string& name, bool camera);
+	void SyncParty(Game& game, const Valhalla::ViewData& view, const ClientWorld& world);
+	void SyncDoors(Map& area, const Valhalla::ViewArea& record) const;
+	void SyncAnimations(Map& area, const Valhalla::ViewArea& record) const;
+	void SyncProjectiles(Map& area, const Valhalla::ViewArea& record);
+	void SyncVisualEffects(Map& area, const Valhalla::ViewArea& record);
+	void ForgetEffectsOf(uint32_t owner);
 	bool ImportMember(Game& game, uint32_t id, const Valhalla::DetailBlob& blob);
+	void SyncContainers(Map& map, const Valhalla::ViewData& view, const Valhalla::ViewArea& area);
+	void ApplyContainer(const Valhalla::DetailBlob& blob);
+	void ApplyStore(const Valhalla::DetailBlob& blob);
+	void OpenDialogue(const Valhalla::EventData& event);
+	void ShowDialogueState(const Valhalla::EventData& event);
+	void CloseDialogue();
 
 	std::unordered_map<uint32_t, Actor*> mirrors; // the game owns them; removed from maps and party before deletion
 	std::unordered_map<uint32_t, uint32_t> imported; // detail version a mirror was made from
 	Map* map = nullptr;
 	bool localPartyGone = false;
+	Point dialogueViewport; // where the camera was when the dialogue opened
+	uint32_t shownContainer = 0; // the server's container this seat has open, 0 none
+	std::unordered_map<uint32_t, std::pair<uint16_t, std::string>> pileShown; // pile ID → its view items
+	std::unique_ptr<Store> store; // the store this seat trades with (Interface::PresentStore)
+	std::vector<Map*> prepared; // maps whose own actors were dropped (they come in views)
+	// projectiles and visual effects shown, keyed by what identifies them across views (area,
+	// resource, owner or caster and target, and the n-th of those alike)
+	struct ShownProjectile {
+		Map* map = nullptr;
+		Projectile* pro = nullptr;
+		Point from;
+		Point to;
+		Valhalla::ViewProjectile last;
+		ProjectileState state = ProjectileState::EXPIRED;
+		bool seen = false;
+	};
+	std::unordered_map<std::string, ShownProjectile> projectiles;
+	struct ShownEffect {
+		Map* map = nullptr;
+		uint32_t owner = 0; // actor ID, 0 for the area
+		ScriptedAnimation* cell = nullptr; // an actor's
+		VEFObject* areaCell = nullptr; // the area's
+		bool seen = false;
+	};
+	std::unordered_map<std::string, ShownEffect> effects;
 	uint64_t appliedViews = 0;
 };
 

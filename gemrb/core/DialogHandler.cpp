@@ -210,9 +210,12 @@ static Actor* FindBanter(const Scriptable* target, const ResRef& dialog)
 	return target->GetCurrentArea()->GetActorByScriptName(pdtable->GetRowName(row));
 }
 
-static int GetDialogOptions(const Holder<DialogState> ds, std::vector<SelectOption>& options, Scriptable* target)
+// button: what the state shows besides its options (the GUI's continue and end windows), for
+// a presentation client that cannot read the dialogue flags
+static int GetDialogOptions(const Holder<DialogState> ds, std::vector<SelectOption>& options, Scriptable* target, uint8_t& button)
 {
 	int idx = 0;
+	button = 0;
 	// first looking for a 'continue' opportunity, the order is descending (a la IE)
 	for (int x = ds->transitionsCount - 1; x >= 0; x--) {
 		if (ds->transitions[x]->Flags & IE_DLG_TR_TRIGGER) {
@@ -228,6 +231,7 @@ static int GetDialogOptions(const Holder<DialogState> ds, std::vector<SelectOpti
 			core->GetDictionary().Set("DialogOption", x);
 			if (ds->transitions[x]->Flags & IE_DLG_TR_FINAL) {
 				core->GetGameControl()->SetDialogueFlags(DF_OPENENDWINDOW, BitOp::OR);
+				button = 2;
 				break;
 			} else if (ds->transitions[x]->Flags & IE_DLG_TR_TRIGGER) {
 				if (ds->transitions[x]->condition && !ds->transitions[x]->condition->Evaluate(target)) {
@@ -235,6 +239,7 @@ static int GetDialogOptions(const Holder<DialogState> ds, std::vector<SelectOpti
 				}
 			}
 			core->GetGameControl()->SetDialogueFlags(DF_OPENCONTINUEWINDOW, BitOp::OR);
+			button = 1;
 			break;
 		} else {
 			options.emplace_back(x, core->GetString(ds->transitions[x]->textStrRef));
@@ -451,7 +456,10 @@ bool DialogHandler::DialogChoose(unsigned int choose)
 	}
 
 	std::vector<SelectOption> dialogOptions;
-	int idx = GetDialogOptions(ds, dialogOptions, target);
+	uint8_t button = 0;
+	int idx = GetDialogOptions(ds, dialogOptions, target, button);
+	// this happens if a trigger isn't implemented or the dialog is wrong (handled below)
+	if (!idx) button = 2;
 	if (sink) {
 		PresentationEvent event;
 		event.type = PresentationEventType::DialogState;
@@ -462,7 +470,11 @@ bool DialogHandler::DialogChoose(unsigned int choose)
 		event.serial = choiceSerial;
 		for (const auto& option : dialogOptions) {
 			event.choices.emplace_back(int(option.first), option.second);
+			event.choiceRefs.push_back(option.first >= 0 && unsigned(option.first) < ds->transitionsCount ? ds->transitions[option.first]->textStrRef : ieStrRef::INVALID);
 		}
+		// the conditions were evaluated here: a client shows exactly these
+		event.button = button;
+		if (button) event.buttonChoice = int(core->GetDictionary().Get("DialogOption", -1));
 		sink->Emit(event);
 	}
 	if (ta) {

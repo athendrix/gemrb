@@ -26,7 +26,11 @@ namespace GemRB {
 struct ClientOptions {
 	/** Compare the mirror with every view; stop at the first difference. */
 	bool check = false;
-	/** "combat": the walking, attacking and pausing script of the cross-process check. */
+	/**
+	 * "combat": the walking, attacking and pausing script of the cross-process check;
+	 * "dialogue": a party member talks to the demo's riddler and answers through the
+	 * dialogue window (the message window's options, the continue and end buttons).
+	 */
 	std::string script;
 	/** Quit once a view this many ticks after the first one shown arrived (0: never). */
 	uint32_t ticks = 0;
@@ -49,9 +53,14 @@ public:
 	const std::vector<uint32_t>& FrameTimes() const noexcept { return frameTimes; }
 	const ClientWorld& World() const noexcept { return world; }
 	const ClientPresenter& Presenter() const noexcept { return presenter; }
+	/** Dialogue choices the script made through the dialogue window, and dialogues that closed. */
+	size_t DialogueChoices() const noexcept { return dialogueChoices; }
+	size_t DialoguesClosed() const noexcept { return dialoguesClosed; }
 
 private:
-	void Script(Game& game, uint32_t tick) const;
+	void Script(Game& game, uint32_t tick);
+	void DialogueScript(Game& game, uint32_t tick);
+	std::string CheckDialogue() const;
 	void SendCommands(Game& game);
 	void Fail(const std::string& why);
 
@@ -67,6 +76,11 @@ private:
 	bool failed = false;
 	std::string error;
 	std::vector<uint32_t> frameTimes;
+	bool talked = false;
+	bool wasInDialogue = false;
+	uint32_t answeredSerial = 0;
+	size_t dialogueChoices = 0;
+	size_t dialoguesClosed = 0;
 	uint64_t lastFrameUs = 0;
 };
 

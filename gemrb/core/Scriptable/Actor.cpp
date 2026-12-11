@@ -9492,6 +9492,22 @@ void Actor::AddVVCell(std::unique_ptr<ScriptedAnimation> vvc)
 	assert(vfxDict.size() == vfxQueue.size());
 }
 
+void Actor::RemoveVVCell(const ScriptedAnimation* vvc)
+{
+	for (auto it = vfxQueue.begin(); it != vfxQueue.end(); ++it) {
+		if (it->get() != vvc) continue;
+		auto range = vfxDict.equal_range(vvc->ResName);
+		for (auto entry = range.first; entry != range.second; ++entry) {
+			if (entry->second == vvc) {
+				vfxDict.erase(entry);
+				break;
+			}
+		}
+		vfxQueue.erase(it);
+		return;
+	}
+}
+
 //returns restored spell level
 int Actor::RestoreSpellLevel(ieDword maxlevel, ieDword type)
 {

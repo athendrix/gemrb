@@ -191,7 +191,7 @@ namespace Valhalla {
 				area.projectiles.resize(projectiles);
 				for (ViewProjectile& p : area.projectiles) {
 					int16_t z;
-					if (!r.Name8(p.name) || !r.U16(p.type) || !r.U8(p.orientation) || !r.Skip(1) || !r.U32(p.caster) || !r.U32(p.target)) return false;
+					if (!r.Name8(p.name) || !r.U16(p.type) || !r.U8(p.orientation) || !r.U8(p.phase) || !r.U32(p.caster) || !r.U32(p.target)) return false;
 					if (!r.U16To32(p.x) || !r.U16To32(p.y) || !r.I16(z) || !r.U16To32(p.destX) || !r.U16To32(p.destY) || !r.U16(p.travelTicks)) return false;
 					p.z = z;
 				}
@@ -320,12 +320,14 @@ namespace Valhalla {
 					uint16_t count;
 					if (!r.U32(event.serial) || !r.U32(event.speaker) || !r.U32(event.target) || !r.U32(event.strref)) return false;
 					if (!r.Text(event.text) || !r.U16(count)) return false;
-					// each choice takes at least 6 bytes: no allocation beyond what the input holds
-					if (!r.Has(size_t(count) * 6)) return false;
+					// each choice takes at least 10 bytes: no allocation beyond what the input holds
+					if (!r.Has(size_t(count) * 10)) return false;
 					event.choices.resize(count);
-					for (auto& choice : event.choices) {
-						if (!r.I32(choice.first) || !r.Text(choice.second)) return false;
+					event.choiceRefs.resize(count);
+					for (size_t i = 0; i < count; ++i) {
+						if (!r.I32(event.choices[i].first) || !r.U32(event.choiceRefs[i]) || !r.Text(event.choices[i].second)) return false;
 					}
+					if (!r.U8(event.button) || event.button > 2 || !r.I32(event.buttonChoice)) return false;
 					break;
 				}
 			case EventType::DialogClose:
@@ -444,6 +446,61 @@ namespace Valhalla {
 		detail.journal.resize(count);
 		for (JournalDetail& j : detail.journal) {
 			if (!r.U32(j.strref) || !r.U32(j.gameTime) || !r.U8(j.chapter) || !r.U8(j.section) || !r.U8(j.group)) return false;
+		}
+		if (r.Left() != 0) return false;
+		out = std::move(detail);
+		return true;
+	}
+
+	bool DecodeContainerDetail(const std::vector<uint8_t>& bytes, ContainerDetail& out)
+	{
+		Reader r(bytes.data(), bytes.size());
+		uint8_t format;
+		uint16_t count;
+		ContainerDetail detail;
+		if (!r.U8(format) || format != 1 || !r.U32(detail.opener) || !r.U32(detail.container) || !r.U16(detail.index)) return false;
+		if (!r.Name8(detail.area) || !r.U16(detail.type) || !r.U32(detail.flags) || !r.U16(count)) return false;
+		if (!r.Has(size_t(count) * ContainerItemSize)) return false;
+		if (detail.container == 0 && count != 0) return false;
+		detail.items.resize(count);
+		for (ContainerItemDetail& item : detail.items) {
+			if (!r.Name8(item.resref) || !r.U16(item.expired)) return false;
+			for (uint16_t& usage : item.usages) {
+				if (!r.U16(usage)) return false;
+			}
+			if (!r.U32(item.flags)) return false;
+		}
+		if (r.Left() != 0) return false;
+		out = std::move(detail);
+		return true;
+	}
+
+	bool DecodeStoreDetail(const std::vector<uint8_t>& bytes, StoreDetail& out)
+	{
+		Reader r(bytes.data(), bytes.size());
+		uint8_t format;
+		uint32_t length;
+		uint16_t count;
+		StoreDetail detail;
+		if (!r.U8(format) || format != 1 || !r.U32(detail.owner) || !r.Name8(detail.name) || !r.U32(length) || !r.Has(length)) return false;
+		detail.sto.assign(r.Here(), r.Here() + length);
+		r.Skip(length);
+		if (!r.U16(count) || !r.Has((size_t(count) + 7) / 8)) return false;
+		// a store without a name has nothing; one with a name has its STO
+		if (detail.name.empty() != detail.sto.empty() || (detail.name.empty() && count)) return false;
+		detail.available.resize(count);
+		const uint8_t* bits = r.Here();
+		for (size_t i = 0; i < count; ++i) {
+			detail.available[i] = bits[i / 8] & (1u << (i % 8));
+		}
+		r.Skip((size_t(count) + 7) / 8);
+		if (!r.Has(size_t(count) * 3)) return false;
+		detail.purchased.resize(count);
+		detail.selected.resize(count);
+		for (size_t i = 0; i < count; ++i) {
+			uint8_t selected;
+			if (!r.U16(detail.purchased[i]) || !r.U8(selected) || selected > 1) return false;
+			detail.selected[i] = selected;
 		}
 		if (r.Left() != 0) return false;
 		out = std::move(detail);

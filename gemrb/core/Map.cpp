@@ -2499,6 +2499,21 @@ Projectile* Map::AddProjectile(std::unique_ptr<Projectile> pro)
 	return projectiles.insert(iter, std::move(pro))->get();
 }
 
+Projectile* Map::PresentProjectile(std::unique_ptr<Projectile> pro)
+{
+	return AddProjectile(std::move(pro));
+}
+
+void Map::RemovePresentedProjectile(const Projectile* pro)
+{
+	projectiles.remove_if([pro](const std::unique_ptr<Projectile>& p) { return p.get() == pro; });
+}
+
+void Map::RemoveVVCell(const VEFObject* vvc)
+{
+	vvcCells.remove_if([vvc](const std::unique_ptr<VEFObject>& v) { return v.get() == vvc; });
+}
+
 Projectile* Map::AddProjectile(std::unique_ptr<Projectile> pro, const Point& source, ieDword actorID, bool fake)
 {
 	pro->MoveTo(this, source);

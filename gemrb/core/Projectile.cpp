@@ -891,6 +891,29 @@ void Projectile::SetTarget(ieDword tar, bool fake)
 	}
 }
 
+void Projectile::Present(Map* map, const Point& pos, int z, const Point& dest, orient_t face, ProjectileState newState, unsigned int ticks)
+{
+	if (!area) {
+		// what Setup() makes for drawing the travel, nothing of its rules
+		area = map;
+		Origin = pos;
+		tint = ColorGray;
+		travelData.anim = CreateAnimations(BAMRes1, Seq1);
+		if (travelData.flags & TravelData::PTF_SHADOW) {
+			shadowAnim = CreateAnimations(BAMRes2, Seq2);
+		}
+	}
+	Pos = pos;
+	ZPos = z;
+	Destination = dest;
+	NewOrientation = face;
+	simTicks = ticks;
+	// only the travel is drawn: lines, pops, walls and explosions need the rules' set-up (their
+	// effects are VVCs of their own, which the views carry)
+	const bool travel = newState == ProjectileState::NEW || newState == ProjectileState::TRAVELLING || newState == ProjectileState::HIT;
+	state = travel && !(ExtFlags & (PEF_LINE | PEF_POP | PEF_WALL)) ? ProjectileState::TRAVELLING : ProjectileState::EXPIRED;
+}
+
 void Projectile::MoveTo(Map* map, const Point& Des)
 {
 	area = map;

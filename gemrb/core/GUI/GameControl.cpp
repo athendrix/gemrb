@@ -2688,10 +2688,10 @@ void GameControl::SetCutSceneMode(bool active)
 	if (active) {
 		screenFlags.Set(ScreenFlags::Cutscene);
 		vpVector.reset();
-		wm->SetCursorFeedback(WindowManager::MOUSE_NONE);
+		if (wm) wm->SetCursorFeedback(WindowManager::MOUSE_NONE); // (a session server has no windows)
 	} else {
 		screenFlags.Clear(ScreenFlags::Cutscene);
-		wm->SetCursorFeedback(WindowManager::CursorFeedback(core->config.MouseFeedback));
+		if (wm) wm->SetCursorFeedback(WindowManager::CursorFeedback(core->config.MouseFeedback));
 	}
 	SetFlags(IgnoreEvents, (active || InDialog()) ? BitOp::OR : BitOp::NAND);
 }

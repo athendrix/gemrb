@@ -722,6 +722,12 @@ namespace {
 					RefreshGUI();
 					return value == int(FifthEditionRules::ClassLevelUp::Ok);
 				}
+			case CommandVerb::LeaveContainer:
+				return core->CloseCurrentContainer() == 0;
+			case CommandVerb::LeaveStore:
+				if (!core->GetCurrentStore()) return false;
+				core->CloseCurrentStore();
+				return true;
 			case CommandVerb::None:
 			case CommandVerb::Count:
 				break;
