@@ -98,7 +98,15 @@ FUNCTION(CONFIGURE_COMPILER)
 		# compilers (GCC contracts by default when the target has FMA, Clang within statements).
 		# core/DetMath.h refuses to compile with fast-math.
 		ADD_FLAG_IF_SUPPORTED(FLAG "-ffp-contract" VALUE "off")
-		ADD_FLAG_IF_SUPPORTED(FLAG "-frounding-math")
+		# Not with GCC before 13.3: with -frounding-math, GCC 13.2 (mingw-w64's on Ubuntu 24.04, for
+		# one) emits a float array initialised from inexact double constants as doubles, e.g.
+		# `constexpr std::array<float, N> t { { 0.383, ... } }` gets 8 bytes per inexact element, so
+		# t[i] reads garbage (PathFinder's dxRand: the first platform divergence of the Windows build,
+		# platforms/windows/README.md). The simulation never changes the rounding mode, so the flag
+		# only restrains constant folding, which rounds to nearest like the hardware does.
+		IF(NOT (CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 13.3))
+			ADD_FLAG_IF_SUPPORTED(FLAG "-frounding-math")
+		ENDIF()
 		ADD_FLAG_IF_SUPPORTED(FLAG "-fno-strict-aliasing")
 		ADD_FLAG_IF_SUPPORTED(FLAG "-fdiagnostics-all-candidates")
 
