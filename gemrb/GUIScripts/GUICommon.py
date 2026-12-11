@@ -639,6 +639,16 @@ def CanDualClass(actor):
 	if GemRB.GetPlayerStat (actor, IE_LEVEL) == 1:
 		print("CannotDualClass: level 1")
 		return 0
+
+	# 5erules.2da DUALCLASS_5E: the first level of the new class is a level-up like any other,
+	# it needs the XP of the next character level (Rules5e.LevelRules)
+	import Rules5e
+	if Rules5e.DualClass5e ():
+		Level = GemRB.GetPlayerStat (actor, IE_LEVEL)
+		Needed = Rules5e.LevelRules ().DualClassXP (Rules5e.XPTable (ClassName), Level, 1)
+		if Needed < 0 or GemRB.GetPlayerStat (actor, IE_XP) < Needed:
+			print("CannotDualClass: not enough XP for the next level")
+			return 0
 	return 1
 
 def IsWarrior (actor):

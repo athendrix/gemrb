@@ -27,6 +27,12 @@ spell states). Unknown rows are logged and ignored.
 | `CLASS_BOOKTYPES` | 0/1 | The `BOOKTYPE` column of `5eclass.2da` replaces the one of `clskills.2da`: any class can cast spontaneously. | engine + GUI |
 | `PREPARED_PRIESTS` | 0/1 | Spontaneous priest books (`BOOKTYPE` 3) choose their spells at level up (and at character creation) instead of knowing the whole priest list. The number to choose comes from the class's `KNOWN` table. | GUI |
 | `SPONTANEOUS_SCROLLS` | 0/1 | Spontaneous arcane casters (any class with a `MAGESPELL` table) can learn spells from scrolls, as 5e wizards copy spells into their book. The scroll's spell becomes a known spell they can cast. | GUI |
+| `MULTICLASS_TOGETHER` | 0/1 | Engine multiclasses level all their classes together, from the total XP (below). | GUI + engine |
+| `MULTICLASS_XP_PERCENT` | percent, default 75 | The share of a character level's XP that a `MULTICLASS_TOGETHER` level-up costs. A missing row or a value ≤ 0 means 75. | GUI |
+| `DUALCLASS_5E` | 0/1 | Dual-classing takes levels in a new class: thresholds of the total level, no lockout of the old class (below). | GUI + engine |
+| `CHARACTER_LEVEL_CAP` | level, default 20; 0 = uncapped | The highest character level (sum of the class levels) of 5e multi- and dual-classes: 10/10 at 20. `0` lifts it (each class up to 20: 20/20/20 is level 60) and also ignores `XPCAP.2DA`. | GUI + engine |
+| `MULTICLASS_TRIPLE_CAP` | level, default 7; 0 = derived | The class level cap of three-class multiclasses: 7/7/7 (character level 21) is a deliberate bonus over 20. `0` derives it from `CHARACTER_LEVEL_CAP` (6/6/6). | GUI |
+| `XP_PER_LEVEL_ABOVE_20` | XP, default 0 = X(20) − X(19) | The XP of each character level above 20, which `XPLEVEL.2DA` makes unreachable on purpose (1,000,000 with the mod's table). | GUI + engine |
 | `ADV_ATTACK` | spell state | The actor's attack rolls have advantage. | engine |
 | `DISADV_ATTACK` | spell state | The actor's attack rolls have disadvantage. | engine |
 | `ADV_AGAINST` | spell state | Attack rolls against the actor have advantage (for example a restrained target). | engine |
@@ -79,7 +85,8 @@ yet.
 - **Abilities**: Spell → WIS, Breath → DEX, Death → CON, Polymorph → STR, Wands → the better of
   INT and CHA (rules-spec §4). Modifier = ⌊(score − 10) / 2⌋.
 - **Proficiency**: if the target's class row in `5eclass.2da` lists the save; +2 at levels 1–4,
-  then +1 every 4 levels to +6 at 17 (the highest class level of a multiclass).
+  then +1 every 4 levels to +6 at 17 (the highest class level of a multiclass, or the
+  character level with `MULTICLASS_TOGETHER`/`DUALCLASS_5E`).
 - **DC**: 8 + the caster's proficiency + the caster's `CASTING` modifier, when the caster is an
   actor with a `CASTING` ability; else `5esavedc.2da` by the effect's spell level.
 - **Effect bonuses stay additive**: the effect's own save bonus or penalty (the SPL/ITM field),
@@ -108,6 +115,53 @@ the mod doesn't need to override GemRB's own `classes.2da` (an override would ha
 of its columns, and would break when GemRB adds one). Without the switch, an override of
 `classes.2da` (from `gemrb/unhardcoded/bg2ee/classes.2da`) with `CONBONLVL` 20 on every row
 does the same.
+
+### Multiclassing (`MULTICLASS_TOGETHER`, `MULTICLASS_XP_PERCENT`, `DUALCLASS_5E`)
+
+Rules-spec 7.4. X(n) is the XP of character level n: the `XPLEVEL.2DA` row of the first class
+(the old class of a dual-class); in the mod all rows are the same. The formulas are in
+`core/Rules5e.cpp` (`MulticlassXP`, `DualClassXP`, `MulticlassHitPoints`, ...) and, for the GUI
+scripts that run level-ups, in `GUIScripts/Multiclass5e.py` (`LevelRules`, read from the switches
+by `Rules5e.LevelRules ()`, with `Rules5e.XPTable`); keep the two in step (the gtest and
+`demo/Tests.py` check the same numbers). They are meant to be reused by other level systems:
+`CharacterLevelXP`, `LevelUpXP`, `MaxClassLevelOf`, `LevelHitPoints`, `MulticlassHitPoints`,
+`ConBonusLevels`, `ProficiencyBonus`, `ProficiencyLevel`.
+
+- **Engine multiclass** (`MULTICLASS_TOGETHER`): k classes at class level L are character level
+  k × L. Every level-up raises all classes by one; it needs a total XP of
+  ⌈`MULTICLASS_XP_PERCENT` % × X(k × (L + 1))⌉ (F/M 3/3: 75 % of X(6)). The first level is free
+  (creation). Character level 20 is the cap: 10/10, 6/6/6. The XP is no longer divided between
+  the classes (`LUCommon.GetNextLevels`, `CanLevelUp`, the record screen, character creation with
+  starting XP).
+- **Level caps**: each class of a k-class multiclass stops at `CHARACTER_LEVEL_CAP` / k (10/10),
+  except three classes: `MULTICLASS_TRIPLE_CAP` (7/7/7 = character level 21, priced at
+  75 % of X(21)). With `CHARACTER_LEVEL_CAP 0` every class goes to 20 (20/20/20 = level 60, a
+  dual-class to O + n with n ≤ 20).
+- **XP above level 20**: X(n) = X(20) + (n − 20) × `XP_PER_LEVEL_ABOVE_20` (default X(20) − X(19)),
+  computed by the rules instead of read from `XPLEVEL.2DA`. Proficiency stays +6, THAC0 and hit
+  point tables are read at their last column/row. `XPCAP.2DA` (8,000,000 in BG2 for every class)
+  would stop uncapped characters: with `CHARACTER_LEVEL_CAP 0` the engine ignores it
+  (`Actor::AddExperience`); the capped thresholds (at most 6,000,000; 5,250,000 for 7/7/7) stay
+  below it.
+- **Dual-class** (`DUALCLASS_5E`): after dual-classing at level O, new class level n needs a total
+  XP of X(O + n); O + n ≤ 20. Dual-classing keeps the XP and is itself the first level-up: it needs
+  X(O + 1). The old class is never inactive (`Actor::IsDualInactive`, through
+  `FifthEditionRules::DualClassInactive`): its abilities, spells and weapon proficiencies stay, and
+  there is no reactivation step. The dual-class ability requirements stay in `ABDCSCRQ`/`ABDCDSRQ`.
+- **Both**:
+  - Proficiency follows the character level (the sum of the class levels): saves, spell DCs
+    (`FifthEditionRules::ProficiencyLevel`) and THAC0 (`LUCommon.SetupThaco` reads `THAC0.2DA`
+    at the character level).
+  - Save proficiencies: the class row of `5eclass.2da` (the first class of a multiclass name); a
+    dual-class uses its old class's row.
+  - Hit points: every class level gained adds that class's average (die / 2 + 1 per die of its
+    hit point table row, no roll), except the very first character level: the first class's
+    maximum (row 1). The other classes' first levels use their level 2 row. Constitution
+    (`Actor::RefreshHP`) counts every class level, each class up to the `CON_BONUS_LEVEL` (or
+    `CONBONLVL`) cap, so 20/20/20 gets it 60 times with `CON_BONUS_LEVEL 20`. F/M at creation: 10 + 4 + 2 × CON; each level-up: 6 + 4 + 2 × CON.
+  - Spell slots stay per class book. That is exact for one caster class; two casters (Cleric/Mage,
+    or a Fighter/Mage dual-classed to Cleric) keep two books with each class's own slots instead of
+    5e's shared multiclass slot table.
 
 ### Spontaneous casting (`CLASS_BOOKTYPES`, `PREPARED_PRIESTS`, `SPONTANEOUS_SCROLLS`)
 
@@ -152,11 +206,17 @@ of its own):
 - **The specialist −1 slot spell (opcode 42)** of component 10: with `NO_SPECIALIST_SLOT` it would
   remove a real slot. Clearing the forbidden-school bits is unneeded with `NO_OPPOSITION`.
 - **`classes.2da` override**: unneeded with `CON_BONUS_LEVEL`.
+- **Multiclass hit point tables** (`HPFM`, ... the mean of the classes): GemRB uses each class's own
+  table; with `MULTICLASS_TOGETHER` it adds them up per class level, so they are unused.
 - **Advantage stand-ins** (+4/−4 to-hit, rules-spec 2.9): replace with spell states.
 
 ## Not done yet
 
 - Swapping a known spell at level up; Cleric/Mage multiclasses with two spontaneous books.
+- A shared multiclass spell slot table for two-caster multi- and dual-classes.
+- High level abilities (ToB) still count class levels as before; the mod caps at 20.
+- Multiclassing checked by gtest (formulas, proficiency) and demo/Tests.py (formulas) only, not
+  in a running BG2.
 - Dual-classing into a prepared priest (`DualClass.py`) still learns the whole level-1 list.
 - Per-save-type advantage, and advantage on ability checks.
 - 5e monster save proficiencies (creatures without a class row get none).
