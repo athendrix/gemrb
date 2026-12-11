@@ -10,13 +10,14 @@
 
 #include "Logging/Logging.h"
 
+#include <cstring>
+
 using namespace GemRB;
 
 int SAVImporter::DecompressSaveGame(DataStream* compressed, SaveGameAREExtractor& areExtractor)
 {
 	char Signature[8];
-	compressed->Read(Signature, 8);
-	if (strncmp(Signature, "SAV V1.0", 8) != 0) {
+	if (!compressed || compressed->Read(Signature, 8) != 8 || strncmp(Signature, "SAV V1.0", 8) != 0) {
 		return GEM_ERROR;
 	}
 	strpos_t All = compressed->Remains();
@@ -26,22 +27,35 @@ int SAVImporter::DecompressSaveGame(DataStream* compressed, SaveGameAREExtractor
 	if (!All) return GEM_ERROR;
 
 	do {
-		ieDword fnlen, complen, declen;
-		compressed->ReadDword(fnlen);
-		if (!fnlen) {
+		ieDword fnlen = 0, complen = 0, declen = 0;
+		// saves come from other machines too: every length is checked against what is left
+		// (a file name is a resref and an extension, 8+1+3 and the zero; be generous)
+		constexpr ieDword MaxNameLength = 64;
+		if (compressed->ReadDword(fnlen) != 4 || !fnlen || fnlen > MaxNameLength || fnlen > compressed->Remains()) {
 			Log(ERROR, "SAVImporter", "Corrupt Save Detected");
 			return GEM_ERROR;
 		}
 		std::string fname(fnlen, '\0');
-		compressed->Read(&fname[0], fnlen);
+		if (compressed->Read(&fname[0], fnlen) != strret_t(fnlen)) {
+			Log(ERROR, "SAVImporter", "Corrupt Save Detected");
+			return GEM_ERROR;
+		}
 
 		// fnlen includes a terminating zero
 		fname.resize(fnlen - 1);
+		fname.resize(strnlen(fname.c_str(), fname.size()));
 		StringToLower(fname);
+		// a bare file name: it becomes a file in the cache
+		if (fname.empty() || fname.find_first_of("/\\:") != std::string::npos || fname == "." || fname == "..") {
+			Log(ERROR, "SAVImporter", "Corrupt Save Detected: bad file name");
+			return GEM_ERROR;
+		}
 
 		auto position = compressed->GetPos();
-		compressed->ReadDword(declen);
-		compressed->ReadDword(complen);
+		if (compressed->ReadDword(declen) != 4 || compressed->ReadDword(complen) != 4 || complen > compressed->Remains()) {
+			Log(ERROR, "SAVImporter", "Corrupt Save Detected: {} is truncated", fname);
+			return GEM_ERROR;
+		}
 
 		strpos_t pos = fname.find(".are");
 		if (pos != std::string::npos && pos == fname.length() - 4) {

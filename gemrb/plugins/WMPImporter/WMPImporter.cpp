@@ -6,6 +6,7 @@
 
 #include "GameData.h"
 #include "ImageMgr.h"
+#include "Interface.h"
 
 #include "Logging/Logging.h"
 
@@ -57,6 +58,12 @@ bool WMPImporter::Open(DataStream* stream1, DataStream* stream2)
 		WorldMapsOffset2 = 0;
 	}
 
+	// saves come from other machines too: a world map entry takes 184 bytes, so a count that
+	// cannot fit is a broken file, not a reason to allocate billions of maps
+	if ((str1 && WorldMapsCount1 > str1->Size() / 184) || (str2 && WorldMapsCount2 > str2->Size() / 184)) {
+		Log(ERROR, "WMPImporter", "Corrupt world map: more maps than the file can hold");
+		return false;
+	}
 	WorldMapsCount = WorldMapsCount1 + WorldMapsCount2;
 	return true;
 }
@@ -105,10 +112,22 @@ void WMPImporter::GetWorldMap(DataStream* str, WorldMap* m, unsigned int index) 
 	str->ReadDword(m->Flags);
 	str->Read(m->endGarbage.data(), m->endGarbage.size());
 
+	// the counts must fit the file (entries and links take more than 32 bytes each)
+	if (AreaEntriesCount > str->Size() / 32 || AreaLinksCount > str->Size() / 32) {
+		Log(ERROR, "WMPImporter", "Corrupt world map {}: more entries than the file can hold", index);
+		AreaEntriesCount = 0;
+		AreaLinksCount = 0;
+	}
+
 	// Load map bitmap
 	ResourceHolder<ImageMgr> mos = gamedata->GetResourceHolder<ImageMgr>(m->MapResRef);
 	if (!mos) {
-		error("WMPImporter", "Worldmap image not found.");
+		// only the world map window shows it: a headless run (UseAsLibrary, e.g. gemrb-sim,
+		// whose SIM_ONLY build has no MOS or PNG importer) does without
+		if (!core->config.UseAsLibrary) {
+			error("WMPImporter", "Worldmap image not found.");
+		}
+		Log(WARNING, "WMPImporter", "Worldmap image not found.");
 	} else {
 		m->SetMapMOS(mos->GetSprite2D());
 		if (!m->GetMapMOS()) {
