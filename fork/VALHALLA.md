@@ -72,7 +72,9 @@ delivers one per seat and host tick), so the commands of the three host ticks in
 with the next simulation tick: a command waits at most three host ticks (50 ms). Views and events are
 published only on simulation ticks; views are latest-wins, so clients keep showing the last one in between (and
 can interpolate with the actors' stance clocks). Alternatively the manifest declares `tick_hz = 15` and the
-server runs with `ValhallaTicksPerSimTick = 1`.
+server runs with `ValhallaTicksPerSimTick = 1`: the demo ROM (`platforms/wasm/valhalla`) does this, since the
+client draws between ticks by its own presentation clock (CLIENT.md §2) and 15 Hz updates cost a quarter of the
+host's tick work.
 
 ## Commands
 
@@ -190,6 +192,11 @@ game and the server idles (not tried in Valhalla itself). The options:
    variant. `asset_map` (§20.7) keeps mapped ranges out of snapshots, the right tool for the KEY and small
    tables, not for BIFs.
 
+Update (M5): Valhalla now gives modules a read-only WASI view of the ROM at `/`, a server only of its
+`server/` folder (SPEC §19.2). The demo ROM puts the game at `server/game` and GemRB's data at `server/gemrb`
+(`GamePath = /server/game`, `GemRBPath = /server/gemrb`, `CacheInMemory = 1`), and the client reads the same
+copy; `valhalla check` replays and rolls back the server with it.
+
 The cache directory GemRB extracts BIF members and area saves into must be **guest memory** (an in-memory
 file table like the SDL layer's save filesystem) so snapshots and rollback cover it; WASI writes to a host
 directory would escape them. Saves (multi-file folders) would go the same way and be exported through
@@ -240,7 +247,21 @@ cache have to answer. Details: `platforms/wasm/README.md`.
 
 ## Missing on the Valhalla side
 
-- `/rom` WASI file access with random reads (and `fd_readdir`), or `asset_read` with an offset: the blocker.
+- ~~`/rom` WASI file access~~: done on Valhalla's side (the ROM at `/`, `server/` for servers).
+- **ROM size limits for a real game** (BG2:EE is about 3 GB; the demo ROM is 18 MB).
+  Checked in `crates/format` at `e4924fa`:
+  - `valhalla bind` caps a bound folder at 1 GiB in total (`HARD_MAX_TOTAL_BYTES`; engines default to 256 MiB,
+    4096 files and 64 MiB per file) and 60 000 files, and refuses paths that differ only in letter case or NFC
+    form. GemRB looks files up case-insensitively, so any such pair in an install (an override file in two
+    spellings, say) must be merged before binding.
+  - `valhalla pack` (what `pack-rom.sh` uses) has no total cap but 1 GiB per file (`MAX_FILE_RAW_LEN`), 65 536
+    entries and 255-byte paths, and builds the whole ROM in memory (`RomBuilder`), so a 3 GB ROM needs 3 GB+ of
+    RAM to pack; every single file (the largest are the movie and music BIFs) must be under 1 GiB.
+  - `requirements.memory_max_mb` is at most 4096: the client's linear memory is 64 MiB for the demo; BG2:EE's
+    larger areas, tilesets and caches will need more (measure), well inside the cap.
+  Raising the bind cap (or streaming the ROM builder) is Valhalla's change to make; until then a BG2:EE ROM can be
+  packed (not bound) on a machine with enough memory, or the game data split from the ROM once Valhalla supports
+  that.
 - Exception handling is in Valhalla's feature list (§5.2, exnref): the server needs it (GemRB throws on
   start-up failures); confirm it is enabled for session servers too, not only single-module ROMs.
 - View size (request #5): version 1's records fit a busy area in 64 KiB; snapshot size for multi-hour
@@ -254,7 +275,7 @@ cache have to answer. Details: `platforms/wasm/README.md`.
   in-memory filesystem; the server loads the demo game (`ValhallaDemoParty`).
 - A cache in guest memory, and dropping pointer-keyed or address-dependent state from anything a snapshot
   restore could disturb (the S4 risks list).
-- The client module; in the view: equipment appearance, visual effects, area animations; deltas.
+- ~~The client module~~ (CLIENT.md M5: `client.wasm` with the GUI, video, input, audio); in the view: equipment appearance, visual effects, area animations; deltas.
 - More presentation hooks: journal notices, movies, music changes, screen shake and fades, portrait icons,
   `GameControl::SetDisplayText` (centred messages); a dialogue test (needs a demo area with a talker).
 - Seat ownership changes by command (`SetOwner()` exists, no verb carries it), a per-seat held item in the

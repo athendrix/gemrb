@@ -28,6 +28,8 @@ public:
 	void Resume();
 	void Stop();
 	void UpdateVolume();
+	/** Without a thread of its own: what the thread does once (the host calls it every tick). */
+	void Pump();
 
 private:
 	Holder<SoundStreamSourceHandle> streamHandle;
@@ -45,6 +47,7 @@ private:
 
 	bool FillBuffers(uint16_t numBuffers);
 	void Loop();
+	void Step();
 };
 
 }

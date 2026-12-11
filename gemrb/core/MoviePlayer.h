@@ -68,6 +68,15 @@ private:
 	bool isPlaying = false;
 	bool showSubtitles = false;
 	std::unique_ptr<SubtitleSet> subtitles;
+	// a movie between Start() and Finish()
+	Window* window = nullptr;
+	View* controls = nullptr;
+	VideoBufferPtr frameBuffer;
+	VideoBufferPtr subtitleBuffer;
+	// frame-driven playback (fork/CLIENT.md, M5): the decoders' waits set the next frame's
+	// time instead of sleeping, and Step() decodes only once it has come
+	bool frameDriven = false;
+	microseconds nextFrameDue = microseconds(0);
 
 protected:
 	// NOTE: make sure any new movie plugins set these!
@@ -85,6 +94,9 @@ protected:
 	microseconds get_current_time() const;
 	void timer_start();
 	void timer_wait(microseconds frameWait);
+	/** Waits (blocking playback) or schedules the next frame this far ahead (frame-driven). */
+	void WaitFor(microseconds wait);
+	bool FrameDriven() const { return frameDriven; }
 
 	virtual bool DecodeFrame(VideoBuffer&) = 0;
 
@@ -92,7 +104,15 @@ public:
 	MoviePlayer() noexcept {};
 
 	Size Dimensions() const { return movieSize; }
+	/** Plays the whole movie, blocking: Start(), Step() and SwapBuffers() until it ends, Finish(). */
 	void Play(Window* win);
+	/** Starts showing the movie over win; frameDriven: the caller steps it once per frame. */
+	void Start(Window* win, bool frameDriven);
+	/** One frame: decodes the next frame when it is due and queues the movie's buffers for
+	drawing. False once the movie ended (or was stopped). */
+	bool Step();
+	/** Removes the movie's controls from the window. */
+	void Finish();
 	virtual void Stop();
 
 	void SetSubtitles(std::unique_ptr<SubtitleSet> subs);

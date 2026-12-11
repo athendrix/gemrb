@@ -91,6 +91,11 @@ bool MVEPlayer::DecodeFrame(VideoBuffer& videoBuffer)
 
 void MVEPlayer::Wait(microseconds us)
 {
+	if (FrameDriven()) {
+		// the host's frames pace playback (fork/CLIENT.md, M5)
+		WaitFor(us);
+		return;
+	}
 #ifdef WIN32
 	// Win is known to be limited to 14-16ms precision by default
 	// so do spin lock instead

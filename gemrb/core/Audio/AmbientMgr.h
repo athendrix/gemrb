@@ -42,6 +42,8 @@ public:
 	void Deactivate(StringView name); // hard stop
 	void Deactivate();
 	bool IsActive(StringView name) const;
+	/** Without a thread of its own: plays what is due now (the host calls it every tick). */
+	void Pump(tick_t now);
 
 private:
 	void AmbientsSet(const std::vector<Ambient*>&);

@@ -370,6 +370,19 @@ private:
 	std::unique_ptr<MusicLoop> musicLoop;
 	std::unique_ptr<SpatialMonitor> audioSpatialMonitor;
 	ResourceHolder<MoviePlayer> moviePlayer;
+	// fork: the main loop's state between frames (RunFrame) and a movie that is playing
+	struct FrameLoop;
+	std::unique_ptr<FrameLoop> frameLoop;
+	bool frameDriven = false;
+	struct MovieInProgress {
+		ResRef ref;
+		Window* window;
+		int cursorFeedback;
+		bool inCutScene;
+		Holder<PlaybackHandle> soundOverride;
+	};
+	std::unique_ptr<MovieInProgress> movieInProgress;
+	void EndMovie();
 
 public:
 	EncodingStruct TLKEncoding;
@@ -789,8 +802,17 @@ public:
 	bool DitherSprites = true;
 	int FeedbackLevel = 0;
 
-	/** The Main program loop */
+	/** The Main program loop: StartFrames(), RunFrame() until it returns false, QuitGame(0) */
 	void Main(void);
+	/** Before the first frame: the mouse scroll speed for the frame rate, the fps counter. */
+	void StartFrames();
+	/** One frame of the main loop: timers, pending flags and GUI events, the presentation client,
+	 * a game update when one is due, drawing, presenting and the next input. False once the
+	 * engine should quit. Hosts without a blocking loop (client.wasm) call it once per frame. */
+	bool RunFrame();
+	/** Movies play over the following frames instead of blocking (hosts without a blocking loop). */
+	void SetFrameDriven(bool set) { frameDriven = set; }
+	bool FrameDriven() const { return frameDriven; }
 	/** returns true if the game is paused */
 	bool IsFreezed() const;
 	void AskAndExit();
@@ -827,6 +849,8 @@ public:
 	const AudioSettings& GetAudioSettings() const;
 	AudioPlayback& GetAudioPlayback();
 	MusicLoop& GetMusicLoop();
+	/** Music and ambients for an audio driver without threads (AudioBackend::Threaded()). */
+	void PumpAudio(tick_t now);
 	SpatialMonitor& GetAudioSpatialMonitor();
 
 	Timer& SetTimer(const EventHandler&, tick_t interval, int repeats = -1);

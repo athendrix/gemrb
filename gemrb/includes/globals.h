@@ -158,11 +158,24 @@ GEM_EXPORT bool Schedule(ieDword schedule, ieDword time);
 #define SCHEDULE_MASK(time) (1 << core->Time.GetHour(time - core->Time.hour_size / 2))
 
 using tick_t = unsigned long; // milliseconds
+
+/**
+ * A presentation clock, in microseconds (0: none, the steady clock). Valhalla's client module
+ * draws several frames per host tick while the host's clocks only advance per tick, so it sets
+ * one between ticks (fork/CLIENT.md, M5). Only presentation reads it: timers, animations, movies.
+ */
+GEM_EXPORT void SetPresentationClock(uint64_t microseconds);
+GEM_EXPORT uint64_t GetPresentationClock();
+
+#ifdef __wasi__
+GEM_EXPORT tick_t GetMilliseconds();
+#else
 inline tick_t GetMilliseconds()
 {
 	using namespace std::chrono;
 	return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
 }
+#endif
 
 template<typename T>
 T strtosigned(const char* str, char** endptr = nullptr, int base = 0)

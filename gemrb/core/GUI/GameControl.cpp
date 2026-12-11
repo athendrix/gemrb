@@ -1314,12 +1314,16 @@ Holder<Sprite2D> GameControl::Cursor() const
 }
 
 /** Mouse Over Event */
-bool GameControl::OnMouseOver(const MouseEvent& /*me*/)
+bool GameControl::OnMouseOver(const MouseEvent& me)
 {
 	const Map* area = CurrentArea();
 	if (!area) {
 		return false;
 	}
+	// the hover below is for where the pointer is now: the global mouse move callback that also
+	// records it may run after this (a pointer that jumps and clicks, like a tap, has no second
+	// motion event to correct it)
+	screenMousePos = me.Pos();
 
 	Actor* lastActor = area->GetActorByGlobalID(lastActorID);
 
