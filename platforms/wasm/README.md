@@ -83,7 +83,11 @@ valhalla check demo-rom.hall                       # server replay and rollback,
 valhalla run demo-rom.hall --size 1280x720 --frames 120 --screenshot shot.png --tap 60:620,20 --audio out.wav
 ```
 
-`--tap` takes safe-area units (the manifest's `logical_size`, 640×480). For timing the steady render,
+`--tap` takes safe-area units (the manifest's `logical_size`, 640×480). `valhalla run` renders the clients (where GemRB's
+frame, and so its GUI, runs) only every tick with `--hashes FILE`, otherwise once at the end for
+`--screenshot`: script a GUI that must react between taps with `--hashes`. For example, a new demo, its
+chapter screen closed with Done, then a tap to walk:
+`valhalla run demo-rom.hall --frames 280 --hashes h.txt --tap 30:320,260 --tap 130:192,420 --tap 170:240,160 --screenshot walk.png`. For timing the steady render,
 `ValhallaBenchRenders = N` in `client/gemrb.cfg` (`EXTRA_CLIENT_CFG`) runs N engine frames per render.
 
 Sizes and times for the demo are in fork/CLIENT.md (Measurements). A full game needs more than the demo: see

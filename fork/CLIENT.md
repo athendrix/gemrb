@@ -631,7 +631,8 @@ Measured before and after in Status. Targets, all equivalent in behaviour:
     the demo's first script (`IncrementChapter`) paused the game for its chapter screen, which only a GUI
     closes, and a headless server has none. The server now tells its clients (event 8, §8a), whose GUI shows
     the screen and unpauses on closing it; ctest `gemrb-client-walk` and
-    `ClientLinkTest.AWalkFromAClientSeatMovesThePartyMemberTheClientSees` cover it.
+    `ClientLinkTest.AWalkFromAClientSeatMovesThePartyMemberTheClientSees` cover it; under `valhalla run` the
+    demo now shows its chapter screen, Done resumes the game and a tap walks the party there.
   - Left: the display size is chosen at init (no resize at run time); controller mode through the host's pad is
     tested natively but not yet under the CLI; CPython's built-in module table is not trimmed (only the stdlib
     files are); a full BG2:EE ROM needs Valhalla's limits raised (VALHALLA.md).
