@@ -12,6 +12,7 @@
 #include "Interface.h"
 #include "Map.h"
 #include "PluginMgr.h"
+#include "PresentationEvents.h"
 #include "ScriptEngine.h"
 #include "TableMgr.h"
 
@@ -125,6 +126,15 @@ bool DialogHandler::InitDialog(Scriptable* spk, Scriptable* tgt, const ResRef& d
 		flags |= DF_FREEZE_SCRIPTS;
 	}
 	gc->SetDialogueFlags(flags, BitOp::OR);
+	if (PresentationSink* sink = GetPresentationSink()) {
+		// the session server's event queue (fork/VALHALLA.md)
+		PresentationEvent event;
+		event.type = PresentationEventType::DialogOpen;
+		event.resource = dialogRef.c_str();
+		event.speaker = speakerID;
+		event.target = targetID;
+		sink->Emit(event);
+	}
 	return true;
 }
 
@@ -164,10 +174,16 @@ void DialogHandler::EndDialog(bool try_to_break)
 	}
 	ds = nullptr;
 	dlg = nullptr;
+	if (PresentationSink* sink = GetPresentationSink()) {
+		PresentationEvent event;
+		event.type = PresentationEventType::DialogClose;
+		sink->Emit(event);
+	}
 
 	core->ToggleViewsEnabled(true, "NOT_DLG");
 	// FIXME: it's not so nice having this here, but things call EndDialog directly :(
-	core->GetGUIScriptEngine()->RunFunction("GUIWORLD", "DialogEnded");
+	// (a headless server has no GUI scripts)
+	if (auto guiScripts = core->GetGUIScriptEngine()) guiScripts->RunFunction("GUIWORLD", "DialogEnded");
 	//restoring original size
 	core->GetGame()->SetControlStatus(CS_DIALOG, BitOp::NAND);
 	GameControl* gc = core->GetGameControl();
@@ -266,7 +282,7 @@ int DialogHandler::DialogChooseTransition(unsigned int choose, Scriptable*& targ
 	TextArea* ta = core->GetMessageTextArea();
 	if (tr->textStrRef != ieStrRef::INVALID) {
 		//allow_zero is for PST (deionarra's text)
-		ta->AppendText(u"\n");
+		if (ta) ta->AppendText(u"\n");
 		displaymsg->DisplayStringName(tr->textStrRef, GUIColors::DIALOGPARTY, speaker, STRING_FLAGS::SOUND | STRING_FLAGS::SPEECH | STRING_FLAGS::ALLOW_ZERO);
 	}
 	target->ImmediateEvent();
@@ -297,7 +313,7 @@ int DialogHandler::DialogChooseTransition(unsigned int choose, Scriptable*& targ
 	if (tr->Flags & IE_DLG_TR_FINAL) {
 		if (!tr->actions.empty()) gc->SetDialogueFlags(DF_POSTPONE_SCRIPTS, BitOp::OR);
 		EndDialog();
-		ta->AppendText(u"\n");
+		if (ta) ta->AppendText(u"\n");
 		return -1;
 	}
 
@@ -372,7 +388,9 @@ bool DialogHandler::DialogChoose(unsigned int choose)
 {
 	++choiceSerial;
 	TextArea* ta = core->GetMessageTextArea();
-	if (!ta) {
+	// a headless session server has no message window: its clients get the dialogue as events
+	PresentationSink* sink = GetPresentationSink();
+	if (!ta && !sink) {
 		Log(ERROR, "DialogHandler", "Dialog aborted???");
 		EndDialog();
 		return false;
@@ -420,28 +438,43 @@ bool DialogHandler::DialogChoose(unsigned int choose)
 		return false;
 	}
 
-	ta->MarkDialogStart();
+	if (ta) ta->MarkDialogStart();
 
 	if (target) {
 		// displaying npc text and portrait
-		if (tgta) {
+		if (tgta && ta) {
 			Holder<Sprite2D> portrait = tgta->CopyPortrait(1);
 			ta->SetSpeakerPicture(std::move(portrait));
 		}
-		ta->AppendText(u"\n");
+		if (ta) ta->AppendText(u"\n");
 		displaymsg->DisplayStringName(ds->StrRef, GUIColors::DIALOG, target, STRING_FLAGS::SOUND | STRING_FLAGS::SPEECH);
 	}
 
 	std::vector<SelectOption> dialogOptions;
 	int idx = GetDialogOptions(ds, dialogOptions, target);
-	String tmp;
-	ta->SetColor(displaymsg->GetSpeakerColor(tmp, speaker), TextArea::COLOR_SELECTED);
-	ta->SetSelectOptions(dialogOptions, true);
-	// a player choice is a command, applied at the next tick (fork/ARCHITECTURE.md, S3)
-	ControlEventHandler handler = [](const Control* c) {
-		core->SubmitDialogChoice(int(c->GetValue()), false);
-	};
-	ta->SetAction(std::move(handler), TextArea::Action::Select);
+	if (sink) {
+		PresentationEvent event;
+		event.type = PresentationEventType::DialogState;
+		event.speaker = target ? target->GetGlobalID() : 0;
+		event.target = speaker->GetGlobalID();
+		event.strref = ds->StrRef;
+		event.text = core->GetString(ds->StrRef);
+		event.serial = choiceSerial;
+		for (const auto& option : dialogOptions) {
+			event.choices.emplace_back(int(option.first), option.second);
+		}
+		sink->Emit(event);
+	}
+	if (ta) {
+		String tmp;
+		ta->SetColor(displaymsg->GetSpeakerColor(tmp, speaker), TextArea::COLOR_SELECTED);
+		ta->SetSelectOptions(dialogOptions, true);
+		// a player choice is a command, applied at the next tick (fork/ARCHITECTURE.md, S3)
+		ControlEventHandler handler = [](const Control* c) {
+			core->SubmitDialogChoice(int(c->GetValue()), false);
+		};
+		ta->SetAction(std::move(handler), TextArea::Action::Select);
+	}
 
 	// this happens if a trigger isn't implemented or the dialog is wrong
 	if (!idx) {

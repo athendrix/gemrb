@@ -7,6 +7,7 @@
 #include "ie_stats.h" // can be removed once IE_* stats get converted to an enum class
 
 #include "Interface.h"
+#include "PresentationEvents.h"
 #include "StringMgr.h"
 #include "TableMgr.h"
 
@@ -136,8 +137,22 @@ DisplayMessage::DisplayMessage()
 	GUIColorNames = GetAllColors();
 }
 
+// the session server's event queue sees every message window line (fork/VALHALLA.md)
+static void ReportText(const String& markup, const Color& color, const Scriptable* speaker)
+{
+	PresentationSink* sink = GetPresentationSink();
+	if (!sink) return;
+	PresentationEvent event;
+	event.type = PresentationEventType::Text;
+	event.text = markup;
+	event.color = color;
+	event.speaker = speaker ? speaker->GetGlobalID() : 0;
+	sink->Emit(event);
+}
+
 void DisplayMessage::DisplayMarkupString(String Text) const
 {
+	ReportText(Text, Color(), nullptr);
 	TextArea* ta = core->GetMessageTextArea();
 	if (ta)
 		ta->AppendText(std::move(Text));
@@ -208,6 +223,7 @@ void DisplayMessage::DisplayString(ieStrRef stridx, const Color& color, STRING_F
 // as overhead text if neither is available
 void DisplayMessage::DisplayString(String text, const Color& color, Scriptable* target) const
 {
+	ReportText(fmt::format(DisplayFormat, color.Packed(), text), color, target);
 	Label* l = core->GetMessageLabel();
 	if (l && l->IsVisible()) {
 		l->SetColors(color, ColorBlack);
@@ -224,7 +240,8 @@ void DisplayMessage::DisplayString(String text, const Color& color, Scriptable* 
 
 	ta = core->GetMessageTextArea(0);
 	if (ta) {
-		DisplayMarkupString(fmt::format(DisplayFormat, color.Packed(), text));
+		// not DisplayMarkupString(): reported above already
+		ta->AppendText(fmt::format(DisplayFormat, color.Packed(), text));
 		return;
 	}
 

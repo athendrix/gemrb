@@ -64,6 +64,7 @@ FILE(GLOB gemrb_core_LIB_SRCS
 	PathFinderScheduler.cpp
 	PluginMgr.cpp
 	Polygon.cpp
+	PresentationEvents.cpp
 	Projectile.cpp
 	ProjectileServer.cpp
 	Region.cpp

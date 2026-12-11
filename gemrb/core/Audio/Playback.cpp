@@ -4,10 +4,24 @@
 
 #include "Playback.h"
 
-#include "Interface.h"
 #include "Game.h"
+#include "Interface.h"
+#include "PresentationEvents.h"
 
 namespace GemRB {
+
+// the session server's event queue sees every sound the simulation starts (fork/VALHALLA.md)
+static void ReportSound(PresentationEventType type, StringView resource, const AudioPlaybackConfig& config)
+{
+	PresentationSink* sink = GetPresentationSink();
+	if (!sink || resource.empty()) return;
+	PresentationEvent event;
+	event.type = type;
+	event.resource.assign(resource.c_str(), resource.length());
+	event.spatial = config.spatial;
+	event.point = Point(config.position);
+	sink->Emit(event);
+}
 
 PlaybackHandle::PlaybackHandle(Holder<SoundSourceHandle> source, time_t length, int32_t height)
 	: source(std::move(source)), length(length), height(height)
@@ -93,6 +107,7 @@ Holder<PlaybackHandle> AudioPlayback::PlayDirectional(StringView resource, SFXCh
 
 Holder<PlaybackHandle> AudioPlayback::Play(StringView resource, const AudioPlaybackConfig& config)
 {
+	ReportSound(PresentationEventType::Sound, resource, config);
 	Housekeeping();
 
 	if (resource.empty()) {
@@ -135,6 +150,7 @@ Holder<PlaybackHandle> AudioPlayback::PlayDefaultSound(size_t index, const Audio
 	}
 
 	auto resource = defaultSounds[index];
+	ReportSound(PresentationEventType::Sound, resource, config);
 	auto cacheEntry = GetBuffer(resource, config);
 	if (!cacheEntry.handle) {
 		return {};
@@ -153,6 +169,7 @@ Holder<PlaybackHandle> AudioPlayback::PlayDefaultSound(size_t index, const Audio
 
 time_t AudioPlayback::PlaySpeech(StringView resource, const AudioPlaybackConfig& config, bool interrupt)
 {
+	ReportSound(PresentationEventType::Speech, resource, config);
 	Housekeeping();
 
 	if (!speech) {

@@ -6,6 +6,7 @@
 
 #include "Game.h"
 #include "Interface.h"
+#include "PresentationEvents.h"
 #include "Selectable.h"
 
 #include "GUI/GameControl.h"
@@ -21,6 +22,17 @@ static constexpr int maxScrollOffset = 100;
 void OverHeadText::SetText(String newText, bool display, bool append, const Color& newColor)
 {
 	size_t idx = 0;
+	PresentationSink* sink = GetPresentationSink();
+	if (sink && !newText.empty() && display) {
+		// the session server's event queue (fork/VALHALLA.md)
+		PresentationEvent event;
+		event.type = PresentationEventType::OverheadText;
+		event.text = newText;
+		event.color = newColor;
+		event.speaker = owner ? owner->GetGlobalID() : 0;
+		event.point = owner ? owner->Pos : Point();
+		sink->Emit(event);
+	}
 	if (newText.empty()) {
 		messages[idx].pos.Invalidate();
 		Display(false, idx);
