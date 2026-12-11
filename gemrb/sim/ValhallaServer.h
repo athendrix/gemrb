@@ -525,6 +525,9 @@ namespace Valhalla {
 		int32_t reputation = 0;
 		uint8_t formation = 0;
 		std::vector<JournalDetail> journal;
+		// the player's journal notes (CommandVerb::JournalEntry): strref → UTF-8 text; an
+		// optional trailing section, sent only when there are notes
+		std::map<uint32_t, std::string> notes;
 	};
 	bool DecodeGameDetail(const std::vector<uint8_t>& bytes, GameDetail& out);
 

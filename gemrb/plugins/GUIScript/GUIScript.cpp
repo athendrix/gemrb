@@ -5198,39 +5198,37 @@ strref is -1, then it will delete the whole journal.\n\
 static PyObject* GemRB_SetJournalEntry(PyObject* /*self*/, PyObject* args)
 {
 	PyObject* pyref = nullptr;
-	ieDword chapter = -1;
+	int chapter = -1;
 	int section = -1;
 	PyObject* feedback = nullptr;
 	PARSE_ARGS(args, "O|iiO", &pyref, &section, &chapter, &feedback);
 
 	GET_GAME();
 
-	ieStrRef strref;
+	// a command (fork/CLIENT.md §10): a note's text travels in it and becomes game state
+	Command cmd(CommandVerb::JournalEntry);
 	if (PyObject_TypeCheck(pyref, &PyLong_Type)) {
-		strref = StrRefFromPy(pyref);
+		const ieStrRef strref = StrRefFromPy(pyref);
 		if (strref == ieStrRef::INVALID) {
 			// delete the whole journal
 			section = -1;
 		}
+		cmd.ints[3] = int32_t(strref);
 	} else {
-		// create new ref and entry
-		String text = PyString_AsStringObj(pyref);
-		strref = core->strings->GetNextStrRef();
-		strref = core->UpdateString(strref, text);
-	}
-
-	ieStrRef msg2 = ieStrRef::INVALID;
-	if (feedback) msg2 = StrRefFromPy(feedback);
-
-	if (section == -1) {
-		//delete one or all entries
-		game->DeleteJournalEntry(strref);
-	} else {
-		if (chapter == ieDword(-1)) {
-			chapter = game->GetGlobal("CHAPTER", -1);
+		Py_ssize_t length = 0;
+		const char* text = PyUnicode_Check(pyref) ? PyUnicode_AsUTF8AndSize(pyref, &length) : nullptr;
+		if (!text) {
+			PyErr_Clear();
+			return RuntimeError("The journal note must be a string!");
 		}
-		game->AddJournalEntry(strref, (JournalSection) section, (ieByte) chapter, msg2);
+		cmd.text.assign(text, size_t(length));
+		if (!Game::ValidPlayerNote(cmd.text)) return RuntimeError("Invalid journal note!");
+		if (section == -1) return RuntimeError("A journal note needs a section!");
 	}
+	cmd.ints[0] = section;
+	cmd.ints[1] = chapter;
+	cmd.ints[2] = feedback ? int32_t(StrRefFromPy(feedback)) : -1;
+	RunPlayerCommand(std::move(cmd));
 
 	Py_RETURN_NONE;
 }

@@ -303,6 +303,7 @@ void ClientPresenter::ApplyDetails(const ClientWorld& world, Game& game, const s
 				journal.push_back(std::move(copy));
 			}
 			game.SetJournal(std::move(journal));
+			game.SetPlayerNotes(std::map<ieDword, std::string>(detail.notes.begin(), detail.notes.end()));
 		}
 	}
 }

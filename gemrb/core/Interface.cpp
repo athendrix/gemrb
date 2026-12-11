@@ -55,6 +55,7 @@
 #include "Net/NetPlay.h"
 #include "Scriptable/Container.h"
 #include "Streams/FileStream.h"
+#include "Strings/StringConversion.h"
 #include "System/FileFilters.h"
 #include "Video/Video.h"
 
@@ -1490,6 +1491,10 @@ ieStrRef Interface::UpdateString(ieStrRef strref, const String& text) const
 
 String Interface::GetString(ieStrRef strref, STRING_FLAGS options) const
 {
+	// the player's own journal notes are game state, not TLK entries (CommandVerb::JournalEntry)
+	if (game && ieDword(strref) >= Game::PlayerNoteBase && ieDword(strref) < Game::PlayerNoteBase + Game::PlayerNoteRange) {
+		if (const std::string* note = game->GetPlayerNote(strref)) return StringFromUtf8(note->c_str());
+	}
 	STRING_FLAGS flags = STRING_FLAGS::NONE;
 
 	if (!(options & STRING_FLAGS::STRREFOFF)) {

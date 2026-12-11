@@ -364,6 +364,16 @@ namespace Valhalla {
 				w.U8(e ? e->Section : 0);
 				w.U8(e ? e->Group : 0);
 			}
+			// the player's notes, after the journal (only when there are any: older details stay alike)
+			const auto& notes = game.GetPlayerNotes();
+			if (!notes.empty()) {
+				w.U16(uint16_t(notes.size())); // at most Game::MaxPlayerNotes
+				for (const auto& note : notes) {
+					w.U32(note.first);
+					w.U16(uint16_t(note.second.size())); // at most MaxJournalNote
+					w.Bytes(note.second.data(), note.second.size());
+				}
+			}
 		}
 
 	}

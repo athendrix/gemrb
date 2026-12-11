@@ -20,6 +20,7 @@ FILE(GLOB gemrb_core_LIB_SRCS
 	Command.cpp
 	CommandApply.cpp
 	CommandEffects.cpp
+	CommandGame.cpp
 	CommandItems.cpp
 	CommandPeer.cpp
 	Core.cpp

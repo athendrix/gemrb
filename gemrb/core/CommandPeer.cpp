@@ -197,7 +197,7 @@ namespace {
 
 	bool CheckPeer(const Game& game, const Command& cmd, const std::vector<Command>* earlier, std::string* reason)
 	{
-		if (cmd.text.size() > MaxPeerText && cmd.verb != CommandVerb::Batch) return Refuse(reason, "text too long");
+		if (cmd.text.size() > MaxPeerText && cmd.verb != CommandVerb::Batch && cmd.verb != CommandVerb::JournalEntry) return Refuse(reason, "text too long");
 		switch (cmd.verb) {
 			case CommandVerb::Action:
 				return CheckPeerAction(game, cmd, reason);
@@ -217,6 +217,8 @@ namespace {
 				return CommandDetail::CheckSpontaneousCast(game, cmd, reason);
 			case CommandVerb::Bag:
 				return CommandDetail::CheckBag(game, cmd, false, reason);
+			case CommandVerb::JournalEntry:
+				return CommandDetail::CheckPeerJournalEntry(game, cmd, reason);
 			case CommandVerb::StoreItem:
 				return CommandDetail::CheckPeerStoreItem(game, cmd, reason);
 			case CommandVerb::ConsolidateLoot:

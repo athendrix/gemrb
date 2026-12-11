@@ -718,6 +718,14 @@ namespace {
 			h.Add8(entry->Section);
 			h.Add8(entry->Group);
 		}
+		// the player's own notes (only when there are any: older hashes stay valid)
+		if (!game.GetPlayerNotes().empty()) {
+			h.Add32(uint32_t(game.GetPlayerNotes().size()));
+			for (const auto& note : game.GetPlayerNotes()) {
+				h.Add32(note.first);
+				h.AddString(note.second.c_str(), note.second.size(), false);
+			}
+		}
 	}
 
 	// the area entries of every world map: which areas exist and their status (visited,

@@ -29,11 +29,13 @@
 #include "../../core/PluginMgr.h"
 #include "../../core/Scriptable/Actor.h"
 #include "../../core/Scriptable/Container.h"
+#include "../../core/SimulationSave.h"
 #include "../../core/Spellbook.h"
 #include "../../core/StateHash.h"
 #include "../../core/Store.h"
 #include "../../core/StoreMgr.h"
 #include "../../core/Streams/FileStream.h"
+#include "../../core/Strings/StringConversion.h"
 #include "../../core/System/VFS.h"
 #include "../../includes/ie_stats.h"
 #include "../../sim/ValhallaServer.h"
@@ -832,5 +834,171 @@ TEST_F(GUICommandTest, BagFromAClientSeatReachesItAndMatchesTheDirectFeed)
 	EXPECT_TRUE(checked);
 	EXPECT_EQ(viaLink, direct);
 	EXPECT_NE(viaLink[0], viaLink[1]);
+}
+
+// --- 4. journal notes -----------------------------------------------------------------------
+
+namespace {
+	// copies (the static members are not defined out of line: gtest binds them by reference)
+	constexpr ieDword NoteBase = Game::PlayerNoteBase;
+	constexpr size_t MaxNotes = Game::MaxPlayerNotes;
+	constexpr size_t MaxNoteBytes = Game::MaxPlayerNoteBytes;
+
+	Command Note(const std::string& text, int section = int(JournalSection::User), int chapter = -1, int feedback = -1)
+	{
+		Command cmd(CommandVerb::JournalEntry);
+		cmd.text = text;
+		cmd.ints = { section, chapter, feedback, 0 };
+		return cmd;
+	}
+
+	const GAMJournalEntry* LastEntry(const Game* game)
+	{
+		const unsigned int count = game->GetJournalCount();
+		return count ? game->GetJournalEntry(count - 1) : nullptr;
+	}
+}
+
+TEST_F(GUICommandTest, JournalNotesInSinglePlayerAreSavedState)
+{
+	Game* game = DeterminismHarness::LoadDemoGame();
+	ASSERT_NE(game, nullptr);
+	DeterminismHarness::Tick(game);
+	const unsigned int entries = game->GetJournalCount();
+	const uint64_t before = ComputeStateHash(*game);
+	const std::string text = "Met a \xC3\xA4 dragon\n\tat the docks";
+	game->RunCommand(Note(text));
+	ASSERT_EQ(game->GetJournalCount(), entries + 1);
+	const GAMJournalEntry* entry = LastEntry(game);
+	ASSERT_NE(entry, nullptr);
+	EXPECT_EQ(ieDword(entry->Text), NoteBase);
+	EXPECT_EQ(entry->Section, uint8_t(JournalSection::User));
+	ASSERT_NE(game->GetPlayerNote(entry->Text), nullptr);
+	EXPECT_EQ(*game->GetPlayerNote(entry->Text), text);
+	// the journal window shows it as any string
+	EXPECT_EQ(core->GetString(entry->Text), StringFromUtf8(text.c_str()));
+	const uint64_t withNote = ComputeStateHash(*game);
+	EXPECT_NE(withNote, before);
+	// the next note's strref follows from the notes alone
+	game->RunCommand(Note("second"));
+	EXPECT_EQ(ieDword(LastEntry(game)->Text), NoteBase + 1);
+
+	// the simulation sidecar keeps the notes (the GAM only their strrefs), in every mode
+	const path_t folder = PathJoin(testing::TempDir(), "gemrb-guicommands-notes");
+	ASSERT_TRUE(MakeDirectories(folder));
+	ASSERT_TRUE(SimulationSave::Write(folder, *game));
+	const auto notes = game->GetPlayerNotes();
+	game->SetPlayerNotes({});
+	EXPECT_EQ(SimulationSave::ApplyRulesState(folder, *game), 2u);
+	EXPECT_EQ(game->GetPlayerNotes(), notes);
+
+	// the host deletes an entry by strref, the note with it
+	Command remove(CommandVerb::JournalEntry);
+	remove.ints = { -1, 0, -1, int32_t(NoteBase + 1) };
+	game->RunCommand(remove);
+	EXPECT_EQ(game->GetPlayerNotes().size(), 1u);
+	EXPECT_EQ(ComputeStateHash(*game), withNote);
+}
+
+TEST_F(GUICommandTest, PeerJournalNotesAreBoundedText)
+{
+	Game* game = DeterminismHarness::LoadDemoGame();
+	ASSERT_NE(game, nullptr);
+	DeterminismHarness::Tick(game);
+	std::string reason;
+	std::string longest;
+	while (longest.size() + 2 <= MaxJournalNote) longest += "\xC3\xA9"; // two bytes each, over the 512 of other texts
+	EXPECT_TRUE(CheckPeerCommand(*game, Peer(Note("A note")), &reason)) << reason;
+	EXPECT_TRUE(CheckPeerCommand(*game, Peer(Note(longest)), &reason)) << reason;
+	EXPECT_TRUE(CheckPeerCommand(*game, Peer(Note("\xF0\x9F\x90\x89 here", 0, 3, 61434)), &reason)) << reason;
+	Command strref(CommandVerb::JournalEntry);
+	strref.ints = { int(JournalSection::Main), -1, -1, 1234 };
+	Command removeAll(CommandVerb::JournalEntry);
+	removeAll.ints = { -1, -1, -1, -1 };
+	Command withActor = Note("x");
+	withActor.actors.push_back(game->GetPC(0, false)->GetGlobalID());
+	const uint64_t before = ComputeStateHash(*game);
+	const std::vector<std::pair<const char*, Command>> refused = {
+		{ "empty", Note("") },
+		{ "too long", Note(longest + "ab") },
+		{ "overlong encoding", Note("a\xC0\x80") },
+		{ "surrogate", Note("\xED\xA0\x80") },
+		{ "past U+10FFFF", Note("\xF4\x90\x80\x80") },
+		{ "lone continuation", Note("\x80"
+					    "abc") },
+		{ "truncated sequence", Note("abc\xE2\x82") },
+		{ "control", Note("bell\x07") },
+		{ "NUL", Note(std::string("a\0b", 3)) },
+		{ "C1 control", Note("\xC2\x85") },
+		{ "section", Note("x", 9) },
+		{ "chapter", Note("x", 3, 300) },
+		{ "feedback past the TLK", Note("x", 3, -1, int(NoteBase)) },
+		{ "adding a strref (host only)", strref },
+		{ "deleting the journal (host only)", removeAll },
+		{ "arguments", withActor },
+	};
+	for (const auto& entry : refused) {
+		EXPECT_FALSE(CheckPeerCommand(*game, Peer(entry.second), &reason)) << entry.first;
+		EXPECT_FALSE(ApplyCommand(*game, Peer(entry.second))) << entry.first;
+		EXPECT_EQ(ComputeStateHash(*game), before) << entry.first;
+	}
+	// the notes are bounded in number and size: a full journal refuses more
+	size_t added = 0;
+	while (ApplyCommand(*game, Peer(Note(longest)))) {
+		++added;
+		ASSERT_LE(added, MaxNotes);
+	}
+	EXPECT_LE(added * longest.size(), MaxNoteBytes);
+	EXPECT_GT(added, 0u);
+
+	Fuzz(game, { Note("a note"), Note(longest), strref }, 80);
+}
+
+TEST_F(GUICommandTest, JournalNotesFromAClientSeatReachEverySeat)
+{
+	const std::string text = "Ask \xC3\xA9lise about the key";
+	const Plan plan = [&](unsigned int tick, Server&) -> std::vector<std::pair<uint8_t, std::vector<Command>>> {
+		if (tick == 2) return { { uint8_t(1), { Note(text) } } };
+		return {};
+	};
+	bool checked = false;
+	const auto viaLink = RunSession(nullptr, plan, true, 5, [&](Server& server, const ClientWorld* worlds) {
+		EXPECT_EQ(server.GetGame()->GetPlayerNotes().size(), 1u);
+		ASSERT_NE(worlds, nullptr);
+		for (uint8_t seat = 0; seat < 2; ++seat) {
+			const Valhalla::DetailBlob* blob = worlds[seat].Detail(0);
+			ASSERT_NE(blob, nullptr);
+			Valhalla::GameDetail detail;
+			ASSERT_TRUE(Valhalla::DecodeGameDetail(blob->bytes, detail));
+			ASSERT_EQ(detail.notes.size(), 1u);
+			EXPECT_EQ(detail.notes.begin()->first, NoteBase);
+			EXPECT_EQ(detail.notes.begin()->second, text);
+			ASSERT_FALSE(detail.journal.empty());
+			EXPECT_EQ(detail.journal.back().strref, NoteBase);
+
+			// malformed note sections decode safely (or not at all)
+			std::mt19937 rng(seat + 81);
+			for (int i = 0; i < 2000; ++i) {
+				std::vector<uint8_t> bytes = blob->bytes;
+				const size_t at = bytes.size() - 1 - rng() % std::min<size_t>(bytes.size() - 1, 60);
+				if (rng() % 2) {
+					bytes[at] = uint8_t(rng());
+				} else {
+					bytes.resize(at);
+				}
+				Valhalla::GameDetail fuzzed;
+				if (Valhalla::DecodeGameDetail(bytes, fuzzed)) {
+					for (const auto& note : fuzzed.notes) {
+						EXPECT_TRUE(Game::ValidPlayerNote(note.second));
+					}
+				}
+			}
+		}
+		checked = true;
+	});
+	const auto direct = RunSession(nullptr, plan, false, 5);
+	EXPECT_TRUE(checked);
+	EXPECT_EQ(viaLink, direct);
+	EXPECT_NE(viaLink[1], viaLink[2]);
 }
 }

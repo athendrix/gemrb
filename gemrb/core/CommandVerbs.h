@@ -48,6 +48,11 @@ namespace CommandDetail {
 	void CloseBags(Game& game, const ResRef& store);
 	/** StoreItem from a peer: the open store and the seat's own right-hand bag only. */
 	bool CheckPeerStoreItem(const Game& game, const Command& cmd, std::string* reason);
+
+	// CommandGame.cpp
+	/** JournalEntry from a peer: a valid note, section, chapter and feedback; strrefs are host only. */
+	bool CheckPeerJournalEntry(const Game& game, const Command& cmd, std::string* reason);
+	bool ApplyJournalEntry(Game& game, const Command& cmd);
 	/** The GUI's dragged item shows what the local seat holds. */
 	void ShowHeldItem(const Game& game);
 

@@ -748,6 +748,12 @@ namespace {
 					CommandDetail::CloseBags(game, name);
 					return true;
 				}
+			case CommandVerb::JournalEntry:
+				{
+					const bool applied = CommandDetail::ApplyJournalEntry(game, cmd);
+					RefreshGUI();
+					return applied;
+				}
 			case CommandVerb::Bag:
 				{
 					const bool applied = CommandDetail::ApplyBag(game, cmd);

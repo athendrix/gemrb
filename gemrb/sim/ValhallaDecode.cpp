@@ -6,6 +6,7 @@
 // Everything they read is untrusted: every field is bounds-checked against the input, every
 // count against what is left of it, and nothing is allocated before it is known to fit.
 
+#include "Game.h"
 #include "ValhallaServer.h"
 
 #include <algorithm>
@@ -446,6 +447,17 @@ namespace Valhalla {
 		detail.journal.resize(count);
 		for (JournalDetail& j : detail.journal) {
 			if (!r.U32(j.strref) || !r.U32(j.gameTime) || !r.U8(j.chapter) || !r.U8(j.section) || !r.U8(j.group)) return false;
+		}
+		if (r.Left() != 0) {
+			uint16_t notes;
+			if (!r.U16(notes) || notes == 0 || notes > Game::MaxPlayerNotes) return false;
+			for (uint16_t i = 0; i < notes; ++i) {
+				uint32_t strref;
+				std::string text;
+				if (!r.U32(strref) || !r.Text(text) || !Game::ValidPlayerNote(text)) return false;
+				if (strref < Game::PlayerNoteBase || strref >= Game::PlayerNoteBase + Game::PlayerNoteRange) return false;
+				if (!detail.notes.emplace(strref, std::move(text)).second) return false;
+			}
 		}
 		if (r.Left() != 0) return false;
 		out = std::move(detail);

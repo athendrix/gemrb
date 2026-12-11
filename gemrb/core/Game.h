@@ -559,9 +559,15 @@ public:
 	const std::map<uint8_t, OpenBag>& GetOpenBags() const noexcept { return openBags; }
 	/** Player notes use strrefs from here on, so the TLK and its override never hold them. */
 	static constexpr ieDword PlayerNoteBase = 0x00E00000;
-	static constexpr size_t MaxPlayerNotes = 4096;
-	/** Adds a player note (UTF-8) and returns its strref; INVALID when there are too many. */
+	static constexpr ieDword PlayerNoteRange = 0x100000;
+	static constexpr size_t MaxPlayerNotes = 1024;
+	static constexpr size_t MaxPlayerNoteBytes = 128 * 1024; // all notes together (one detail carries them)
+	/** 1 to MaxJournalNote bytes of valid UTF-8 (no overlongs, no surrogates), no controls but tab and newline. */
+	static bool ValidPlayerNote(const std::string& text);
+	/** Adds a player note (UTF-8) and returns its strref; INVALID when invalid or there are too many. */
 	ieStrRef AddPlayerNote(std::string text);
+	/** Forgets strref's note (its journal entry was deleted); all of them for ieStrRef(-1). */
+	void DeletePlayerNote(ieStrRef strref);
 	/** The note of strref, or nullptr. */
 	const std::string* GetPlayerNote(ieStrRef strref) const;
 	const std::map<ieDword, std::string>& GetPlayerNotes() const noexcept { return playerNotes; }

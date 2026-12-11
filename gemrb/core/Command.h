@@ -198,6 +198,13 @@ enum class CommandVerb : uint8_t {
 	 * right-hand bag. Without an actor, ints[2] = 1 opens store resref (host only).
 	 */
 	Bag = 41,
+	/**
+	 * The journal (GemRB.SetJournalEntry): text (UTF-8, at most MaxJournalNote bytes, see
+	 * Game::ValidPlayerNote) becomes a player note in section ints[0], chapter ints[1] (-1
+	 * the current one), with feedback strref ints[2] (-1 none). Without text, strref ints[3]
+	 * is added to section ints[0], or with ints[0] = -1 deleted (host only).
+	 */
+	JournalEntry = 42,
 
 	Count
 };
