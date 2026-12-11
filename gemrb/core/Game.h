@@ -477,6 +477,11 @@ public:
 	void PartyMemberDied(const Actor*) const;
 	/** Increments chapter variable and refreshes kill stats */
 	void IncrementChapter();
+	/**
+	 * Asks the GUI for its text screen (TextScreen, the chapter's), which the player closes;
+	 * a session server's clients are told with a presentation event (fork/CLIENT.md §8a).
+	 */
+	void StartTextScreen() const;
 	/** Sets party reputation */
 	void SetReputation(ieDword r, ieDword min = 10);
 	/** Sets the gamescreen control status (pane states, dialog textarea size) */

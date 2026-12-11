@@ -3704,7 +3704,7 @@ void GameScript::TextScreen(Scriptable* /*Sender*/, Holder<Action> parameters)
 		core->GetGame()->TextScreen = parameters->resref0Parameter;
 	}
 
-	core->SetEventFlag(EF_TEXTSCREEN);
+	core->GetGame()->StartTextScreen();
 }
 
 void GameScript::IncrementChapter(Scriptable* Sender, Holder<Action> parameters)

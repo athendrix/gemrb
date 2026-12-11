@@ -737,6 +737,21 @@ void ClientPresenter::PresentEvents(const std::vector<Valhalla::EventData>& even
 	}
 }
 
+bool ClientPresenter::PresentTextScreen(const ClientWorld& world, Game& game)
+{
+	const ClientWorld::TextScreen& screen = world.LatestTextScreen();
+	if (screen.count == textScreensShown) return false;
+	textScreensShown = screen.count;
+	// what the GUI's TextScreen.py reads (GemRB.GetGameString(STR_TEXTSCREEN), the CHAPTER
+	// variable), from the server's untrusted event: a plain table name or none, the chapter
+	game.TextScreen = PlainResRef(screen.resource) ? ResRef(screen.resource) : ResRef();
+	game.locals[ieVariable("CHAPTER")] = screen.chapter;
+	// the GUI starts it (Interface::HandleEvents) and unpauses when it closes (GemRB.GamePause:
+	// a command to the server); without GUI scripts nothing is shown
+	RaiseGUIEvent(EF_TEXTSCREEN);
+	return true;
+}
+
 // the dialogue as DialogHandler presents it, without running it: the server runs it and says
 // what it shows (fork/CLIENT.md §8)
 static constexpr int DialogueViewportSpeed = 75; // DialogHandler's DIALOG_MOVE_SPEED

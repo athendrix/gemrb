@@ -247,6 +247,8 @@ void ClientPlay::Frame(Game* game, tick_t now)
 	// sounds, text, overhead text and dialogue of the ticks the views showed
 	if (world.HasView()) {
 		presenter.PresentEvents(world.TakeEvents());
+		// a chapter screen pauses the game until a player closes it: this client's GUI shows it
+		presenter.PresentTextScreen(world, *game);
 		const bool inDialogue = world.CurrentDialogue().open;
 		if (wasInDialogue && !inDialogue) ++dialoguesClosed;
 		wasInDialogue = inDialogue;

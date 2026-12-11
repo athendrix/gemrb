@@ -325,6 +325,7 @@ points are only cosmetic; a click's map point is the same on any client).
 | 3 text | `displaymsg` into the message window (GemRB markup kept) |
 | 4 overhead text | `Scriptable::overHeadText` on the presentation actor/door/container with that ID (or at the point) |
 | 5 dialogue open, 6 state, 7 close | a client-side dialogue view: the message window shows the state's text and the choices; picking one sends `DialogChoose(serial, index)`; close restores the windows (details below) |
+| 8 text screen | the GUI's own text screen (chapter text, Done); closing it sends the unpause (§8a) |
 | 16 area change | load the new camera area (§6) |
 | 17 command rejected | log; the message window in debug builds |
 | 18 events dropped | log |
@@ -348,6 +349,21 @@ names the state, so a choice made for an older state is refused.
   continue/end window flag, so the GUI's own button (`GUIWORLD.CloseContinueWindow`) sends the choice; closing
   restores the windows (`GUIWORLD.DialogEnded`). `ClientWorld::CurrentDialogue()` keeps the decoded state for
   scripts and checks.
+
+### 8a. Text screens
+
+The `TextScreen` and `IncrementChapter` script actions (and rest dreams) pause the game and ask the GUI for its
+text screen; the GUI unpauses when the player closes it (`TextScreen.py`: `GemRB.GamePause(0, 3)`, a `Pause`
+command). A headless server has no GUI, so before event 8 nothing ever closed it: the demo's first script
+(`IncrementChapter`) left every session paused, and a tap to walk was accepted (the actor got its action and
+destination) but nobody moved, so the views kept the party where it started. Now `Game::StartTextScreen()`
+emits event 8 (u32 the `CHAPTER` global, the table resource); `ClientWorld::LatestTextScreen()` keeps it as state
+(a count, so one that arrived while the client was still in its start screens is shown once it enters the game),
+and `ClientPresenter::PresentTextScreen()` sets the mirror's `Game::TextScreen` (a plain name or none) and
+`CHAPTER`, then raises `EF_TEXTSCREEN`: the GUI shows its text screen, and its Done button sends the unpause. The
+pause stays simulation state; only a player's command lifts it. Every seat is shown the screen and each close
+sends an unpause (the first one counts; a later one also lifts a pause another player made since). A client that
+joins after the event is not shown it (events reach a client from its connection on); a player can still unpause.
 ## 9. UI state: where each window reads from
 
 | UI | needs | source |
@@ -611,9 +627,12 @@ Measured before and after in Status. Targets, all equivalent in behaviour:
     `gemrb-valhalla-client-smoke`, which plays a recorded session (`gemrb-server --dump-views`) headlessly and
     checks the mirror against every view; ctest `gemrb-client-server` runs it natively; under wasmtime it
     mirrors all 450 views of the combat run exactly as natively.
-  - Left: a walk command from a tap is sent and accepted by the server (its hash diverges at the next tick) but
-    the party's position in the views did not change in the demo run, to be traced on the server/presenter
-    side; the display size is chosen at init (no resize at run time); controller mode through the host's pad is
+  - A walk command from a tap was sent and accepted by the server, but the party never moved in the demo run:
+    the demo's first script (`IncrementChapter`) paused the game for its chapter screen, which only a GUI
+    closes, and a headless server has none. The server now tells its clients (event 8, §8a), whose GUI shows
+    the screen and unpauses on closing it; ctest `gemrb-client-walk` and
+    `ClientLinkTest.AWalkFromAClientSeatMovesThePartyMemberTheClientSees` cover it.
+  - Left: the display size is chosen at init (no resize at run time); controller mode through the host's pad is
     tested natively but not yet under the CLI; CPython's built-in module table is not trimmed (only the stdlib
     files are); a full BG2:EE ROM needs Valhalla's limits raised (VALHALLA.md).
 

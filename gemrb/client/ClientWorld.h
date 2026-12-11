@@ -78,6 +78,20 @@ public:
 	};
 	const Dialogue& CurrentDialogue() const noexcept { return dialogue; }
 
+	/**
+	 * The text screens the server started (event 8, fork/CLIENT.md §8a): the game stays paused
+	 * until a player closes one, which the client's GUI does with its own text screen. Kept as
+	 * state, not only as a queued event, so one that arrives while the client is still in its
+	 * start screens is shown once it enters the game.
+	 */
+	struct TextScreen {
+		uint32_t count = 0; // text screens started so far
+		uint32_t tick = 0;
+		uint32_t chapter = 0;
+		std::string resource; // the text screen's table (empty: the chapter's)
+	};
+	const TextScreen& LatestTextScreen() const noexcept { return textScreen; }
+
 	/** Events (other than details) in arrival order since the last call. */
 	std::vector<Valhalla::EventData> TakeEvents();
 	/** The newest complete detail of subject (actor ID, 0 the game), or nullptr. */
@@ -108,6 +122,7 @@ private:
 	uint64_t views = 0;
 
 	Dialogue dialogue;
+	TextScreen textScreen;
 	std::deque<Valhalla::EventData> pending;
 	Valhalla::DetailAssembler assembler;
 	std::map<uint32_t, Valhalla::DetailBlob> details;

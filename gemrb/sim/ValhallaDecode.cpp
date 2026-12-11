@@ -332,6 +332,9 @@ namespace Valhalla {
 				}
 			case EventType::DialogClose:
 				break;
+			case EventType::TextScreen:
+				if (!r.U32(event.chapter) || !r.Text(event.resource, true)) return false;
+				break;
 			case EventType::AreaChange:
 				if (!r.Name8(event.fromArea) || !r.Name8(event.toArea)) return false;
 				break;

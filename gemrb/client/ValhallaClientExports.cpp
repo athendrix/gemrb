@@ -126,6 +126,8 @@ public:
 		if (!world.HasView()) return;
 		// sounds, text and overhead text of the ticks the views showed, then the details
 		presenter.PresentEvents(world.TakeEvents());
+		// a chapter screen pauses the game until a player closes it: this seat's GUI shows it
+		presenter.PresentTextScreen(world, *game);
 		const std::vector<uint32_t> changed = world.TakeChangedDetails();
 		if (!changed.empty()) presenter.ApplyDetails(world, *game, changed);
 		presenter.Interpolate(world, world.Alpha(now, tickMs));

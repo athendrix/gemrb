@@ -124,6 +124,10 @@ namespace Valhalla {
 					}
 				case PresentationEventType::DialogClose:
 					break;
+				case PresentationEventType::TextScreen:
+					w.U32(event.chapter);
+					w.Text(event.resource, 32, true);
+					break;
 			}
 			return bytes;
 		}

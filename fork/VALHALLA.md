@@ -158,12 +158,15 @@ length (u8 for resource names), cut at a character boundary to fit. `Valhalla::D
 | 5 dialogue open | `DialogHandler::InitDialog` | u32 speaker ID, u32 target ID, dialogue resource |
 | 6 dialogue state | `DialogHandler::DialogChoose` | u32 choice serial, u32 speaker ID, u32 target ID, u32 strref, text, u16 count, per choice i32 transition index and text |
 | 7 dialogue close | `DialogHandler::EndDialog` | — |
+| 8 text screen | `Game::StartTextScreen` (the `TextScreen`/`IncrementChapter` actions, dreams) | u32 the `CHAPTER` global, the text screen's table resource (empty: the chapter's) |
 | 16 area change | the server, per seat | char[8] old camera area, char[8] new |
 | 17 command rejected | the server, per seat | u16 index in the seat's list, u8 reason (1 malformed, 2 too long, 3 too many, 4 not the seat's actor, 5 refused by the peer check, 6 no such seat), text |
 | 18 events dropped | the server | u32 count (more than 256 simulation events in one tick) |
 | 32 detail | the server, everyone | a chunk of a party member's or the game's detail: u32 subject, u32 version, u16 chunk, u16 chunks, u32 total, u8 kind, payload ([CLIENT.md](CLIENT.md) §5) |
 
-A dialogue choice is answered with a `DialogChoose` command naming the state's serial. The hooks report to a
+A dialogue choice is answered with a `DialogChoose` command naming the state's serial. A text screen pauses
+the game until a player closes it: the clients show it, and closing it sends the GUI's unpause (a `Pause`
+command; [CLIENT.md](CLIENT.md) §8a). The hooks report to a
 `PresentationSink` (`core/PresentationEvents.h`); without one (the normal game) nothing changes. Headless, a
 dialogue now runs without a message window when a sink is installed (it used to abort); no test covers it yet
 (the demo has no talker in its starting area).

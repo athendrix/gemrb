@@ -62,6 +62,14 @@ public:
 	 * and every pick is a DialogChoose command naming the server's serial.
 	 */
 	void PresentEvents(const std::vector<Valhalla::EventData>& events);
+	/**
+	 * A text screen the server started and this client has not shown yet: the GUI's own text
+	 * screen (its chapter text and Done button) starts, whose closing unpauses the game with a
+	 * command, as in single player. True if one was started.
+	 */
+	bool PresentTextScreen(const ClientWorld& world, Game& game);
+	/** Text screens started on this client. */
+	uint32_t TextScreensShown() const noexcept { return textScreensShown; }
 	/** A resource name a server may make the client open: 1 to 8 of [A-Za-z0-9_#!$@-]. */
 	static bool PlainResRef(const std::string& name);
 	/** Places the mirror actors at render fraction alpha between the last two views. */
@@ -129,6 +137,7 @@ private:
 	};
 	std::unordered_map<std::string, ShownEffect> effects;
 	uint64_t appliedViews = 0;
+	uint32_t textScreensShown = 0;
 };
 
 }

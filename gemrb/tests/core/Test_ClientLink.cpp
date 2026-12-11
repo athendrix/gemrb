@@ -562,6 +562,76 @@ TEST_F(ClientLinkTest, StoreStockReachesTheTraderAndTradingMatchesTheDirectFeed)
 	EXPECT_TRUE(selectedSeen);
 }
 
+// A player's tap to walk on a fresh start, and nothing else (fork/CLIENT.md §8a): the demo's
+// first script pauses the game for its chapter text screen, which a headless server cannot
+// show, so the server must tell the client, whose player closes it (what the GUI's
+// TextScreen.py sends when it closes: GemRB.GamePause(0, 3)). Then the walk of the seat's own
+// party member moves it in the client world, where the server has it, within a few ticks.
+TEST_F(ClientLinkTest, AWalkFromAClientSeatMovesThePartyMemberTheClientSees)
+{
+	Server server;
+	Start(server);
+	const ieDword pc0 = PC(server, 0); // seat 0's: party slots go to the seats round-robin
+	LinkServer host(server);
+	auto pair = LoopbackTransport::CreatePair();
+	host.AddClient(std::move(pair.first));
+	LinkClient link(std::move(pair.second), 0);
+	ClientWorld world;
+	host.Poll();
+	link.Poll(world, 0);
+	ASSERT_TRUE(link.Welcomed());
+
+	constexpr unsigned int WalkAt = 4;
+	constexpr unsigned int MaxTicks = 45;
+	uint32_t textScreensClosed = 0;
+	int fromX = 0;
+	int fromY = 0;
+	unsigned int movedAt = 0;
+	for (unsigned int tick = 1; tick <= MaxTicks && !movedAt; ++tick) {
+		std::vector<Command> cmds;
+		if (world.LatestTextScreen().count != textScreensClosed) {
+			// the player closes the text screen the client showed
+			textScreensClosed = world.LatestTextScreen().count;
+			Command unpause(CommandVerb::Pause);
+			unpause.ints[0] = 0;
+			unpause.ints[1] = PF_QUIET | PF_FORCED;
+			cmds.push_back(unpause);
+		}
+		const Valhalla::ViewActor* record = world.Actor(pc0);
+		ASSERT_NE(record, nullptr);
+		if (tick == WalkAt) {
+			// what GameControl::CommandSelectedMovement() sends for a tap 120 pixels to the left
+			fromX = record->x;
+			fromY = record->y;
+			Command walk = Command::Action(pc0, fmt::format("MoveToPoint([{}.{}])", fromX - 120, fromY), CommandFlag::SetDestination | CommandFlag::StopFirst);
+			walk.point = Point(fromX - 120, fromY);
+			cmds.push_back(walk);
+		}
+		if (!cmds.empty()) {
+			ASSERT_TRUE(link.SendCommands(SerializeCommands(cmds)));
+		}
+		host.Poll();
+		server.HostTick();
+		host.Publish();
+		link.Poll(world, tick * 66);
+		ASSERT_TRUE(link.Open()) << link.Error();
+		ASSERT_EQ(world.LatestBytes(), server.View(0)) << "tick " << tick;
+
+		// the client world has the walker where the server has it, every tick
+		record = world.Actor(pc0);
+		const Actor* actor = server.GetGame()->GetActorByGlobalID(pc0);
+		ASSERT_TRUE(record && actor);
+		EXPECT_EQ(record->x, actor->Pos.x) << "tick " << tick;
+		EXPECT_EQ(record->y, actor->Pos.y) << "tick " << tick;
+		if (tick >= WalkAt && (record->x != fromX || record->y != fromY)) movedAt = tick;
+	}
+	EXPECT_EQ(textScreensClosed, 1u) << "the demo's chapter screen";
+	ASSERT_NE(movedAt, 0u) << "the walker stayed at " << fromX << "," << fromY << " for " << MaxTicks - WalkAt << " ticks; the server's game is "
+			       << (server.GetGame()->IsPaused() ? "paused" : "running");
+	// the walk applies at the next tick and the first step is that tick's
+	EXPECT_LE(movedAt, WalkAt + 2);
+}
+
 TEST_F(ClientLinkTest, AClientThatMissesViewsRecoversFromAKeyView)
 {
 	Server server;

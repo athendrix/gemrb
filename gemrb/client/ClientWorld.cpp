@@ -81,6 +81,12 @@ bool ClientWorld::ApplyEvent(const uint8_t* data, size_t size)
 		case Valhalla::EventType::DialogClose:
 			dialogue = Dialogue();
 			break;
+		case Valhalla::EventType::TextScreen:
+			++textScreen.count;
+			textScreen.tick = event.tick;
+			textScreen.chapter = event.chapter;
+			textScreen.resource = event.resource;
+			break;
 		default:
 			break;
 	}

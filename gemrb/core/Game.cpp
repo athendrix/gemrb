@@ -21,6 +21,7 @@
 #include "MusicMgr.h"
 #include "Particles.h"
 #include "PluginMgr.h"
+#include "PresentationEvents.h"
 #include "ScriptEngine.h"
 #include "Spell.h"
 #include "TableMgr.h"
@@ -1448,6 +1449,19 @@ void Game::IncrementChapter()
 	}
 }
 
+void Game::StartTextScreen() const
+{
+	core->SetEventFlag(EF_TEXTSCREEN);
+	if (PresentationSink* sink = GetPresentationSink()) {
+		// a headless server has no GUI to show it (nor to unpause when it closes): its clients do
+		PresentationEvent event;
+		event.type = PresentationEventType::TextScreen;
+		event.resource = TextScreen.c_str();
+		event.chapter = GetGlobal("CHAPTER", 0);
+		sink->Emit(event);
+	}
+}
+
 void Game::SetReputation(ieDword r, ieDword min)
 {
 	r = Clamp<ieDword>(r, min, 200);
@@ -1911,7 +1925,7 @@ void Game::TextDream()
 		}
 
 		locals["DREAM"] = dream + 1;
-		core->SetEventFlag(EF_TEXTSCREEN);
+		StartTextScreen();
 	}
 }
 

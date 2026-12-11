@@ -110,6 +110,7 @@ namespace Valhalla {
 		DialogOpen = 5,
 		DialogState = 6,
 		DialogClose = 7,
+		TextScreen = 8,
 		// from the server
 		AreaChange = 16, // this seat's camera area changed
 		CommandRejected = 17, // input of this seat was refused
@@ -446,6 +447,7 @@ namespace Valhalla {
 		std::vector<uint32_t> choiceRefs; // DialogState: the choices' strrefs
 		uint8_t button = 0; // DialogState: 0 none, 1 continue, 2 end
 		int32_t buttonChoice = -1; // the transition the button picks
+		uint32_t chapter = 0; // TextScreen: the CHAPTER global (resource: the text screen's table)
 		// AreaChange
 		std::string fromArea;
 		std::string toArea;

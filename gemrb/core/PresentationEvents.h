@@ -33,7 +33,8 @@ enum class PresentationEventType : uint8_t {
 	OverheadText = 4, // text over a scriptable's head (text, colour, speaker)
 	DialogOpen = 5, // a dialogue started (resource, speaker, target)
 	DialogState = 6, // the dialogue shows a state: its text and the player's choices
-	DialogClose = 7 // the dialogue ended
+	DialogClose = 7, // the dialogue ended
+	TextScreen = 8 // the GUI's text screen (chapter, dream) starts (resource, chapter)
 };
 
 struct PresentationEvent {
@@ -47,6 +48,7 @@ struct PresentationEvent {
 	ieDword target = 0;
 	ieStrRef strref = ieStrRef::INVALID;
 	uint32_t serial = 0; // dialogue choice serial (DialogChoose commands name it)
+	uint32_t chapter = 0; // TextScreen: the CHAPTER global
 	std::vector<std::pair<int, String>> choices; // dialogue options: transition index, text
 	std::vector<ieStrRef> choiceRefs; // the options' strrefs, as choices
 	// DialogState: the state's button instead of (or after) options: 0 none, 1 continue, 2 end;
