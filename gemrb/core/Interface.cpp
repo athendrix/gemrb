@@ -1187,22 +1187,26 @@ void Interface::InitAudio()
 
 	audioSettings.SetScreenSize({ config.Width, config.Height });
 
-	ambientManager = std::make_unique<AmbientMgr>();
+	// the null driver plays nothing, so it needs no threads to feed it (the headless simulation,
+	// and the tests, run without any thread of their own)
+	const bool audioThreads = config.AudioDriverName != "none";
+	ambientManager = std::make_unique<AmbientMgr>(audioThreads);
 	audioPlayback = std::make_unique<AudioPlayback>(gamedata->defaultSounds);
 	audioSpatialMonitor = std::make_unique<SpatialMonitor>();
-	musicLoop = std::make_unique<MusicLoop>();
+	musicLoop = std::make_unique<MusicLoop>(audioThreads);
 }
 
 void Interface::LoadPlugins() const
 {
 	plugin_flags_t pluginFlags;
-	if (!config.SkipPlugin.empty()) {
-		pluginFlags.Set(config.SkipPlugin, PluginFlagsType::SKIP);
-	}
-
-	if (!config.DelayPlugin.empty()) {
-		pluginFlags.Set(config.DelayPlugin, PluginFlagsType::DELAY);
-	}
+	// each a file name or a comma-separated list of them
+	const auto setFlags = [&pluginFlags](const std::string& names, PluginFlagsType type) {
+		for (const auto& name : Explode<std::string, std::string>(names)) {
+			if (!name.empty()) pluginFlags.Set(name, type);
+		}
+	};
+	setFlags(config.SkipPlugin, PluginFlagsType::SKIP);
+	setFlags(config.DelayPlugin, PluginFlagsType::DELAY);
 
 	Log(MESSAGE, "Core", "Starting Plugin Manager...");
 	const PluginMgr* plugin = PluginMgr::Get();

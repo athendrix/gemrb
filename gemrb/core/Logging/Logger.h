@@ -80,6 +80,9 @@ private:
 	std::deque<WriterPtr> writers;
 
 	std::atomic_bool running { true };
+	// write every message at once on the calling thread, never start the logging thread
+	// (the headless simulation, and platforms without threads such as wasm32-wasip1)
+	const bool synchronous = false;
 	std::condition_variable cv;
 	std::mutex queueLock;
 	std::mutex writerLock;
@@ -90,7 +93,7 @@ private:
 	void StartProcessingThread();
 
 public:
-	explicit Logger(std::deque<WriterPtr>);
+	explicit Logger(std::deque<WriterPtr>, bool synchronous = false);
 	~Logger();
 
 	void AddLogWriter(WriterPtr writer);

@@ -28,7 +28,7 @@
 
 namespace GemRB {
 
-class Event;
+struct Event;
 class GameControl;
 struct CoreSettings;
 

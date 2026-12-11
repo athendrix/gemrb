@@ -25,7 +25,9 @@ class Map;
 
 class GEM_EXPORT AmbientMgr {
 public:
-	AmbientMgr();
+	// threaded: play the ambients from a thread of their own; without it they are never played
+	// (a null audio driver, or a platform without threads)
+	explicit AmbientMgr(bool threaded = true);
 	~AmbientMgr();
 
 	void Reset();

@@ -57,7 +57,6 @@ FILE(GLOB gemrb_core_LIB_SRCS
 	Net/NetPlay.cpp
 	Net/NetSession.cpp
 	Net/NetTransport.cpp
-	Net/SocketTransport.cpp
 	Palette.cpp
 	PalettedImageMgr.cpp
 	Particles.cpp
@@ -156,6 +155,13 @@ FILE(GLOB gemrb_core_LIB_SRCS
 	Video/Pixels.cpp
 	Video/Video.cpp
 	)
+
+# WASI preview 1 can neither open sockets nor resolve names: the TCP transport reports an error there
+IF(WASI)
+	LIST(APPEND gemrb_core_LIB_SRCS Net/SocketTransportNone.cpp)
+ELSE()
+	LIST(APPEND gemrb_core_LIB_SRCS Net/SocketTransport.cpp)
+ENDIF()
 
 IF(SUPPORTS_MEMSTREAM)
 	SET(gemrb_core_LIB_SRCS

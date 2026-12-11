@@ -186,7 +186,6 @@ private:
 	unsigned int inputDelay;
 	unsigned int hashEvery;
 	uint64_t seed;
-	uint8_t requestedSeat;
 	uint32_t startTick = 0;
 	std::string stopReason;
 

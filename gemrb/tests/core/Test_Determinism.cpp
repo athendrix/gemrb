@@ -80,6 +80,7 @@ TEST(StateHasher, IsFnv1aLittleEndian)
 #if defined(USE_OPENGL_BACKEND) || (!defined(__APPLE__) && !defined(WIN32))
 
 	#include "DeterminismHarness.h"
+	#include "../../sim/GoldenScenarios.h"
 
 	#include "../../core/Animation.h"
 	#include "../../core/CharAnimations.h"
@@ -109,16 +110,9 @@ public:
 	static DeterminismHarness::Scenario PartyScenario()
 	{
 		DeterminismHarness::Scenario scenario;
-		scenario.ticks = 450;
-		scenario.commands = {
-			{ 5, 0, "MoveToPoint([1200.950])" },
-			{ 10, 1, "MoveToPoint([700.800])" },
-			{ 90, 0, "MoveToPoint([900.760])" },
-			{ 150, 1, "RandomWalk()" },
-			{ 200, 0, "Attack(\"rabbit1\")" },
-			{ 320, 1, "MoveToPoint([400.900])" },
-			{ 330, 0, "MoveToPoint([1300.1000])" },
-		};
+		scenario.ticks = GoldenScenarios::Ticks;
+		scenario.checkpointEvery = GoldenScenarios::CheckpointEvery;
+		scenario.commands = GoldenScenarios::PartyCommands();
 		return scenario;
 	}
 
@@ -126,25 +120,10 @@ public:
 	static DeterminismHarness::Scenario CombatScenario()
 	{
 		DeterminismHarness::Scenario scenario;
-		scenario.ticks = 450;
-		scenario.setup = [](Game* game) {
-			// the demo's rabbits have no scripting names, so name them after their area entries
-			int n = 0;
-			for (Actor* actor : game->GetCurrentArea()->GetAllActors()) {
-				if (actor->InParty || !actor->GetScriptName().IsEmpty()) continue;
-				actor->SetScriptName(ieVariable(fmt::format("rabbit{}", ++n)));
-			}
-			// the demo protagonists are unskilled brawlers who only ever land critical hits:
-			// give them a fighting chance (THAC0 0), so that attacks land within the run
-			for (int i = 0; i < game->GetPartySize(false); ++i) {
-				Actor* pc = game->GetPC(i, false);
-				pc->SetBase(IE_TOHIT, 0);
-			}
-		};
-		scenario.commands = {
-			{ 2, 0, "NIDSpecial3()", "rabbit1" },
-			{ 3, 1, "NIDSpecial3()", "rabbit1" },
-		};
+		scenario.ticks = GoldenScenarios::Ticks;
+		scenario.checkpointEvery = GoldenScenarios::CheckpointEvery;
+		scenario.setup = GoldenScenarios::CombatSetup;
+		scenario.commands = GoldenScenarios::CombatCommands();
 		return scenario;
 	}
 
@@ -467,8 +446,9 @@ TEST_F(DeterminismTest, CommandsChangeTheOutcome)
 //
 // Regenerating: when the simulation changes on purpose (rules, movement, the state hash's
 // coverage, the demo data, the harness), run this test, check that only the intended change
-// explains the difference, and paste the hashes it prints into the tables below (the failure
-// message lists them all). Never regenerate them to make a platform pass.
+// explains the difference, and paste the hashes it prints into the tables in sim/GoldenScenarios.h
+// (the failure message lists them all; gemrb-sim checks the same tables). Never regenerate them to
+// make a platform pass.
 TEST_F(DeterminismTest, GoldenHashes)
 {
 	const auto check = [](const char* name, const std::vector<DeterminismHarness::Checkpoint>& run, const std::vector<uint64_t>& golden) {
@@ -494,52 +474,10 @@ TEST_F(DeterminismTest, GoldenHashes)
 			      << sections;
 	};
 
-	const std::vector<uint64_t> partyGolden = {
-		0x2696088A7F0A0F0FULL, // tick 0
-		0xDF9DBCD1FF51C145ULL, // tick 25
-		0x71F147DF70260F81ULL, // tick 50
-		0x7EE26E05BF739450ULL, // tick 75
-		0xA4809E766896589BULL, // tick 100
-		0xB085B84E26DED11BULL, // tick 125
-		0xEFA9E8679C7E83CBULL, // tick 150
-		0x062614C2E4906042ULL, // tick 175
-		0x0CA6D6C06C089074ULL, // tick 200
-		0x890BA13E4C1A8E2BULL, // tick 225
-		0xD516496F35298720ULL, // tick 250
-		0xCAF4443EC18A414EULL, // tick 275
-		0xD053F9A667F9981AULL, // tick 300
-		0xE6FFD24E4750AF7DULL, // tick 325
-		0x9931AC70182B43C5ULL, // tick 350
-		0x99979C149BCC9377ULL, // tick 375
-		0x3D4D9EADD20CFD4BULL, // tick 400
-		0x5761BEDA6D15B057ULL, // tick 425
-		0x1F61FA1C1DA9C27CULL, // tick 450
-	};
-	check("party", DeterminismHarness::Run(PartyScenario()), partyGolden);
+	check("party", DeterminismHarness::Run(PartyScenario()), GoldenScenarios::PartyGolden());
 
 	ieDword startHP = 0;
-	const std::vector<uint64_t> combatGolden = {
-		0x7A2F70169E998412ULL, // tick 0
-		0x617F4E71F3CAC651ULL, // tick 25
-		0x323916DC8EE6E515ULL, // tick 50
-		0xFC388216F6C3DEF8ULL, // tick 75
-		0x6F7CC233AE4608C6ULL, // tick 100
-		0x6437EDA58880BDB1ULL, // tick 125
-		0xC6F842397459B6B3ULL, // tick 150
-		0x7934A5C8F66B216BULL, // tick 175
-		0x9E82B6850C61FAC4ULL, // tick 200
-		0xDE9A232557E0CA59ULL, // tick 225
-		0x2597C2C9C0F50469ULL, // tick 250
-		0xCC4132C8CCD2592AULL, // tick 275
-		0xF6EF65219262E07EULL, // tick 300
-		0x0879209E221B3508ULL, // tick 325
-		0x3BE31AFB29D6EEA0ULL, // tick 350
-		0xFDFF9B0558BA61C4ULL, // tick 375
-		0x684A1C5F39F0C0B4ULL, // tick 400
-		0x071282F5DF29C702ULL, // tick 425
-		0xD53D58757FF761BEULL, // tick 450
-	};
-	check("combat", RunCombat(CombatScenario(), startHP), combatGolden);
+	check("combat", RunCombat(CombatScenario(), startHP), GoldenScenarios::CombatGolden());
 	// the rabbit died, so the run covered combat
 	EXPECT_GT(startHP, 0U);
 	EXPECT_LE(static_cast<int>(RabbitHP()), 0);

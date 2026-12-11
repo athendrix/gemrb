@@ -17,8 +17,8 @@ const EnumArray<LogLevel, LOG_FMT> Logger::LevelFormat {
 
 const LOG_FMT Logger::MSG_STYLE = fmt::fg(fmt::color::ghost_white);
 
-Logger::Logger(std::deque<WriterPtr> writers)
-	: writers(std::move(writers))
+Logger::Logger(std::deque<WriterPtr> writers, bool synchronous)
+	: writers(std::move(writers)), synchronous(synchronous)
 {}
 
 Logger::~Logger()
@@ -48,7 +48,7 @@ void Logger::AddLogWriter(WriterPtr writer)
 	std::lock_guard<std::mutex> l(writerLock);
 	writers.push_back(std::move(writer));
 
-	if (!loggingThread.joinable()) {
+	if (!synchronous && !loggingThread.joinable()) {
 		StartProcessingThread();
 		cv.notify_all(); // notify for anything already queued
 	}
@@ -75,7 +75,7 @@ void Logger::LogMsg(LogLevel level, const char* owner, const char* message, LOG_
 
 void Logger::LogMsg(LogMessage&& msg)
 {
-	if (msg.level == FATAL) {
+	if (msg.level == FATAL || synchronous) {
 		// fatal errors must happen now!
 		std::lock_guard<std::mutex> l(writerLock);
 		for (const auto& writer : writers) {

@@ -14,9 +14,11 @@
 
 namespace GemRB {
 
-AmbientMgr::AmbientMgr()
+AmbientMgr::AmbientMgr(bool threaded)
 {
-	player = std::thread(&AmbientMgr::Play, this);
+	if (threaded) {
+		player = std::thread(&AmbientMgr::Play, this);
+	}
 }
 
 AmbientMgr::~AmbientMgr()
@@ -26,7 +28,9 @@ AmbientMgr::~AmbientMgr()
 	mutex.unlock();
 
 	cond.notify_all();
-	player.join();
+	if (player.joinable()) {
+		player.join();
+	}
 }
 
 void AmbientMgr::Reset()

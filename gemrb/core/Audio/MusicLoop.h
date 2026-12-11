@@ -16,7 +16,9 @@ namespace GemRB {
 
 class GEM_EXPORT MusicLoop {
 public:
-	MusicLoop();
+	// threaded: stream from a thread of its own; without it nothing is streamed
+	// (a null audio driver, or a platform without threads)
+	explicit MusicLoop(bool threaded = true);
 	MusicLoop(const MusicLoop&) = delete;
 	~MusicLoop();
 

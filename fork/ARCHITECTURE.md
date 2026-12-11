@@ -80,8 +80,8 @@ From an audit of master `56871aa` (paths relative to `gemrb/`):
 | S1 Foundations | `SimRNG`/`CosmeticRNG` split; synchronous pathfinding forced in deterministic mode; stable actor ordering; state hash; headless determinism harness and test | The harness runs the demo game twice with the same commands and gets equal hashes — **done** (see S1 notes) |
 | S2 Clock | Rule-relevant animation timing, projectiles, visual-effect lifetimes, fades and waits moved onto ticks; local options that change rules moved into game state | The hash is equal at different render frame rates (including no rendering) — **done** (see S2 notes; the camera-dependent script ticking moves to S3) |
 | S3 Commands | Command type; GameControl and dialogue produce commands; Python mutators routed through commands | No game state changes outside command application in a test run — **done** for the GUI click paths, dialogue, pause, action bar, inventory/containers, spellbook, stores, rest, world-map travel, map notes, variables, console/cheat functions and level-up stats (enforced by tests); peer allowlist; screen-reading script actions on simulation state; pending commands saved. Chargen stays local by design; a few mutators remain (see S3 notes) |
-| S4 Math | Deterministic replacements for hypot/trig in simulation code | Hash equal across Linux/glibc and Windows builds — **done** on Linux (GCC and Clang give the golden hashes, see S4 notes); a Windows/wasm run of the golden-hash test is what remains |
-| S5 Split | Simulation compiled and runnable without SDL video/audio/Python; presentation as a separate layer | A headless simulation binary steps the demo game |
+| S4 Math | Deterministic replacements for hypot/trig in simulation code | Hash equal across Linux/glibc and Windows builds — **done** on Linux (GCC and Clang give the golden hashes, see S4 notes) and wasm32-wasip1 (gemrb-sim under wasmtime, see S5 notes); a Windows run of the golden-hash test is what remains |
+| S5 Split | Simulation compiled and runnable without SDL video/audio/Python; presentation as a separate layer | A headless simulation binary steps the demo game — **started**: `gemrb-sim` runs the golden scenarios natively and as WebAssembly with identical hashes (see S5 notes); the presentation layer split remains |
 
 ### S1 notes (status)
 
@@ -419,7 +419,7 @@ Done (branch `s4-math`):
   sin/cos/atan2/hypotf/Feet2Pixels computed with 300-bit arithmetic (mpmath), not with the libm under test;
   `GetOrient` against exact sector boundaries; a digest over 4000 sweeps of every function pinning the exact bits.
   `DeterminismTest.GoldenHashes` runs the party and combat scenarios (450 ticks each) and compares all 19 checkpoints
-  of each with recorded hashes: party ends at `0xD92D084EEBE731EB`, combat at `0x1A117E4853BBC1CA`.
+  of each with recorded hashes: party ends at `0xD92D084EEBE731EB`, combat at `0x1A117E4853BBC1CA` (the S4 values; regenerated since, the current table is in `gemrb/sim/GoldenScenarios.h`).
   **Regenerating**: when the simulation, the hash coverage, the demo data or the harness change on purpose, run the
   test, check the change explains the difference (it prints the actual hashes and the final state's sections), and
   paste the printed hashes in; never to make a platform pass. Merges that touch rules (e.g. S3 follow-ups) will
@@ -438,6 +438,41 @@ Remaining / risks:
   are outside this audit; non-floating-point platform differences (`long` is 32 bits on Windows, iteration order of
   unordered containers, `char` signedness is already fixed with `-fsigned-char`) are not covered by S4.
 - LTO and different optimisation levels are fine under these rules, but only `RelWithDebInfo` was checked.
+
+### S5 notes (status)
+
+Started (branch `valhalla-sim`):
+
+- **`gemrb-sim`** (`gemrb/sim/`): starts `Interface` with `UseAsLibrary`, `VideoDriver=none`, `AudioDriver=none`
+  and deterministic mode, loads the demo like the tests' fixture, runs the golden party and combat scenarios
+  (`sim/GoldenScenarios.h`, now the only copy of the scenarios and their hashes, also used by
+  `DeterminismTest`) and prints the 38 checkpoint hashes; exit status 0 only if all match. Built in every
+  normal build (dynamic plugins; the presentation plugins are skipped with a comma-separated `SkipPlugin`)
+  and run by ctest. `sim/SimHarness.h` is the loading/ticking code shared with the tests' harness.
+- **`SIM_ONLY=ON`** builds just the core, the simulation's plugins and `gemrb-sim`: no SDL, Python, OpenAL,
+  FreeType, libpng, Vorbis. With `STATIC_LINK=ON` the plugins are linked in (`--whole-archive`; static
+  initialisers register them). Plugin set: KEY/BIF/Directory/Null resource sources, 2DA, IDS, INI, TLK, CHU
+  (the core requires a GUI factory), BAM, BMP (search/height/light maps), TIS/WED/ARE, CRE, ITM, SPL, EFF,
+  STO, DLG, GAM, SAV, WMP, PRO, MUS (the core requires a music manager), FX/IWD/PST opcodes, ZLib, NullSound,
+  and a new **NullVideo** driver (sprites in memory, nothing drawn). Not needed: PNG (only palettes, GUI and
+  minimaps; the core now falls back to a black palette), PVRZ (BAM v2 frames stay empty), MOS, PLT, fonts,
+  audio decoders, movies, GUIScript.
+- **Threads**: none in a headless run. Deterministic mode already runs the pathfinder on the calling thread;
+  the null audio driver now gets no ambient or music thread; logging has a synchronous mode
+  (`ToggleLogging(enable, clear, synchronous)`), which gemrb-sim uses.
+- **WebAssembly** (`platforms/wasm/`, wasi-sdk 34, wasmtime 51): the same CMake project with a toolchain
+  file; C++ exceptions as wasm exception handling (exnref); WASI preopened directories for the data; sockets
+  stubbed (`Net/SocketTransportNone.cpp`). **All 38 checkpoints equal the native golden hashes**: S4's rules
+  hold on a third libm/compiler/runtime. ~1.1 ms per tick under wasmtime vs ~0.19 ms native; 25 MiB of
+  linear memory; 4 MB module without debug info. Re-checked after merging `bg5e`'s regenerated goldens (still
+  38/38 on both). Details and numbers: `platforms/wasm/README.md`.
+- **Fixes found on the way**: `ResolveCase` recursed forever on "." where "." is inaccessible (WASI without a
+  working-directory preopen); the static plugin list doubled on every reconfigure; clang warnings
+  (unused private field in `NetSession`, `Event` declared as class and struct).
+- **Valhalla**: how gemrb-sim becomes a session server module: [VALHALLA.md](VALHALLA.md).
+
+Remaining: the presentation split proper (views and events instead of direct drawing/audio calls from the
+simulation), starting a real game without the Python GUI, a cache in memory instead of a host directory.
 
 ## Controller mode
 

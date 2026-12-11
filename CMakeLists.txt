@@ -68,6 +68,14 @@ OPTION(USE_TESTS "Enable building and running of tests" OFF)
 OPTION(USE_VORBIS "Enable Vorbis support" ON)
 OPTION(DISABLE_WERROR "Do not treat warnings as errors" OFF)
 OPTION(USE_TRACY "Build with Tracy support" OFF)
+# fork/ARCHITECTURE.md, S5: the core, the plugins the simulation needs and gemrb-sim, without SDL,
+# Python, audio or image libraries (also what the WebAssembly build in platforms/wasm uses)
+OPTION(SIM_ONLY "Build only the headless simulation runner (gemrb-sim)" OFF)
+IF(SIM_ONLY)
+	FOREACH(option USE_SDLMIXER USE_OPENAL USE_LIBVLC USE_FREETYPE USE_PNG USE_VORBIS)
+		SET(${option} OFF CACHE BOOL "" FORCE)
+	ENDFOREACH()
+ENDIF()
 
 #VCPKG dll deployment is circumvented because it doesn't currently work for gemrb
 IF(WIN32 AND _VCPKG_INSTALLED_DIR)
@@ -109,9 +117,11 @@ INCLUDE_DIRECTORIES(
 
 CONFIGURE_LINKING()
 CONFIGURE_COMPILER()
-CONFIGURE_PYTHON()
-CONFIGURE_SDL(${SDL_BACKEND})
-CONFIGURE_OPENGL(${OPENGL_BACKEND} ${SDL_BACKEND})
+IF(NOT SIM_ONLY)
+	CONFIGURE_PYTHON()
+	CONFIGURE_SDL(${SDL_BACKEND})
+	CONFIGURE_OPENGL(${OPENGL_BACKEND} ${SDL_BACKEND})
+ENDIF()
 INCLUDE(FindDependencies)
 CONFIGURE_FOR_SANITIZE(${SANITIZE})
 CONFIGURE_TARGET_PLATFORM_SPECIFICS()
@@ -119,8 +129,16 @@ CONFIGURE_FMT()
 # last, since config.h also holds results of the steps above
 INCLUDE(config)
 
-# The engine does not work without threads, enable them globally.
-FIND_PACKAGE(Threads REQUIRED)
+# The engine does not work without threads, enable them globally. The headless simulation runs
+# without any (wasm32-wasip1 has none).
+IF(SIM_ONLY)
+	FIND_PACKAGE(Threads)
+	IF(NOT TARGET Threads::Threads)
+		ADD_LIBRARY(Threads::Threads INTERFACE IMPORTED)
+	ENDIF()
+ELSE()
+	FIND_PACKAGE(Threads REQUIRED)
+ENDIF()
 
 # Tests (need init'd before subdirectories)
 IF (USE_TESTS)
@@ -186,6 +204,7 @@ PRINT_OPTION(SANITIZE)
 PRINT_OPTION(USE_TESTS)
 PRINT_OPTION(USE_TRACY)
 PRINT_OPTION(USE_LTO)
+PRINT_OPTION(SIM_ONLY)
 message(STATUS "")
 message(STATUS "Build type: ${CMAKE_BUILD_TYPE}")
 message(STATUS "Target bitness: ${CMAKE_SIZEOF_VOID_P}*8")
