@@ -50,11 +50,16 @@ public:
 		return std::static_pointer_cast<T>(GetResource(resname, &T::ID, silent, preferredType));
 	}
 
+protected:
+	/** Changes whenever the search path does: what was missing before may be found now. */
+	unsigned int SearchPathGeneration() const { return searchPathGeneration; }
+
 private:
 	/** Returns Resource object associated to given resource */
 	ResourceHolder<Resource> GetResource(StringView resname, const TypeID* type, bool silent = false, ieWord preferredType = 0) const;
 
 	std::vector<PluginHolder<ResourceSource>> searchPath;
+	unsigned int searchPathGeneration = 0;
 };
 
 }

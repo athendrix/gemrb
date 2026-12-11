@@ -32,6 +32,7 @@
 #include "Streams/FileStream.h"
 
 #include <algorithm>
+#include <iterator>
 
 namespace GemRB {
 
@@ -106,9 +107,21 @@ int GameData::LoadCreature(const ResRef& creature, unsigned int PartySlot, bool 
 	}
 }
 
+// misses are only good for the search path they were looked up in: one added later may have them
+void GameData::ForgetStaleMisses()
+{
+	if (missesGeneration == SearchPathGeneration()) return;
+	missesGeneration = SearchPathGeneration();
+	for (auto it = tables.begin(); it != tables.end();) {
+		it = it->second ? std::next(it) : tables.erase(it);
+	}
+	missingFactoryResources.clear();
+}
+
 /** Loads a 2DA Table, returns -1 on error or the Table Index on success */
 AutoTable GameData::LoadTable(const ResRef& tableRef, bool silent)
 {
+	ForgetStaleMisses();
 	const auto cached = tables.find(tableRef);
 	if (cached != tables.end()) {
 		if (!cached->second && !silent) {
@@ -329,6 +342,7 @@ Factory::object_t GameData::GetFactoryResource(const ResRef& resName, SClass_ID 
 	// or known to be missing? Like LoadTable: an actor whose animation lacks a stance asks for
 	// it every frame (the demo's rabbit: RABBg16 in every combat tick), and every miss probed the
 	// uncached search paths on disk again
+	ForgetStaleMisses();
 	auto missing = missingFactoryResources.find(resName);
 	if (missing != missingFactoryResources.end() && std::find(missing->second.begin(), missing->second.end(), type) != missing->second.end()) {
 		if (!silent) {
