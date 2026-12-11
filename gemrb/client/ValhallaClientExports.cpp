@@ -227,7 +227,22 @@ struct ClientState {
 	// benchmarks only (ValhallaBenchRenders): frames drawn per render, so that `valhalla check`'s
 	// render mean separates the steady frame from the game's start
 	unsigned int renderRepeat = 1;
+	size_t memoryLogged = 0; // MiB of linear memory last logged
 };
+
+// the module's linear memory, logged in 16 MiB steps as it grows (fork/CLIENT.md, measurements)
+void LogMemory(ClientState& state)
+{
+#ifdef __wasm__
+	const size_t mib = __builtin_wasm_memory_size(0) * 65536 / (1024 * 1024);
+	if (mib >= state.memoryLogged + 16) {
+		state.memoryLogged = mib;
+		HostLog(fmt::format("linear memory: {} MiB", mib));
+	}
+#else
+	(void) state;
+#endif
+}
 
 ClientState& State()
 {
@@ -513,6 +528,7 @@ extern "C"
 		// a frame composed outside render (init's loading screens) is shown now
 		if (!state.frame.presented) state.frame.Present();
 		state.frame.rendering = false;
+		LogMemory(state);
 		if (!more) {
 			// the player quit: the last frame stays
 			state.running = false;

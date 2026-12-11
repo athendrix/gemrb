@@ -1,0 +1,53 @@
+# The demo game as a Valhalla session ROM (fork/VALHALLA.md, fork/CLIENT.md M5): pack-rom.sh puts
+# this next to the two modules and the game files.
+[rom]
+id = "org.gemrb.bg5e.demo"
+name = "GemRB demo (5e co-op)"
+version = "0.1.0"
+abi = "0.1"
+license = "GPL-2.0-or-later"
+description = "GemRB's demo game, co-op: a deterministic server and GemRB as each seat's client"
+
+[requirements]
+# the client: GemRB with CPython, the framebuffer (8 MiB at max_size) and the game's caches; the
+# server needs about 25 MiB for the demo. A full game needs more (see platforms/wasm/README.md).
+memory_max_mb = 256
+graphics = "fb2d"
+inputs = ["gamepad"]
+# one rate for the server's ticks and the clients' updates: the simulation's 15 Hz
+# (server: ValhallaTicksPerSimTick = 1); clients draw at the display's rate in between
+tick_hz = 15
+
+[display]
+# the safe area pointers are measured in; GemRB's smallest screen
+logical_size = [640, 480]
+scaling = "adaptive"
+aspect_ratios = "any"
+min_size = [640, 480]
+max_size = [1920, 1080]
+min_viewport = [640, 480]
+
+[features]
+max_players = 6
+real_time = false
+
+[session]
+server = "server.wasm"
+client = "client.wasm"
+deterministic = true
+hidden_information = false
+placement = "auto"
+# the server's ValhallaCommandMax and ValhallaViewMax (server/gemrb.cfg)
+command_max = 1024
+view_max = 65536
+
+# client.wasm streams GemRB's mixer onto these, in this order (ValhallaClientExports.cpp)
+[[audio.tracks]]
+id = "sfx"
+name = "Effects"
+kind = "sfx"
+
+[[audio.tracks]]
+id = "music"
+name = "Music"
+kind = "music"
