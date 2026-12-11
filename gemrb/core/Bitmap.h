@@ -59,16 +59,16 @@ public:
 	Bitmap(const Bitmap& bm) noexcept
 		: Bitmap(bm.size, bm.storage) {}
 
+	// i / 8 and i % 8, what std::div gave, but inline: std::div is a C library call, and the
+	// fog of war indexes bitmaps for every tile it explores, every tick
 	BitProxy operator[](int i) noexcept
 	{
-		div_t res = std::div(i, 8);
-		return BitProxy(storage[res.quot], res.rem);
+		return BitProxy(storage[i / 8], uint8_t(i % 8));
 	}
 
 	bool operator[](int i) const noexcept
 	{
-		div_t res = std::div(i, 8);
-		return storage[res.quot] & (1 << res.rem);
+		return storage[i / 8] & (1 << (i % 8));
 	}
 
 	BitProxy operator[](const BasePoint& p) noexcept

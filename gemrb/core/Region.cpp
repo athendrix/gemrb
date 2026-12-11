@@ -64,20 +64,9 @@ Point& Point::operator/(int div) noexcept
 	return *this;
 }
 
-SearchmapPoint SearchmapPoint::operator+(const SearchmapPoint& p) const noexcept
-{
-	return SearchmapPoint(x + p.x, y + p.y);
-}
-
 SearchmapPoint SearchmapPoint::operator*(int n) const noexcept
 {
 	return SearchmapPoint(x * n, y * n);
-}
-
-Size::Size(int w, int h) noexcept
-{
-	this->w = w;
-	this->h = h;
 }
 
 bool Size::operator==(const Size& size) const noexcept
