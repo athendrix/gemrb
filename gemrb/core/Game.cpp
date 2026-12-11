@@ -1786,6 +1786,42 @@ void Game::SetHeldItem(uint8_t seat, CREItem* item)
 	}
 }
 
+const Game::SequencerOffer* Game::GetSequencerOffer(ieDword actor) const
+{
+	auto it = sequencerOffers.find(actor);
+	return it == sequencerOffers.end() ? nullptr : &it->second;
+}
+
+const Game::OpenBag* Game::GetOpenBag(uint8_t seat) const
+{
+	auto it = openBags.find(seat);
+	return it == openBags.end() ? nullptr : &it->second;
+}
+
+void Game::SetOpenBag(uint8_t seat, const OpenBag* bag)
+{
+	if (bag) {
+		openBags[seat] = *bag;
+	} else {
+		openBags.erase(seat);
+	}
+}
+
+ieStrRef Game::AddPlayerNote(std::string text)
+{
+	if (playerNotes.size() >= MaxPlayerNotes) return ieStrRef::INVALID;
+	// the next one after the highest: a function of the game state alone (saves, hashes)
+	const ieDword strref = playerNotes.empty() ? PlayerNoteBase : playerNotes.rbegin()->first + 1;
+	playerNotes.emplace(strref, std::move(text));
+	return ieStrRef(strref);
+}
+
+const std::string* Game::GetPlayerNote(ieStrRef strref) const
+{
+	auto it = playerNotes.find(ieDword(strref));
+	return it == playerNotes.end() ? nullptr : &it->second;
+}
+
 bool Game::SimulationTick()
 {
 	// everything that changes the game happens in here (S3): open the write window

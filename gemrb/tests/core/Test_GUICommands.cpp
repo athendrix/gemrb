@@ -1,0 +1,481 @@
+// SPDX-FileCopyrightText: 2026 Contributors to the GemRB project <https://gemrb.org>
+//
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+// The M4 left-overs as commands (fork/CLIENT.md §10, §11): the GUI's effects and spells, and the
+// rest of the windows' direct mutators. For every verb: it applies in single player, from a
+// client seat over the link it gives the same game as the same commands fed directly, a peer
+// cannot use it beyond what the GUI does, and fuzzed payloads decode and check safely.
+//
+// The demo has almost no effect opcodes and no HLA tables: this suite starts the engine with a
+// mod folder of its own (ModPath, searched before the demo's override) holding the GUI's effect
+// opcodes and small HLA and contingency tables.
+
+#include "DeterminismHarness.h"
+#include "LiveGameFixture.h"
+
+#include "../../client/ClientLink.h"
+#include "../../client/ClientWorld.h"
+#include "../../core/Command.h"
+#include "../../core/CommandVerbs.h"
+#include "../../core/Determinism.h"
+#include "../../core/EffectQueue.h"
+#include "../../core/Game.h"
+#include "../../core/Interface.h"
+#include "../../core/Map.h"
+#include "../../core/Scriptable/Actor.h"
+#include "../../core/Spellbook.h"
+#include "../../core/StateHash.h"
+#include "../../core/Streams/FileStream.h"
+#include "../../core/System/VFS.h"
+#include "../../includes/ie_stats.h"
+#include "../../sim/ValhallaServer.h"
+
+#include <cstring>
+#include <functional>
+#include <gtest/gtest.h>
+#include <map>
+#include <random>
+#include <string>
+#include <vector>
+
+namespace GemRB {
+
+using Valhalla::Server;
+using Valhalla::ServerConfig;
+
+namespace {
+
+	void WriteText(const path_t& folder, const char* name, const std::string& text)
+	{
+		FileStream out;
+		ASSERT_TRUE(out.Create(PathJoin(folder, name)));
+		ASSERT_EQ(out.Write(text.data(), text.size()), static_cast<strret_t>(text.size()));
+	}
+
+	Command PC(CommandVerb verb, ieDword id, int32_t i0 = 0, int32_t i1 = 0, int32_t i2 = 0, int32_t i3 = 0)
+	{
+		Command cmd(verb);
+		cmd.actors.push_back(id);
+		cmd.ints = { i0, i1, i2, i3 };
+		return cmd;
+	}
+
+	Command Fx(ieDword id, EffectOp op, const std::string& opcode, int32_t p1, int32_t p2, int32_t timing = FX_DURATION_INSTANT_PERMANENT_AFTER_BONUSES,
+		   const char* res1 = "", const char* res2 = "", const char* res3 = "", const char* source = "")
+	{
+		Command cmd = PC(CommandVerb::ApplyEffect, id, int32_t(op), p1, p2, timing);
+		cmd.resref = ResRef(res1);
+		cmd.text = op == EffectOp::RemoveBySource ? std::string() : CommandDetail::MakeEffectText(opcode, ResRef(res2), ResRef(res3), ResRef(source));
+		return cmd;
+	}
+
+	Command Peer(Command cmd, uint8_t seat = 1)
+	{
+		cmd.seat = seat;
+		return cmd;
+	}
+
+	EffectRef hlaRef = { "HLA", -1 };
+
+	// live HLA effects with resource ref (removed ones stay in the queue, expired, until the next update)
+	unsigned int LiveHLAs(const Actor* actor, const char* ref)
+	{
+		const int opcode = EffectQueue::ResolveEffect(hlaRef);
+		unsigned int count = 0;
+		auto it = actor->fxqueue.GetFirstEffect();
+		while (const Effect* fx = actor->fxqueue.GetNextEffect(it)) {
+			if (fx->Opcode == ieDword(opcode) && fx->Resource == ResRef(ref) && fx->TimingMode != FX_DURATION_JUST_EXPIRED) ++count;
+		}
+		return count;
+	}
+	const ResRef WizSpell("tstwiz1");
+	const ResRef WizSpell2("tstwiz2");
+	const ResRef HighSpell("tstwiz5");
+}
+
+class GUICommandTest : public LiveGameTest {
+public:
+	static path_t ModFolder()
+	{
+		return PathJoin(testing::TempDir(), "gemrb-guicommands");
+	}
+
+	static void SetUpTestSuite()
+	{
+		const path_t folder = ModFolder();
+		ASSERT_TRUE(MakeDirectories(folder));
+		// the GUI's opcodes at bg2's numbers (Damage and FindTraps as the demo has them)
+		WriteText(folder, "effects.ids",
+			  "0xc Damage\n0x96 FindTraps\n0xe8 CastSpellOnCondition\n0xe9 Proficiency\n0xea CreateContingency\n"
+			  "0xfb ChangeBardSong\n0x100 Sequencer:Store\n0x101 Sequencer:Create\n0x133 Reveal:Tracks\n0x139 HLA\n0x1f0 SpellFocus\n");
+		WriteText(folder, "clastext.2da", "2DA V1.0\n*\n      CLASSID\nMAGE        1\nFIGHTER     2\nFIGHTER_MAGE 7\n");
+		WriteText(folder, "luabbr.2da", "2DA V1.0\n*\n        ABBREV\nFIGHTER Tf0\nMAGE    Tm0\n");
+		WriteText(folder, "lutf0.2da",
+			  "2DA V1.0\n*\n   ABILITY ICON STRREF MIN_LEV MAX_LEVEL NUM_ALLOWED PREREQUISITE EXCLUDED_BY ALIGNMENT_RESTRICT\n"
+			  "1  AP_DETECT * * 1 99 2 * * *\n"
+			  "2  GA_SPCL901 * * 1 99 1 AP_DETECT * *\n"
+			  "3  AP_SPCL902 * * 30 99 1 * * *\n"
+			  "4  GA_SPCL903 * * 1 99 1 * GA_SPCL901 *\n");
+		WriteText(folder, "lutm0.2da",
+			  "2DA V1.0\n*\n   ABILITY ICON STRREF MIN_LEV MAX_LEVEL NUM_ALLOWED PREREQUISITE EXCLUDED_BY ALIGNMENT_RESTRICT\n"
+			  "1  GA_SPWI999 * * 1 99 5 * * *\n");
+		WriteText(folder, "conttarg.2da", "2DA V1.0\n*\n   NAME DESC\n0  1 1\n1  2 2\n2  3 3\n");
+		WriteText(folder, "contcond.2da", "2DA V1.0\n*\n   NAME DESC\n0  1 1\n1  2 2\n2  3 3\n3  4 4\n");
+		StartEngine({ { "ModPath", folder } });
+		// the opcode numbers are process-wide, read from the first engine's effects.ids: read ours
+		Globals::Get().Init(true);
+		core->SetDeterministicMode(true, Determinism::DefaultSeed);
+	}
+
+	static void TearDownTestSuite()
+	{
+		core->SetDeterministicMode(false, Determinism::DefaultSeed);
+		LiveGameTest::TearDownTestSuite();
+	}
+
+protected:
+	// test spells in the cache (a source searched first): wizard spells of level 1 and 5 made from detect.spl
+	static void WriteSpells()
+	{
+		DataStream* in = gamedata->GetResourceStream("detect", IE_SPL_CLASS_ID);
+		ASSERT_NE(in, nullptr);
+		std::vector<char> bytes(in->Size());
+		ASSERT_EQ(in->Read(bytes.data(), bytes.size()), static_cast<strret_t>(bytes.size()));
+		delete in;
+		for (const auto& spell : { std::make_pair("tstwiz1.spl", 1), std::make_pair("tstwiz2.spl", 1), std::make_pair("tstwiz5.spl", 5) }) {
+			std::vector<char> copy = bytes;
+			copy[0x1c] = 1; // wizard
+			copy[0x1d] = 0;
+			copy[0x34] = char(spell.second);
+			std::unique_ptr<DataStream> out { core->GetCache().Create(spell.first) };
+			ASSERT_TRUE(out);
+			out->Write(copy.data(), copy.size());
+		}
+	}
+
+	// makes pc a fighter of level 20 who knows and has memorised the test wizard spells
+	static void Prepare(Game* game, Actor* pc)
+	{
+		WriteSpells();
+		pc->SetBase(IE_CLASS, 2);
+		pc->SetBase(IE_LEVEL, 20);
+		Command slots = PC(CommandVerb::SetStat, pc->GetGlobalID(), int32_t(CommandDetail::MemorizableSlotsStat | IE_SPELL_TYPE_WIZARD << 4 | 0), 4);
+		ASSERT_TRUE(ApplyCommand(*game, slots));
+		Command slots5 = PC(CommandVerb::SetStat, pc->GetGlobalID(), int32_t(CommandDetail::MemorizableSlotsStat | IE_SPELL_TYPE_WIZARD << 4 | 4), 1);
+		ASSERT_TRUE(ApplyCommand(*game, slots5));
+		for (const ResRef& spell : { WizSpell, WizSpell, WizSpell2, HighSpell }) {
+			Command learn = PC(CommandVerb::LearnSpell, pc->GetGlobalID(), LS_MEMO, IE_SPELL_TYPE_WIZARD, -1);
+			learn.resref = spell;
+			ApplyCommand(*game, learn);
+		}
+	}
+
+	static Actor* Stranger(const Game* game)
+	{
+		for (Actor* actor : game->GetCurrentArea()->GetAllActors()) {
+			if (!actor->InParty) return actor;
+		}
+		return nullptr;
+	}
+
+	static ServerConfig Config()
+	{
+		ServerConfig config;
+		config.seats = 2;
+		config.hostTicksPerSimTick = 1;
+		config.autoUnpause = false;
+		return config;
+	}
+
+	/**
+	 * Runs a two-seat server for ticks; plan(tick, server) gives (seat, commands) to send that
+	 * tick, through the link if link, else straight to Server::Submit(); setup(server) runs
+	 * after the start. Returns the state hash after every tick.
+	 */
+	using Plan = std::function<std::vector<std::pair<uint8_t, std::vector<Command>>>(unsigned int, Server&)>;
+	static std::vector<uint64_t> RunSession(const std::function<void(Server&)>& setup, const Plan& plan, bool link, unsigned int ticks,
+						const std::function<void(Server&)>& done = nullptr)
+	{
+		std::vector<uint64_t> hashes;
+		Server server;
+		std::string error;
+		EXPECT_TRUE(server.Start(Config(), &error)) << error;
+		if (!server.Started()) return hashes;
+		if (setup) setup(server);
+		LinkServer host(server);
+		std::vector<std::unique_ptr<LinkClient>> links;
+		ClientWorld worlds[2];
+		if (link) {
+			for (uint8_t seat = 0; seat < 2; ++seat) {
+				auto pair = LoopbackTransport::CreatePair();
+				host.AddClient(std::move(pair.first));
+				links.emplace_back(new LinkClient(std::move(pair.second), seat));
+			}
+			host.Poll();
+			for (uint8_t seat = 0; seat < 2; ++seat) {
+				links[seat]->Poll(worlds[seat], 0);
+			}
+		}
+		for (unsigned int tick = 1; tick <= ticks; ++tick) {
+			for (const auto& entry : plan(tick, server)) {
+				const std::vector<uint8_t> bytes = SerializeCommands(entry.second);
+				if (link) {
+					EXPECT_TRUE(links[entry.first]->SendCommands(bytes));
+				} else {
+					server.Submit(entry.first, bytes.data(), bytes.size());
+				}
+			}
+			if (link) host.Poll();
+			server.HostTick();
+			if (link) {
+				host.Publish();
+				for (uint8_t seat = 0; seat < 2; ++seat) {
+					links[seat]->Poll(worlds[seat], tick * 66);
+					worlds[seat].TakeEvents();
+				}
+			}
+			hashes.push_back(server.StateHash());
+		}
+		if (done) done(server);
+		return hashes;
+	}
+};
+
+// --- 1. ApplyEffect -------------------------------------------------------------------------
+
+// single player: the GUI's effects apply at once through the local queue, with what they do
+TEST_F(GUICommandTest, EffectsApplyInSinglePlayer)
+{
+	Game* game = DeterminismHarness::LoadDemoGame();
+	ASSERT_NE(game, nullptr);
+	DeterminismHarness::Tick(game);
+	Actor* pc = game->GetPC(0, false);
+	Prepare(game, pc);
+	const ieDword id = pc->GetGlobalID();
+
+	// a proficiency (LUProfsSelection), and dispelling it
+	ASSERT_TRUE(game->RunCommand(Fx(id, EffectOp::Apply, "Proficiency", 3, IE_PROFICIENCYAXE)));
+	EXPECT_EQ(pc->GetStat(IE_PROFICIENCYAXE), 3u);
+	EXPECT_EQ(pc->fxqueue.CountEffects(hlaRef, ieDword(-1), ieDword(-1)), 0u);
+	// an HLA (LUHLASelection): the counter effect and the spell
+	game->RunCommand(Fx(id, EffectOp::Apply, "HLA", 1, 0, FX_DURATION_INSTANT_PERMANENT_AFTER_BONUSES, "DETECT"));
+	EXPECT_EQ(pc->fxqueue.CountEffects(hlaRef, ieDword(-1), ieDword(-1), ResRef("DETECT")), 1u);
+	Command spell = PC(CommandVerb::ApplySpell, id);
+	spell.resref = "detect";
+	EXPECT_EQ(game->RunCommand(spell), 0); // ApplySpell's result value is 0; it applied
+	// dispel by parameter 2 (LUProfsSelection), remove by source (GUICommon)
+	game->RunCommand(Fx(id, EffectOp::Dispel, "HLA", 0, 0));
+	EXPECT_EQ(LiveHLAs(pc, "DETECT"), 0u);
+	game->RunCommand(Fx(id, EffectOp::Apply, "HLA", 1, 0, FX_DURATION_INSTANT_PERMANENT_AFTER_BONUSES, "DETECT"));
+	Command remove = Fx(id, EffectOp::RemoveBySource, "", 0, 0);
+	remove.resref = "DETECT";
+	game->RunCommand(remove);
+	// the HLA effect's own source is empty, so it stays; the spell's effects went
+	EXPECT_EQ(LiveHLAs(pc, "DETECT"), 1u);
+
+	// a sequencer: the effect offers it, the window stores it, the spells are spent
+	game->RunCommand(Fx(id, EffectOp::Apply, "Sequencer:Create", 4, 2, FX_DURATION_INSTANT_PERMANENT_AFTER_BONUSES, "", "", "", "SPWI420"));
+	const Game::SequencerOffer* offer = game->GetSequencerOffer(id);
+	ASSERT_NE(offer, nullptr);
+	EXPECT_EQ(offer->source, ResRef("SPWI420"));
+	EXPECT_EQ(offer->param2, 2u | 2u << 16);
+	const unsigned int ready = pc->spellbook.GetMemorizedSpellsCount(WizSpell, -1, true);
+	ASSERT_GE(ready, 1u);
+	EXPECT_TRUE(game->RunCommand(Fx(id, EffectOp::Apply, "Sequencer:Store", 0, 0, FX_DURATION_INSTANT_PERMANENT_AFTER_BONUSES, "tstwiz1", "tstwiz2", "", "SPWI420")));
+	EXPECT_EQ(game->GetSequencerOffer(id), nullptr);
+	EXPECT_EQ(pc->spellbook.GetMemorizedSpellsCount(WizSpell, -1, true), ready - 1);
+	EffectRef store = { "Sequencer:Store", -1 };
+	EXPECT_NE(pc->fxqueue.HasEffectWithSource(store, ResRef("SPWI420")), nullptr);
+}
+
+// what a peer may apply, and what it may not
+TEST_F(GUICommandTest, PeerEffectsAreTheGUIsOnly)
+{
+	Game* game = DeterminismHarness::LoadDemoGame();
+	ASSERT_NE(game, nullptr);
+	DeterminismHarness::Tick(game);
+	Actor* pc = game->GetPC(0, false);
+	Prepare(game, pc);
+	const ieDword id = pc->GetGlobalID();
+	const Actor* stranger = Stranger(game);
+	ASSERT_NE(stranger, nullptr);
+	std::string reason;
+
+	// accepted: what the GUI flows send
+	for (const Command& ok : {
+		     Fx(id, EffectOp::Apply, "Proficiency", 2, IE_PROFICIENCYLONGSWORD),
+		     Fx(id, EffectOp::Dispel, "Proficiency", 0, IE_PROFICIENCYLONGSWORD),
+		     Fx(id, EffectOp::Apply, "Reveal:Tracks", 0, 0),
+		     Fx(id, EffectOp::Apply, "HLA", 1, 0, FX_DURATION_INSTANT_PERMANENT_AFTER_BONUSES, "DETECT"),
+		     Fx(id, EffectOp::Dispel, "CastSpellOnCondition", 0, 2),
+	     }) {
+		EXPECT_TRUE(CheckPeerCommand(*game, Peer(ok), &reason)) << reason << ": " << ok.dump();
+	}
+	Command hlaSpell = PC(CommandVerb::ApplySpell, id);
+	hlaSpell.resref = "detect"; // AP_DETECT of the fighter's HLA table
+	EXPECT_TRUE(CheckPeerCommand(*game, Peer(hlaSpell), &reason)) << reason;
+
+	const uint64_t before = ComputeStateHash(*game);
+	std::vector<std::pair<const char*, Command>> refused;
+	refused.emplace_back("arbitrary opcode", Fx(id, EffectOp::Apply, "Damage", 1000, 0));
+	refused.emplace_back("unknown opcode", Fx(id, EffectOp::Apply, "NoSuchOpcode", 0, 0));
+	refused.emplace_back("proficiency too high", Fx(id, EffectOp::Apply, "Proficiency", 6, IE_PROFICIENCYAXE));
+	refused.emplace_back("proficiency of another stat", Fx(id, EffectOp::Apply, "Proficiency", 5, IE_STR));
+	refused.emplace_back("proficiency with a resource", Fx(id, EffectOp::Apply, "Proficiency", 1, IE_PROFICIENCYAXE, FX_DURATION_INSTANT_PERMANENT_AFTER_BONUSES, "SPWI112"));
+	refused.emplace_back("proficiency timing", Fx(id, EffectOp::Apply, "Proficiency", 1, IE_PROFICIENCYAXE, 0));
+	refused.emplace_back("HLA not in the tables", Fx(id, EffectOp::Apply, "HLA", 1, 0, FX_DURATION_INSTANT_PERMANENT_AFTER_BONUSES, "SPWI999"));
+	refused.emplace_back("HLA above the level", Fx(id, EffectOp::Apply, "HLA", 1, 0, FX_DURATION_INSTANT_PERMANENT_AFTER_BONUSES, "SPCL902"));
+	refused.emplace_back("HLA prerequisite", Fx(id, EffectOp::Apply, "HLA", 1, 0, FX_DURATION_INSTANT_PERMANENT_AFTER_BONUSES, "SPCL901"));
+	refused.emplace_back("HLA path", Fx(id, EffectOp::Apply, "HLA", 1, 0, FX_DURATION_INSTANT_PERMANENT_AFTER_BONUSES, "../x"));
+	refused.emplace_back("bard song not known", Fx(id, EffectOp::Apply, "ChangeBardSong", 0, 0, FX_DURATION_INSTANT_PERMANENT, "SPWI112"));
+	refused.emplace_back("tracking with parameters", Fx(id, EffectOp::Apply, "Reveal:Tracks", 500, 0));
+	refused.emplace_back("sequencer not offered", Fx(id, EffectOp::Apply, "Sequencer:Store", 0, 0, FX_DURATION_INSTANT_PERMANENT_AFTER_BONUSES, "tstwiz1", "", "", "SPWI420"));
+	refused.emplace_back("sequencer create", Fx(id, EffectOp::Apply, "Sequencer:Create", 9, 3, FX_DURATION_INSTANT_PERMANENT_AFTER_BONUSES, "", "", "", "SPWI420"));
+	refused.emplace_back("dispel anything", Fx(id, EffectOp::Dispel, "Damage", 0, 0));
+	refused.emplace_back("remove a source not a class ability", Fx(id, EffectOp::RemoveBySource, "", 0, 0, 0, "SPWI112"));
+	refused.emplace_back("bad operation", Fx(id, EffectOp(7), "Proficiency", 1, IE_PROFICIENCYAXE));
+	refused.emplace_back("someone else", Fx(stranger->GetGlobalID(), EffectOp::Apply, "Proficiency", 1, IE_PROFICIENCYAXE));
+	refused.emplace_back("no actor", Command(CommandVerb::ApplyEffect));
+	refused.emplace_back("spell focus", Fx(id, EffectOp::Apply, "SpellFocus", 4, 0, FX_DURATION_INSTANT_PERMANENT, "", "", "", "SPLFOCUS"));
+	{
+		Command lines = Fx(id, EffectOp::Apply, "Proficiency", 1, IE_PROFICIENCYAXE);
+		lines.text += "\n\n\n\nextra";
+		refused.emplace_back("too many lines", lines);
+		lines.text = "Proficiency\n../../etc";
+		refused.emplace_back("path in a resource", lines);
+	}
+	{
+		Command any = PC(CommandVerb::ApplySpell, id);
+		any.resref = "SPWI112";
+		refused.emplace_back("arbitrary spell", any);
+		any.resref = "detect";
+		any.target = stranger->GetGlobalID();
+		refused.emplace_back("another caster", any);
+	}
+	for (const auto& entry : refused) {
+		EXPECT_FALSE(CheckPeerCommand(*game, Peer(entry.second), &reason)) << entry.first;
+		EXPECT_FALSE(ApplyCommand(*game, Peer(entry.second))) << entry.first;
+		EXPECT_EQ(ComputeStateHash(*game), before) << entry.first;
+	}
+
+	// a sequencer once offered: only spells memorised, of a level it takes, as many as it takes
+	game->OfferSequencer(id, { ResRef("SPWI420"), 4, 2u | 2u << 16 });
+	EXPECT_TRUE(CheckPeerCommand(*game, Peer(Fx(id, EffectOp::Apply, "Sequencer:Store", 0, 0, FX_DURATION_INSTANT_PERMANENT_AFTER_BONUSES, "tstwiz1", "tstwiz1", "", "SPWI420")), &reason)) << reason;
+	EXPECT_FALSE(CheckPeerCommand(*game, Peer(Fx(id, EffectOp::Apply, "Sequencer:Store", 0, 0, FX_DURATION_INSTANT_PERMANENT_AFTER_BONUSES, "tstwiz1", "tstwiz2", "tstwiz1", "SPWI420")), &reason)) << "count";
+	EXPECT_FALSE(CheckPeerCommand(*game, Peer(Fx(id, EffectOp::Apply, "Sequencer:Store", 0, 0, FX_DURATION_INSTANT_PERMANENT_AFTER_BONUSES, "tstwiz5", "", "", "SPWI420")), &reason)) << "level";
+	EXPECT_FALSE(CheckPeerCommand(*game, Peer(Fx(id, EffectOp::Apply, "Sequencer:Store", 0, 0, FX_DURATION_INSTANT_PERMANENT_AFTER_BONUSES, "SPWI112", "", "", "SPWI420")), &reason)) << "not memorised";
+	EXPECT_FALSE(CheckPeerCommand(*game, Peer(Fx(id, EffectOp::Apply, "Sequencer:Store", 0, 0, FX_DURATION_INSTANT_PERMANENT_AFTER_BONUSES, "", "tstwiz1", "", "SPWI420")), &reason)) << "gap";
+	EXPECT_FALSE(CheckPeerCommand(*game, Peer(Fx(id, EffectOp::Apply, "Sequencer:Store", 0, 0, FX_DURATION_INSTANT_PERMANENT_AFTER_BONUSES, "tstwiz1", "", "", "SPWI999")), &reason)) << "another source";
+	EXPECT_FALSE(CheckPeerCommand(*game, Peer(Fx(id, EffectOp::Apply, "CastSpellOnCondition", 0, 1, FX_DURATION_INSTANT_PERMANENT_AFTER_BONUSES, "tstwiz1", "", "", "SPWI420")), &reason)) << "a sequencer is no contingency";
+	// a contingency: its condition and target rows
+	game->OfferSequencer(id, { ResRef("SPWI617"), 6, 1u });
+	EXPECT_TRUE(CheckPeerCommand(*game, Peer(Fx(id, EffectOp::Apply, "CastSpellOnCondition", 2, 3, FX_DURATION_INSTANT_PERMANENT_AFTER_BONUSES, "tstwiz5", "", "", "SPWI617")), &reason)) << reason;
+	EXPECT_FALSE(CheckPeerCommand(*game, Peer(Fx(id, EffectOp::Apply, "CastSpellOnCondition", 2, 4, FX_DURATION_INSTANT_PERMANENT_AFTER_BONUSES, "tstwiz5", "", "", "SPWI617")), &reason)) << "condition";
+	EXPECT_FALSE(CheckPeerCommand(*game, Peer(Fx(id, EffectOp::Apply, "CastSpellOnCondition", 3, 0, FX_DURATION_INSTANT_PERMANENT_AFTER_BONUSES, "tstwiz5", "", "", "SPWI617")), &reason)) << "target";
+	ASSERT_TRUE(ApplyCommand(*game, Peer(Fx(id, EffectOp::Apply, "CastSpellOnCondition", 2, 3, FX_DURATION_INSTANT_PERMANENT_AFTER_BONUSES, "tstwiz5", "", "", "SPWI617"))));
+	EXPECT_FALSE(CheckPeerCommand(*game, Peer(Fx(id, EffectOp::Apply, "CastSpellOnCondition", 2, 3, FX_DURATION_INSTANT_PERMANENT_AFTER_BONUSES, "tstwiz1", "", "", "SPWI617")), &reason)) << "the offer is used up";
+
+	// HLAs: taken as often as allowed, a prerequisite picked earlier in the same batch counts
+	EXPECT_TRUE(ApplyCommand(*game, Peer(Fx(id, EffectOp::Apply, "HLA", 1, 0, FX_DURATION_INSTANT_PERMANENT_AFTER_BONUSES, "DETECT"))));
+	EXPECT_TRUE(CheckPeerCommand(*game, Peer(Fx(id, EffectOp::Apply, "HLA", 2, 0, FX_DURATION_INSTANT_PERMANENT_AFTER_BONUSES, "DETECT")), &reason)) << reason;
+	EXPECT_TRUE(ApplyCommand(*game, Peer(Fx(id, EffectOp::Apply, "HLA", 2, 0, FX_DURATION_INSTANT_PERMANENT_AFTER_BONUSES, "DETECT"))));
+	EXPECT_FALSE(CheckPeerCommand(*game, Peer(Fx(id, EffectOp::Apply, "HLA", 3, 0, FX_DURATION_INSTANT_PERMANENT_AFTER_BONUSES, "DETECT")), &reason)) << "NUM_ALLOWED";
+	EXPECT_TRUE(CheckPeerCommand(*game, Peer(Fx(id, EffectOp::Apply, "HLA", 1, 0, FX_DURATION_INSTANT_PERMANENT_AFTER_BONUSES, "SPCL901")), &reason)) << reason;
+	{
+		std::vector<Command> parts = { Fx(id, EffectOp::Apply, "HLA", 1, 0, FX_DURATION_INSTANT_PERMANENT_AFTER_BONUSES, "SPCL901"),
+					       Fx(id, EffectOp::Apply, "HLA", 1, 0, FX_DURATION_INSTANT_PERMANENT_AFTER_BONUSES, "SPCL903") };
+		Command batch(CommandVerb::Batch);
+		const std::vector<uint8_t> bytes = SerializeCommands(parts);
+		batch.text.assign(bytes.begin(), bytes.end());
+		EXPECT_FALSE(CheckPeerCommand(*game, Peer(batch), &reason)) << "excluded by an HLA picked before it";
+	}
+}
+
+// from a client seat over the link: the same game as the same commands fed straight in; the
+// other seat's party member is refused
+TEST_F(GUICommandTest, EffectsFromAClientSeatMatchTheDirectFeed)
+{
+	ieDword pc1 = 0;
+	ieDword pc0 = 0;
+	const auto setup = [&](Server& server) {
+		Game* game = server.GetGame();
+		pc0 = game->GetPC(0, false)->GetGlobalID();
+		pc1 = game->GetPC(1, false)->GetGlobalID();
+		game->GetPC(1, false)->SetBase(IE_CLASS, 2);
+		game->GetPC(1, false)->SetBase(IE_LEVEL, 20);
+	};
+	const Plan plan = [&](unsigned int tick, Server&) -> std::vector<std::pair<uint8_t, std::vector<Command>>> {
+		if (tick == 2) {
+			return { { uint8_t(1), { Fx(pc1, EffectOp::Apply, "Proficiency", 4, IE_PROFICIENCYAXE), Fx(pc1, EffectOp::Apply, "HLA", 1, 0, FX_DURATION_INSTANT_PERMANENT_AFTER_BONUSES, "DETECT"), Fx(pc1, EffectOp::Apply, "Reveal:Tracks", 0, 0) } } };
+		}
+		if (tick == 4) {
+			// not this seat's party member, and an arbitrary effect
+			return { { uint8_t(1), { Fx(pc0, EffectOp::Apply, "Proficiency", 4, IE_PROFICIENCYAXE), Fx(pc1, EffectOp::Apply, "Damage", 50, 0) } } };
+		}
+		if (tick == 6) return { { uint8_t(1), { Fx(pc1, EffectOp::Dispel, "Proficiency", 0, IE_PROFICIENCYAXE) } } };
+		return {};
+	};
+	bool checked = false;
+	const auto viaLink = RunSession(setup, plan, true, 8, [&](Server& server) {
+		const Game* game = server.GetGame();
+		EXPECT_EQ(game->GetPC(0, false)->GetStat(IE_PROFICIENCYAXE), 0u);
+		EXPECT_EQ(game->GetPC(1, false)->fxqueue.CountEffects(hlaRef, ieDword(-1), ieDword(-1), ResRef("DETECT")), 1u);
+		checked = true;
+	});
+	const auto direct = RunSession(setup, plan, false, 8);
+	EXPECT_TRUE(checked);
+	ASSERT_EQ(viaLink.size(), 8u);
+	EXPECT_EQ(viaLink, direct);
+	EXPECT_NE(viaLink[0], viaLink[1]); // the effects changed the game
+}
+
+// fuzzed ApplyEffect payloads: they decode or not, and checking and applying them never breaks
+TEST_F(GUICommandTest, FuzzedEffectsCheckSafely)
+{
+	Game* game = DeterminismHarness::LoadDemoGame();
+	ASSERT_NE(game, nullptr);
+	DeterminismHarness::Tick(game);
+	Actor* pc = game->GetPC(0, false);
+	Prepare(game, pc);
+	game->OfferSequencer(pc->GetGlobalID(), { ResRef("SPWI420"), 4, 3u | 2u << 16 });
+	const ieDword id = pc->GetGlobalID();
+	const std::vector<Command> seeds = {
+		Fx(id, EffectOp::Apply, "Proficiency", 2, IE_PROFICIENCYAXE),
+		Fx(id, EffectOp::Apply, "Sequencer:Store", 0, 0, FX_DURATION_INSTANT_PERMANENT_AFTER_BONUSES, "tstwiz1", "tstwiz2", "", "SPWI420"),
+		Fx(id, EffectOp::Apply, "HLA", 1, 0, FX_DURATION_INSTANT_PERMANENT_AFTER_BONUSES, "DETECT"),
+		Fx(id, EffectOp::Dispel, "CastSpellOnCondition", 0, 2),
+		Fx(id, EffectOp::RemoveBySource, "", 0, 0, 0, "DETECT"),
+	};
+	std::mt19937 rng(77);
+	size_t decoded = 0;
+	for (int i = 0; i < 6000; ++i) {
+		std::vector<uint8_t> bytes = SerializeCommands({ Peer(seeds[size_t(i) % seeds.size()]) });
+		const int edits = 1 + int(rng() % 4);
+		for (int e = 0; e < edits; ++e) {
+			switch (rng() % 3) {
+				case 0:
+					bytes[rng() % bytes.size()] = uint8_t(rng());
+					break;
+				case 1:
+					bytes.insert(bytes.begin() + std::ptrdiff_t(rng() % bytes.size()), uint8_t(rng()));
+					break;
+				default:
+					if (bytes.size() > 2) bytes.erase(bytes.begin() + std::ptrdiff_t(rng() % bytes.size()));
+					break;
+			}
+		}
+		std::vector<Command> cmds;
+		if (!DeserializeCommands(bytes, cmds)) continue;
+		++decoded;
+		for (Command& cmd : cmds) {
+			cmd.seat = 1;
+			std::string reason;
+			CheckPeerCommand(*game, cmd, &reason);
+			ApplyCommand(*game, cmd);
+		}
+	}
+	EXPECT_GT(decoded, 100u);
+}
+
+}

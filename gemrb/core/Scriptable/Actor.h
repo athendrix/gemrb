@@ -601,6 +601,12 @@ private:
 	/** for IE_EXISTANCEDELAY */
 	void PlayExistenceSounds();
 	TableMgr::index_t GetKitIndex(ieDword kit, ieDword baseclass = 0) const;
+
+public:
+	/** The kitlist.2da row of the actor's base kit (0 for none): the command checks need it. */
+	TableMgr::index_t BaseKitIndex() const;
+
+private:
 	char GetArmorCode() const;
 	ResRef GetArmorSound() const;
 

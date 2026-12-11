@@ -47,6 +47,29 @@ namespace CommandDetail {
 	// CommandPeer.cpp
 	/** The action name of a script action text ("MoveToPoint([1.2])" → "MoveToPoint"). */
 	std::string ActionName(const std::string& text);
+
+	// CommandEffects.cpp (fork/CLIENT.md §10: the GUI's effects, spontaneous casting, loot)
+	/** A resource name of 1-8 plain characters (no path, no separators). */
+	GEM_EXPORT bool PlainResRef(const std::string& name);
+	GEM_EXPORT bool PlainResRef(const ResRef& name);
+	/** ApplyEffect's text: the opcode name and up to three more resrefs (resource 2, 3, source). */
+	struct EffectText {
+		std::string opcode;
+		ResRef resource2;
+		ResRef resource3;
+		ResRef source;
+	};
+	GEM_EXPORT bool ParseEffectText(const std::string& text, EffectText& out);
+	GEM_EXPORT std::string MakeEffectText(const std::string& opcode, const ResRef& resource2, const ResRef& resource3, const ResRef& source);
+	int ApplyEffectCommand(Game& game, const Command& cmd, bool& applied);
+	/**
+	 * The peer rules of the GUI's effects (ApplyEffect) and of the spells the GUI applies
+	 * (ApplySpell: innates the actor has, HLAs and class abilities it is entitled to).
+	 * earlier: the parts of the same batch before this one (a prerequisite HLA picked in the
+	 * same level-up), or nullptr.
+	 */
+	bool CheckPeerEffect(const Game& game, const Command& cmd, const std::vector<Command>* earlier, std::string* reason);
+	bool CheckPeerApplySpell(const Game& game, const Command& cmd, const std::vector<Command>* earlier, std::string* reason);
 }
 
 }

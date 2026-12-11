@@ -6738,6 +6738,8 @@ int fx_create_contingency(Scriptable* /*Owner*/, Actor* target, Effect* fx)
 		dict.Set("P1", fx->Parameter1);
 		dict.Set("P2", fx->Parameter2);
 		core->SetEventFlag(EF_SEQUENCER);
+		// what the GUI's ApplyEffect command may store (fork/CLIENT.md §10)
+		if (Game* game = core->GetGame()) game->OfferSequencer(target->GetGlobalID(), { fx->SourceRef, fx->Parameter1, fx->Parameter2 });
 		// set also this for GUIMG, since the spell won't be normally cast, but applied
 		target->objects.LastSpellOnMe = ResolveSpellNumber(fx->SourceRef);
 	}
@@ -7188,6 +7190,7 @@ int fx_create_spell_sequencer(Scriptable* /*Owner*/, Actor* target, Effect* fx)
 		vars.Set("P1", fx->Parameter1);
 		vars.Set("P2", fx->Parameter2 | (2 << 16));
 		core->SetEventFlag(EF_SEQUENCER);
+		if (Game* game = core->GetGame()) game->OfferSequencer(target->GetGlobalID(), { fx->SourceRef, fx->Parameter1, fx->Parameter2 | (2 << 16) });
 	}
 	return FX_NOT_APPLIED;
 }

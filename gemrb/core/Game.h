@@ -271,6 +271,31 @@ private:
 	std::map<uint8_t, CREItem*> heldItems;
 
 public:
+	/**
+	 * A spell sequencer or contingency an effect offered to a party member (the GUI's
+	 * sequencer window, fork/CLIENT.md §10): the spell that created it, the highest spell
+	 * level it takes, and the count | target << 16 (target 2: a sequencer). The ApplyEffect
+	 * command that stores it consumes the offer; a peer cannot store one without it.
+	 */
+	struct SequencerOffer {
+		ResRef source;
+		ieDword level = 0;
+		ieDword param2 = 0;
+	};
+	/** The bag of holding a seat has open as a store (CommandVerb::Bag). */
+	struct OpenBag {
+		ieDword owner = 0; // the party member carrying it
+		ResRef store; // the bag item, whose store holds the contents
+		bool inventory = false; // the inventory's bag window (the current store), else beside a store
+	};
+
+private:
+	std::map<ieDword, SequencerOffer> sequencerOffers; // by actor global ID
+	std::map<uint8_t, OpenBag> openBags; // by seat
+	// the player's own journal notes (CommandVerb::JournalEntry): strref (PlayerNoteBase + n) -> UTF-8
+	std::map<ieDword, std::string> playerNotes;
+
+public:
 	std::vector<Actor*> selected;
 	GAMVersion version = GAMVersion::GemRB;
 	kaputz_t kaputz;
@@ -525,6 +550,22 @@ public:
 	/** Seat now holds item (owned by the game; nullptr: holds nothing, the item is not deleted). */
 	void SetHeldItem(uint8_t seat, CREItem* item);
 	const std::map<uint8_t, CREItem*>& GetHeldItems() const noexcept { return heldItems; }
+	void OfferSequencer(ieDword actor, SequencerOffer offer) { sequencerOffers[actor] = std::move(offer); }
+	const SequencerOffer* GetSequencerOffer(ieDword actor) const;
+	void ClearSequencerOffer(ieDword actor) { sequencerOffers.erase(actor); }
+	const std::map<ieDword, SequencerOffer>& GetSequencerOffers() const noexcept { return sequencerOffers; }
+	const OpenBag* GetOpenBag(uint8_t seat) const;
+	void SetOpenBag(uint8_t seat, const OpenBag* bag);
+	const std::map<uint8_t, OpenBag>& GetOpenBags() const noexcept { return openBags; }
+	/** Player notes use strrefs from here on, so the TLK and its override never hold them. */
+	static constexpr ieDword PlayerNoteBase = 0x00E00000;
+	static constexpr size_t MaxPlayerNotes = 4096;
+	/** Adds a player note (UTF-8) and returns its strref; INVALID when there are too many. */
+	ieStrRef AddPlayerNote(std::string text);
+	/** The note of strref, or nullptr. */
+	const std::string* GetPlayerNote(ieStrRef strref) const;
+	const std::map<ieDword, std::string>& GetPlayerNotes() const noexcept { return playerNotes; }
+	void SetPlayerNotes(std::map<ieDword, std::string> notes) { playerNotes = std::move(notes); }
 	CommandQueue& GetCommandQueue() noexcept { return commands; }
 	const CommandQueue& GetCommandQueue() const noexcept { return commands; }
 	bool IsPaused() const noexcept { return paused; }

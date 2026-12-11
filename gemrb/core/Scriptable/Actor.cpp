@@ -679,6 +679,11 @@ TableMgr::index_t Actor::GetKitIndex(ieDword kit, ieDword baseclass) const
 	return kitindex;
 }
 
+TableMgr::index_t Actor::BaseKitIndex() const
+{
+	return GetKitIndex(GetBase(IE_KIT));
+}
+
 bool Actor::IsInCombat() const
 {
 	return objects.LastTarget != 0 || // attacking someone

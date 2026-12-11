@@ -182,101 +182,115 @@ bool IsPeerAllowedAction(const std::string& actionName) noexcept
 	return false;
 }
 
-bool CheckPeerCommand(const Game& game, const Command& cmd, std::string* reason)
-{
-	if (cmd.text.size() > MaxPeerText && cmd.verb != CommandVerb::Batch) return Refuse(reason, "text too long");
-	switch (cmd.verb) {
-		case CommandVerb::Action:
-			return CheckPeerAction(game, cmd, reason);
-		case CommandVerb::UseItem:
-			{
-				const Actor* actor = cmd.actors.empty() ? nullptr : game.GetActorByGlobalID(cmd.actors[0]);
-				if (!actor || !HasItemIn(actor, cmd.ints[0])) return Refuse(reason, "no item in that slot");
-				// what the GUI sends (GemRB.UseItem, GemRB.HasSpecialItem): no free charges or hits
-				if (cmd.ints[2] & ~(UI_SILENT | UI_FAKE | UI_NOAURA)) return Refuse(reason, "item use flags");
-				return true;
-			}
-		case CommandVerb::ApplySpell:
-			{
-				Actor* actor = cmd.actors.empty() ? nullptr : game.GetActorByGlobalID(cmd.actors[0]);
-				if (!actor || !HasSpell(actor, cmd.resref)) return Refuse(reason, "spell not available to the actor");
-				return true;
-			}
-		case CommandVerb::PartyGold:
-			if (cmd.ints[0] > MaxPeerGold || cmd.ints[0] < -MaxPeerGold) return Refuse(reason, "gold change out of range");
-			return true;
-		case CommandVerb::SetVariable:
-			return CheckPeerVariable(cmd, reason);
-		case CommandVerb::Script:
-			if (cmd.ints[0] == int32_t(ScriptOp::RevealArea)) return true;
-			if (cmd.ints[0] == int32_t(ScriptOp::ExecuteString)) {
-				Command action = Command::Action(cmd.actors.empty() ? 0 : cmd.actors[0], cmd.text, 0, cmd.target);
-				action.actors = cmd.actors;
-				return CheckPeerAction(game, action, reason);
-			}
-			return Refuse(reason, "host-only script operation");
-		case CommandVerb::SetStat:
-			if (cmd.ints[0] < 0 || (cmd.ints[0] >= MAX_STATS && !(unsigned(cmd.ints[0]) & (CommandDetail::ExtraSettingsStat | CommandDetail::MemorizableSlotsStat)))) {
-				return Refuse(reason, "no such stat");
-			}
-			if ((unsigned(cmd.ints[0]) & CommandDetail::MemorizableSlotsStat) &&
-			    ((unsigned(cmd.ints[0]) & ~(CommandDetail::MemorizableSlotsStat | 0xFFu)) || cmd.ints[1] < 0 || ieDword(cmd.ints[1]) > CommandDetail::MaxMemorizableSlots)) {
-				return Refuse(reason, "memorizable slots out of range");
-			}
-			return true;
-		case CommandVerb::InventoryItem:
-			{
-				const Actor* actor = cmd.actors.empty() ? nullptr : game.GetActorByGlobalID(cmd.actors[0]);
-				if (!actor || !HasItemIn(actor, cmd.ints[0])) return Refuse(reason, "no item in that slot");
-				// what the inventory and spellbook windows do: mark identified, destroy a scribed scroll
-				if (cmd.ints[3] == 0 && (cmd.ints[1] != int32_t(IE_INV_ITEM_IDENTIFIED) || cmd.ints[2] != int32_t(BitOp::OR))) {
-					return Refuse(reason, "only identifying");
-				}
-				if (cmd.ints[3] != 0 && cmd.ints[3] != 1) return Refuse(reason, "unknown item operation");
-				return true;
-			}
-		case CommandVerb::PlayerSetting:
-			// the record screen's customisation: the AI script, the sound set (plain names only)
-			if (cmd.ints[0] == 0) {
-				if (cmd.ints[1] != SCR_CLASS) return Refuse(reason, "only the class script slot");
-				return true;
-			}
-			if (cmd.ints[0] == 1) {
-				if (cmd.text.size() > 32) return Refuse(reason, "sound set name too long");
-				for (char c : cmd.text) {
-					if (!isalnum(static_cast<unsigned char>(c)) && c != '_' && c != '-') return Refuse(reason, "sound set name");
-				}
-				return true;
-			}
-			return Refuse(reason, "unknown setting");
-		case CommandVerb::TakeClassLevel:
-			// the level-up rules (switch, prerequisites, caps, XP) are checked when applied
-			if (cmd.ints[0] <= 0 || !FifthEditionRules::IsPerClassClass(ieDword(cmd.ints[0]))) {
-				return Refuse(reason, "not a class for per-class levels");
-			}
-			if (cmd.actors.empty() || !CommandDetail::FindCommandable(game, cmd.actors[0])) {
-				return Refuse(reason, "no such commandable actor");
-			}
-			return true;
-		case CommandVerb::Batch:
-			{
-				std::vector<uint8_t> bytes(cmd.text.begin(), cmd.text.end());
-				std::vector<Command> parts;
-				if (!DeserializeCommands(bytes, parts)) return Refuse(reason, "malformed batch");
-				for (Command& part : parts) {
-					if (part.verb == CommandVerb::Batch) return Refuse(reason, "nested batch");
-					part.seat = cmd.seat;
-					if (!CheckPeerCommand(game, part, reason)) return false;
-				}
-				return true;
-			}
-		case CommandVerb::None:
-		case CommandVerb::Count:
-			return Refuse(reason, "unknown verb");
-		default:
-			// the other verbs validate their arguments when applied
-			return true;
-	}
+namespace {
+
+	bool CheckPeer(const Game& game, const Command& cmd, const std::vector<Command>* earlier, std::string* reason);
+
 }
 
+bool CheckPeerCommand(const Game& game, const Command& cmd, std::string* reason)
+{
+	return CheckPeer(game, cmd, nullptr, reason);
+}
+
+namespace {
+
+	bool CheckPeer(const Game& game, const Command& cmd, const std::vector<Command>* earlier, std::string* reason)
+	{
+		if (cmd.text.size() > MaxPeerText && cmd.verb != CommandVerb::Batch) return Refuse(reason, "text too long");
+		switch (cmd.verb) {
+			case CommandVerb::Action:
+				return CheckPeerAction(game, cmd, reason);
+			case CommandVerb::UseItem:
+				{
+					const Actor* actor = cmd.actors.empty() ? nullptr : game.GetActorByGlobalID(cmd.actors[0]);
+					if (!actor || !HasItemIn(actor, cmd.ints[0])) return Refuse(reason, "no item in that slot");
+					// what the GUI sends (GemRB.UseItem, GemRB.HasSpecialItem): no free charges or hits
+					if (cmd.ints[2] & ~(UI_SILENT | UI_FAKE | UI_NOAURA)) return Refuse(reason, "item use flags");
+					return true;
+				}
+			case CommandVerb::ApplySpell:
+				return CommandDetail::CheckPeerApplySpell(game, cmd, earlier, reason);
+			case CommandVerb::ApplyEffect:
+				return CommandDetail::CheckPeerEffect(game, cmd, earlier, reason);
+			case CommandVerb::PartyGold:
+				if (cmd.ints[0] > MaxPeerGold || cmd.ints[0] < -MaxPeerGold) return Refuse(reason, "gold change out of range");
+				return true;
+			case CommandVerb::SetVariable:
+				return CheckPeerVariable(cmd, reason);
+			case CommandVerb::Script:
+				if (cmd.ints[0] == int32_t(ScriptOp::RevealArea)) return true;
+				if (cmd.ints[0] == int32_t(ScriptOp::ExecuteString)) {
+					Command action = Command::Action(cmd.actors.empty() ? 0 : cmd.actors[0], cmd.text, 0, cmd.target);
+					action.actors = cmd.actors;
+					return CheckPeerAction(game, action, reason);
+				}
+				return Refuse(reason, "host-only script operation");
+			case CommandVerb::SetStat:
+				if (cmd.ints[0] < 0 || (cmd.ints[0] >= MAX_STATS && !(unsigned(cmd.ints[0]) & (CommandDetail::ExtraSettingsStat | CommandDetail::MemorizableSlotsStat)))) {
+					return Refuse(reason, "no such stat");
+				}
+				if ((unsigned(cmd.ints[0]) & CommandDetail::MemorizableSlotsStat) &&
+				    ((unsigned(cmd.ints[0]) & ~(CommandDetail::MemorizableSlotsStat | 0xFFu)) || cmd.ints[1] < 0 || ieDword(cmd.ints[1]) > CommandDetail::MaxMemorizableSlots)) {
+					return Refuse(reason, "memorizable slots out of range");
+				}
+				return true;
+			case CommandVerb::InventoryItem:
+				{
+					const Actor* actor = cmd.actors.empty() ? nullptr : game.GetActorByGlobalID(cmd.actors[0]);
+					if (!actor || !HasItemIn(actor, cmd.ints[0])) return Refuse(reason, "no item in that slot");
+					// what the inventory and spellbook windows do: mark identified, destroy a scribed scroll
+					if (cmd.ints[3] == 0 && (cmd.ints[1] != int32_t(IE_INV_ITEM_IDENTIFIED) || cmd.ints[2] != int32_t(BitOp::OR))) {
+						return Refuse(reason, "only identifying");
+					}
+					if (cmd.ints[3] != 0 && cmd.ints[3] != 1) return Refuse(reason, "unknown item operation");
+					return true;
+				}
+			case CommandVerb::PlayerSetting:
+				// the record screen's customisation: the AI script, the sound set (plain names only)
+				if (cmd.ints[0] == 0) {
+					if (cmd.ints[1] != SCR_CLASS) return Refuse(reason, "only the class script slot");
+					return true;
+				}
+				if (cmd.ints[0] == 1) {
+					if (cmd.text.size() > 32) return Refuse(reason, "sound set name too long");
+					for (char c : cmd.text) {
+						if (!isalnum(static_cast<unsigned char>(c)) && c != '_' && c != '-') return Refuse(reason, "sound set name");
+					}
+					return true;
+				}
+				return Refuse(reason, "unknown setting");
+			case CommandVerb::TakeClassLevel:
+				// the level-up rules (switch, prerequisites, caps, XP) are checked when applied
+				if (cmd.ints[0] <= 0 || !FifthEditionRules::IsPerClassClass(ieDword(cmd.ints[0]))) {
+					return Refuse(reason, "not a class for per-class levels");
+				}
+				if (cmd.actors.empty() || !CommandDetail::FindCommandable(game, cmd.actors[0])) {
+					return Refuse(reason, "no such commandable actor");
+				}
+				return true;
+			case CommandVerb::Batch:
+				{
+					std::vector<uint8_t> bytes(cmd.text.begin(), cmd.text.end());
+					std::vector<Command> parts;
+					if (!DeserializeCommands(bytes, parts)) return Refuse(reason, "malformed batch");
+					for (size_t i = 0; i < parts.size(); ++i) {
+						Command& part = parts[i];
+						if (part.verb == CommandVerb::Batch) return Refuse(reason, "nested batch");
+						part.seat = cmd.seat;
+						const std::vector<Command> before(parts.begin(), parts.begin() + std::ptrdiff_t(i));
+						if (!CheckPeer(game, part, &before, reason)) return false;
+					}
+					return true;
+				}
+			case CommandVerb::None:
+			case CommandVerb::Count:
+				return Refuse(reason, "unknown verb");
+			default:
+				// the other verbs validate their arguments when applied
+				return true;
+		}
+	}
+
+}
 }

@@ -8446,9 +8446,10 @@ static PyObject* GemRB_DispelEffect(PyObject* /*self*/, PyObject* args)
 	GET_GAME();
 	GET_ACTOR_GLOBAL();
 
-	work_ref.Name = EffectName;
-	work_ref.opcode = -1;
-	actor->fxqueue.RemoveAllEffectsWithParam(work_ref, Parameter2);
+	// a command, so a client's level-up and sequencer window reach the server (fork/CLIENT.md §10)
+	Command cmd = ActorCommand(CommandVerb::ApplyEffect, actor, int32_t(EffectOp::Dispel), 0, Parameter2);
+	cmd.text = EffectName;
+	RunPlayerCommand(std::move(cmd));
 
 	Py_RETURN_NONE;
 }
@@ -8479,7 +8480,9 @@ static PyObject* GemRB_RemoveEffects(PyObject* /*self*/, PyObject* args)
 	GET_GAME();
 	GET_ACTOR_GLOBAL();
 
-	actor->fxqueue.RemoveAllEffects(ResRefFromPy(SpellResRef));
+	Command cmd = ActorCommand(CommandVerb::ApplyEffect, actor, int32_t(EffectOp::RemoveBySource));
+	cmd.resref = ResRefFromPy(SpellResRef);
+	RunPlayerCommand(std::move(cmd));
 
 	Py_RETURN_NONE;
 }
@@ -11002,7 +11005,11 @@ static PyObject* GemRB_ApplySpell(PyObject* /*self*/, PyObject* args)
 			Py_RETURN_NONE;
 		}
 	}
-	core->ApplySpell(spellRef, actor, caster, 0);
+	// a command: class abilities and HLAs of a client's level-up reach the server
+	Command cmd = ActorCommand(CommandVerb::ApplySpell, actor);
+	cmd.resref = spellRef;
+	if (caster != actor) cmd.target = caster->GetGlobalID();
+	RunPlayerCommand(std::move(cmd));
 
 	Py_RETURN_NONE;
 }
@@ -11464,21 +11471,16 @@ static PyObject* GemRB_ApplyEffect(PyObject* /*self*/, PyObject* args)
 
 	work_ref.Name = opcodename;
 	work_ref.opcode = -1;
-	auto fx = EffectQueue::CreateEffect(work_ref, param1, param2, timing);
-	if (!fx) {
+	if (EffectQueue::ResolveEffect(work_ref) < 0) {
 		//invalid effect name didn't resolve to opcode
 		return RuntimeError("Invalid effect name!\n");
 	}
-	fx->Resource = ResRefFromPy(resref1);
-	fx->Resource2 = ResRefFromPy(resref2);
-	fx->Resource3 = ResRefFromPy(resref3);
-	fx->SourceRef = ResRefFromPy(source);
-	// fx->SourceType is probably useless here, so we leave it unset
-	//This is a hack...
-	fx->Parameter3 = 1;
-
-	//fx is not freed by this function
-	core->ApplyEffect(std::move(fx), actor, actor);
+	// a command (fork/CLIENT.md §10): the effect is built where it applies, with the
+	// GUI's mark (Parameter3 = 1); fx->SourceType is probably useless here, so it stays unset
+	Command cmd = ActorCommand(CommandVerb::ApplyEffect, actor, int32_t(EffectOp::Apply), param1, param2, timing);
+	cmd.resref = ResRefFromPy(resref1);
+	cmd.text = CommandDetail::MakeEffectText(opcodename, ResRefFromPy(resref2), ResRefFromPy(resref3), ResRefFromPy(source));
+	RunPlayerCommand(std::move(cmd));
 
 	Py_RETURN_NONE;
 }

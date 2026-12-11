@@ -651,6 +651,16 @@ namespace {
 			}
 			h.Add32(held.second->Flags);
 		}
+		// the sequencers effects offered (only when there are any: older hashes stay valid)
+		if (!game.GetSequencerOffers().empty()) {
+			h.Add32(uint32_t(game.GetSequencerOffers().size()));
+			for (const auto& offer : game.GetSequencerOffers()) {
+				h.Add32(offer.first);
+				AddName(h, offer.second.source);
+				h.Add32(offer.second.level);
+				h.Add32(offer.second.param2);
+			}
+		}
 		if (!core) {
 			h.Add8(0);
 			return;

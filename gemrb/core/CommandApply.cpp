@@ -624,9 +624,12 @@ namespace {
 				}
 			case CommandVerb::ApplySpell:
 				{
-					Actor* actor = FirstActor(game, cmd);
-					if (!actor || cmd.resref.IsEmpty()) return false;
-					core->ApplySpell(cmd.resref, actor, actor, 0);
+					// the host may name any creature (iwd2 gives NPCs their feat spells); a peer was checked
+					Actor* actor = cmd.seat == game.GetCommandQueue().hostSeat && !cmd.actors.empty() ? game.GetActorByGlobalID(cmd.actors[0]) : FirstActor(game, cmd);
+					if (!actor || cmd.resref.IsEmpty() || !CommandDetail::PlainResRef(cmd.resref)) return false;
+					// the caster is target (GemRB.ApplySpell's casterID), else the actor itself
+					Scriptable* caster = cmd.target ? FindScriptable(game, cmd.target) : nullptr;
+					core->ApplySpell(cmd.resref, actor, caster ? caster : actor, 0);
 					RefreshGUI();
 					return true;
 				}
@@ -773,6 +776,13 @@ namespace {
 					}
 					RefreshGUI();
 					return true;
+				}
+			case CommandVerb::ApplyEffect:
+				{
+					bool applied = false;
+					value = CommandDetail::ApplyEffectCommand(game, cmd, applied);
+					RefreshGUI();
+					return applied;
 				}
 			case CommandVerb::None:
 			case CommandVerb::Count:

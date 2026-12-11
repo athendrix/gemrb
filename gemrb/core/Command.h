@@ -170,6 +170,19 @@ enum class CommandVerb : uint8_t {
 	 */
 	PlayerSetting = 37,
 
+	// --- the M4 left-overs (branch client-rest, fork/CLIENT.md §10, §11) ----------------------
+
+	/**
+	 * An effect from the GUI on actors[0] (GemRB.ApplyEffect, DispelEffect, RemoveEffects):
+	 * ints[0] is the EffectOp. Apply: text is the opcode name, then optionally "\n" and
+	 * resource 2, resource 3 and the source resref (one per line); resref is resource 1,
+	 * ints[1] parameter 1, ints[2] parameter 2, ints[3] the timing mode. Dispel: text is the
+	 * opcode name, ints[2] parameter 2 (RemoveAllEffectsWithParam). RemoveBySource: every
+	 * effect whose source is resref. From a non-host seat only the GUI's own uses
+	 * (CheckPeerCommand, fork/CLIENT.md §10).
+	 */
+	ApplyEffect = 38,
+
 	Count
 };
 
@@ -185,6 +198,17 @@ enum class ScriptOp : int32_t {
 	SetMapAnimation = 7,
 	Count
 };
+
+/** The operations of CommandVerb::ApplyEffect (serialised in ints[0]; append only). */
+enum class EffectOp : int32_t {
+	Apply = 0,
+	Dispel = 1,
+	RemoveBySource = 2,
+	Count
+};
+
+/** The longest player note of the journal, in UTF-8 bytes. */
+constexpr size_t MaxJournalNote = 1024;
 
 /** Flags of the Action verb (and of the generic part of others). Serialised; append only. */
 namespace CommandFlag {
