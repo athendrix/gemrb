@@ -51,10 +51,12 @@ ADD_EXECUTABLE(gemrb-valhalla-client-smoke ValhallaClientSmoke.cpp ValhallaClien
 link_client_target(gemrb-valhalla-client-smoke)
 TARGET_INCLUDE_DIRECTORIES(gemrb-valhalla-client-smoke PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../sim)
 
-IF(CMAKE_SYSTEM_NAME STREQUAL "WASI")
-	# client.wasm: no main, the Valhalla client imports stay undefined (wasm imports)
-	ADD_EXECUTABLE(gemrb-valhalla-client ValhallaClientExports.cpp ValhallaClient.cpp ClientPresenter.cpp)
-	link_client_target(gemrb-valhalla-client)
-	target_link_options(gemrb-valhalla-client PRIVATE -mexec-model=reactor
+IF(CMAKE_SYSTEM_NAME STREQUAL "WASI" AND VALHALLA_CLIENT)
+	# client.wasm: GemRB with its GUI; no main, the Valhalla client imports stay undefined (wasm
+	# imports). CPython wants its 8 MiB stack (as its own python.wasm).
+	ADD_EXECUTABLE(gemrb-valhalla-client ValhallaClientExports.cpp ClientPresenter.cpp)
+	link_client_target(gemrb-valhalla-client -Wl,--whole-archive ${client_plugins} -Wl,--no-whole-archive ${PYTHON_LIBRARIES})
+	TARGET_INCLUDE_DIRECTORIES(gemrb-valhalla-client PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../sim)
+	target_link_options(gemrb-valhalla-client PRIVATE -mexec-model=reactor -z stack-size=8388608
 		-Wl,--export=valhalla_init,--export=valhalla_update,--export=valhalla_render)
 ENDIF()
