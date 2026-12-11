@@ -60,9 +60,6 @@ Actor* GameData::GetCreature(const ResRef& creature, unsigned int PartySlot)
 
 int GameData::LoadCreature(const ResRef& creature, unsigned int PartySlot, bool character, CREVersion versionOverride)
 {
-	DataStream* stream;
-
-	Actor* actor;
 	if (character) {
 		path_t file = fmt::format("{}.chr", creature);
 		path_t gamePath = PathJoin(core->config.GamePath, core->config.GameCharactersPath, file);
@@ -71,17 +68,23 @@ int GameData::LoadCreature(const ResRef& creature, unsigned int PartySlot, bool 
 		if (!FileExists(nPath)) {
 			nPath = std::move(gamePath);
 		}
-
-		stream = FileStream::OpenFile(nPath);
-		auto actormgr = GetImporter<ActorMgr>(IE_CRE_CLASS_ID, stream);
-		if (!actormgr) {
-			return -1;
-		}
-		actor = actormgr->GetActor(PartySlot);
-	} else {
-		actor = GetCreature(creature, PartySlot);
+		return LoadCreatureFile(nPath, PartySlot, versionOverride);
 	}
 
+	return AddCreature(GetCreature(creature, PartySlot), PartySlot, versionOverride);
+}
+
+int GameData::LoadCreatureFile(const path_t& path, unsigned int PartySlot, CREVersion versionOverride)
+{
+	auto actormgr = GetImporter<ActorMgr>(IE_CRE_CLASS_ID, FileStream::OpenFile(path));
+	if (!actormgr) {
+		return -1;
+	}
+	return AddCreature(actormgr->GetActor(PartySlot), PartySlot, versionOverride);
+}
+
+int GameData::AddCreature(Actor* actor, unsigned int PartySlot, CREVersion versionOverride)
+{
 	if (!actor) {
 		return -1;
 	}

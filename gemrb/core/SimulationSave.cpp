@@ -757,5 +757,11 @@ namespace SimulationSave {
 		return true;
 	}
 
+	void Discard(const Game* game)
+	{
+		if (game && pending.game == game) {
+			pending = Pending();
+		}
+	}
 }
 }

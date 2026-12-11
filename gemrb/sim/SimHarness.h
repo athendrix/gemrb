@@ -9,6 +9,7 @@
 #ifndef SIM_SIMHARNESS_H
 #define SIM_SIMHARNESS_H
 
+#include "CacheDir.h"
 #include "Command.h"
 #include "Game.h"
 #include "GameData.h"
@@ -16,6 +17,8 @@
 #include "Interface.h"
 #include "Map.h"
 #include "PluginMgr.h"
+#include "SaveGame.h"
+#include "SaveGameIterator.h"
 #include "SaveGameMgr.h"
 #include "VEFObject.h"
 
@@ -57,7 +60,7 @@ namespace SimHarness {
 		// KeepCache: the harness needs the pristine demo). The cache comes before the game data,
 		// so an area a save left there (extracted on loading, stored on saving) would replace
 		// the demo's own, and the run would start from that save's fog and actors.
-		DelTree(core->config.CachePath, true);
+		core->GetCache().Clear(true);
 		core->saveGameAREExtractor = SaveGameAREExtractor(nullptr);
 
 		auto gamStream = gamedata->GetResourceStream("gem-demo", IE_GAM_CLASS_ID);
@@ -76,14 +79,97 @@ namespace SimHarness {
 			game->InitActorPos(pc);
 		}
 
-		// the parts of QF_ENTERGAME that do not need the GUI scripts
-		game->ConsolidateParty();
-		const Actor* protagonist = game->GetPC(0, false);
-		Map* area = protagonist ? game->GetMap(protagonist->AreaName, true) : nullptr;
-		if (!area) return nullptr;
+		// entered as every game is (Interface::EnterGame(), what QF_ENTERGAME runs)
+		if (!core->EnterGame()) return nullptr;
 
 		// a new game starts paused until the loading screen closes; the player starts playing
 		game->SetPaused(false);
+		return game;
+	}
+
+	/**
+	 * Loads the savegame in folder (an original game's or GemRB's save slot) and enters it, as
+	 * the GUI's load screen does, without the GUI: Interface::TryLoadGame() and EnterGame().
+	 * The game stays paused, as the GUI leaves it until the loading screen closes. Returns
+	 * nullptr (after telling `error` why) if the save cannot be loaded or has no party.
+	 */
+	inline Game* LoadSaveFolder(const path_t& folder, const std::function<void(const std::string&)>& error)
+	{
+		core->SetGame(nullptr);
+		Holder<SaveGame> save = SaveGameIterator::OpenFolder(folder);
+		if (!save) {
+			error("no savegame folder " + folder);
+			return nullptr;
+		}
+		if (!core->TryLoadGame(save, GAMVersion::GemRB)) {
+			error("cannot load the savegame in " + folder + " (is GameType right, is it this game's save?)");
+			return nullptr;
+		}
+		if (!core->EnterGame()) {
+			error("the savegame in " + folder + " has no party or its area cannot be loaded");
+			return nullptr;
+		}
+		return core->GetGame();
+	}
+
+	/**
+	 * Starts a new game from the game's starting state (the default GAM and world map) with a
+	 * party of pre-made characters, as the GUI does after character generation (GemRB.LoadGame
+	 * (None), GemRB.CreatePlayer, GemRB.EnterGame), without chargen: each member is a .CRE or
+	 * .CHR file path, or the name of a creature resource. Members join in order (slot 1 is the
+	 * protagonist) at the start positions (start.2da, startpos.2da, startare.2da; the
+	 * PlayMode variable picks the row). The game stays paused like the GUI's. Returns nullptr
+	 * (after telling `error` why) on failure.
+	 */
+	inline Game* NewGame(const std::vector<std::string>& party, const std::function<void(const std::string&)>& error)
+	{
+		core->SetGame(nullptr);
+		if (party.empty()) {
+			error("a new game needs a party");
+			return nullptr;
+		}
+		if (!core->TryLoadGame(nullptr, GAMVersion::GemRB)) {
+			error("cannot load the game's starting state (its default .gam and world map)");
+			return nullptr;
+		}
+		const size_t maxSize = size_t(core->GetDictionary().Get("MaxPartySize", 6));
+		if (party.size() > maxSize) {
+			error("the party is larger than MaxPartySize");
+			return nullptr;
+		}
+		Game* game = core->GetGame();
+		for (size_t i = 0; i < party.size(); ++i) {
+			const std::string& member = party[i];
+			const unsigned int slot = unsigned(i + 1);
+			int ret;
+			if (FileExists(member)) {
+				ret = gamedata->LoadCreatureFile(member, slot);
+			} else {
+				// a resource name, with or without the extension
+				std::string name = member;
+				bool character = false;
+				const auto dot = name.rfind('.');
+				if (dot != std::string::npos) {
+					std::string ext = name.substr(dot + 1);
+					StringToLower(ext);
+					character = ext == "chr";
+					name.resize(dot);
+				}
+				if (name.empty() || name.size() > 8) {
+					error("not a file or a creature resource name: " + member);
+					return nullptr;
+				}
+				ret = gamedata->LoadCreature(ResRef(name), slot, character);
+			}
+			if (ret < 0) {
+				error("cannot load party member " + member);
+				return nullptr;
+			}
+		}
+		if (!core->EnterGame()) {
+			error("cannot enter the new game (its starting area cannot be loaded)");
+			return nullptr;
+		}
 		return game;
 	}
 
@@ -156,6 +242,8 @@ namespace SimHarness {
 			unpause.seat = 255; // the harness' own seat: after the players' commands
 			InsertNow(game, std::move(unpause));
 		}
+		// what Interface::GameLoop() does before every tick: the current area follows the party
+		core->FollowParty();
 		game->SimulationTick();
 	}
 

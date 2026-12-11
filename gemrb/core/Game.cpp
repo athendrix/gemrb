@@ -747,6 +747,17 @@ Map* Game::GetMap(const ResRef& areaName, bool change)
 	return area;
 }
 
+Map* Game::ChangeArea(const Actor* pc)
+{
+	if (pc) {
+		return GetMap(pc->AreaName, true);
+	}
+	ResRef oldMaster = LastMasterArea; // only update it for party travel
+	Map* map = GetMap(CurrentArea, true);
+	LastMasterArea = oldMaster;
+	return map;
+}
+
 bool Game::MasterArea(const ResRef& area) const
 {
 	for (const auto& ma : mastarea) {

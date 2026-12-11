@@ -126,7 +126,8 @@ namespace SimulationSave {
 	 * Apply() succeeded for this very game; returns whether it restored anything.
 	 */
 	GEM_EXPORT bool Commit(Game& game);
-
+	/** Drops what Apply() left for game, which goes away (a later game could reuse its address). */
+	GEM_EXPORT void Discard(const Game* game);
 }
 
 }

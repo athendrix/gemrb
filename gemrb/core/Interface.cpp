@@ -905,20 +905,14 @@ void Interface::HandleFlags() noexcept
 
 			winmgr->FadeColor = Color();
 
-			// rearrange party slots
-			game->ConsolidateParty();
-
-			GameControl* gc = StartGameControl();
-			guiscript->LoadScript("Game");
-			guiscript->RunFunction("Game", "EnterGame");
-
-			//switch map to protagonist
-			const Actor* actor = GetFirstSelectedPC(true);
-			if (actor) {
-				gc->ChangeMap(actor, true);
-			}
-			// building the area's actors drew from the simulation RNG again (deterministic mode)
-			SimulationSave::Commit(*game);
+			// the game logic, the same headless runners use; the GUI's part comes once the
+			// party is in order, before the area
+			EnterGame([this]() {
+				StartGameControl();
+				guiscript->LoadScript("Game");
+				guiscript->RunFunction("Game", "EnterGame");
+			});
+			GameControl* gc = gamectrl;
 			gc->SetScalePercent(GetGame()->zoomLevel);
 
 			Window* gamewin = winmgr->GetGameWindow();
@@ -936,6 +930,46 @@ void Interface::HandleFlags() noexcept
 		QuitFlag &= ~QF_CHANGESCRIPT;
 		guiscript->LoadScript(nextScript);
 		guiscript->RunFunction(nextScript.c_str(), "OnLoad");
+	}
+}
+
+Map* Interface::EnterGame(const std::function<void()>& presentation)
+{
+	if (!game) return nullptr;
+
+	// rearrange party slots
+	game->ConsolidateParty();
+	// the rules Game.py's EnterGame used to set for every game type
+	game->SetPartySize(vars.Get("MaxPartySize", config.MaxPartySize));
+	game->SetProtagonistMode(protagonistMode);
+	// a game is entered paused and outside of cutscenes (a fresh GameControl did this, S2); the
+	// loading screen or the player unpauses it
+	game->SetPaused(true);
+	game->SetCutscene(false);
+
+	if (presentation) presentation();
+
+	//switch map to protagonist
+	const Actor* actor = GetFirstSelectedPC(true);
+	if (actor) {
+		FollowParty(true);
+	}
+	// building the area's actors drew from the simulation RNG again (deterministic mode)
+	SimulationSave::Commit(*game);
+	return actor ? game->GetCurrentArea() : nullptr;
+}
+
+void Interface::FollowParty(bool forced)
+{
+	if (!game) return;
+	// as the GUI always did: only a selection makes the view follow the party
+	if (!forced && game->selected.empty()) return;
+
+	const Actor* pc = GetFirstSelectedPC(true);
+	if (gamectrl) {
+		gamectrl->ChangeMap(pc, forced); // with the view's part: viewport, mouse, dialogue
+	} else if (forced || (pc && pc->AreaName != game->CurrentArea)) {
+		game->ChangeArea(pc);
 	}
 }
 
@@ -1631,6 +1665,9 @@ void Interface::LoadGemRBINI()
 		INIConfig = StringFromView<std::string>(sv);
 
 	MaximumAbility = ini->GetKeyAsInt("resources", "MaximumAbility", 25);
+	// 0: no death checks, 1: game over when the protagonist dies, 2: when the whole party does
+	int protagonist = ini->GetKeyAsInt("resources", "ProtagonistMode", 1);
+	protagonistMode = protagonist >= 0 && protagonist <= 2 ? ProtagonistMode(protagonist) : ProtagonistMode::Yes;
 	gamedata->SetTextSpeed(ini->GetKeyAsInt("resources", "TextScreenSpeed", 100));
 
 	for (const GFFlags flag : EnumIterator<GFFlags>()) {
@@ -1951,9 +1988,7 @@ void Interface::GameLoop(void)
 	// the game runs once it is shown (headless runners call Game::SimulationTick() directly)
 	GameControl* gc = GetGameControl();
 	if (game && gc) {
-		if (!game->selected.empty()) {
-			gc->ChangeMap(GetFirstSelectedPC(true), false);
-		}
+		FollowParty();
 		// in a lockstep session a tick runs once every peer's commands for it are here
 		if (netPlay && !netPlay->BeforeTick(game.get())) return;
 		// the game object will run the area scripts as well
@@ -2292,6 +2327,7 @@ void Interface::SetGame(std::unique_ptr<Game> newGame)
 {
 	// the dragged item belongs to the old game (its seat's held item)
 	DraggedItem = nullptr;
+	if (game != newGame) SimulationSave::Discard(game.get());
 	game = std::move(newGame);
 	// the current game owns the simulation RNG
 	RNG::SetSimulation(game ? &game->GetSimRNG() : nullptr);
@@ -2545,6 +2581,13 @@ void Interface::SetupLoadGame(Holder<SaveGame> sg, GAMVersion verOverride)
 
 void Interface::LoadGame(Holder<SaveGame> sg, GAMVersion verOverride)
 {
+	if (!TryLoadGame(std::move(sg), verOverride)) {
+		error("Core", "Unable to load game.");
+	}
+}
+
+bool Interface::TryLoadGame(Holder<SaveGame> sg, GAMVersion verOverride)
+{
 	// This function has rather painful error handling,
 	// as it should swap all the objects or none at all
 	// and the loading can fail for various reasons
@@ -2590,7 +2633,7 @@ void Interface::LoadGame(Holder<SaveGame> sg, GAMVersion verOverride)
 		// extract the save early for ees, since they moved the wmp inside
 		if (core->HasFeature(GFFlags::HAS_EE_EFFECTS)) {
 			PluginHolder<ArchiveImporter> ai = MakePluginHolder<ArchiveImporter>(IE_SAV_CLASS_ID);
-			if (ai && ai->DecompressSaveGame(savStr, saveGameAREExtractor) != GEM_OK) {
+			if (!savStr || (ai && ai->DecompressSaveGame(savStr, saveGameAREExtractor) != GEM_OK)) {
 				goto cleanup;
 			}
 			delete savStr;
@@ -2615,6 +2658,7 @@ void Interface::LoadGame(Holder<SaveGame> sg, GAMVersion verOverride)
 
 	// Load GAM file
 	gamMgr = GetImporter<SaveGameMgr>(IE_GAM_CLASS_ID, gamStr);
+	gamStr = nullptr; // the importer owns it now
 	if (!gamMgr) goto cleanup;
 
 	newGame = gamMgr->LoadGame(std::make_unique<Game>(), verOverride);
@@ -2651,14 +2695,14 @@ void Interface::LoadGame(Holder<SaveGame> sg, GAMVersion verOverride)
 
 	strings->OpenAux();
 	LoadProgress(70);
-	return;
+	return true;
 cleanup:
 	// Something went wrong, so try to clean after itself
 	delete wmpStr1;
 	delete wmpStr2;
 	delete savStr;
-
-	error("Core", "Unable to load game.");
+	delete gamStr;
+	return false;
 }
 
 /* replace the current world map but sync areas available in old and new */

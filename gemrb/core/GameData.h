@@ -133,6 +133,8 @@ public:
 	Actor* GetCreature(const ResRef& creature, unsigned int PartySlot = 0);
 	/** Returns a PC index, by loading a creature */
 	int LoadCreature(const ResRef& creature, unsigned int PartySlot, bool character = false, CREVersion versionOverride = CREVersion::GemRB);
+	/** LoadCreature() from a .CRE or .CHR file anywhere (e.g. a pre-made character for a new game) */
+	int LoadCreatureFile(const path_t& path, unsigned int PartySlot, CREVersion versionOverride = CREVersion::GemRB);
 
 
 	// 2DA table functions.
@@ -230,6 +232,8 @@ public:
 	inline void SetTextSpeed(int speed) { TextScreenSpeed = speed; }
 
 private:
+	/** the second half of LoadCreature(): actor (owned from here) joins the game */
+	int AddCreature(Actor* actor, unsigned int PartySlot, CREVersion versionOverride);
 	void ReadItemSounds();
 	void ReadSpellProtTable();
 
