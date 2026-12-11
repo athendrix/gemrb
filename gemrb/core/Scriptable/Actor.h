@@ -605,6 +605,8 @@ private:
 public:
 	/** The kitlist.2da row of the actor's base kit (0 for none): the command checks need it. */
 	TableMgr::index_t BaseKitIndex() const;
+	/* the classes a class ID combines (classes.2da MULTI; 0 for a single class), -1 for no such class */
+	static int ClassMultiMask(ieDword classID);
 
 private:
 	char GetArmorCode() const;

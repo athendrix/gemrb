@@ -1069,19 +1069,8 @@ def BuyPressed ():
 		return
 
 	pc = GemRB.GameGetSelectedPCSingle ()
-	LeftCount = Store['StoreItemCount']
-	#going backwards because removed items shift the slots
-	for i in range (LeftCount, 0, -1):
-		Flags = GemRB.IsValidStoreItem (pc, i-1, ITEM_STORE)&SHOP_SELECT
-		if Flags:
-			Slot = GemRB.GetStoreItem (i-1)
-			Item = GemRB.GetItem (Slot['ItemResRef'])
-			Price = GetRealPrice (pc, "sell", Item, Slot) * Slot['Purchased']
-			if Price <= 0:
-				Price = Slot['Purchased']
-
-			if GemRB.ChangeStoreItem (pc, i-1, SHOP_BUY):
-				GemRB.GameSetPartyGold (GemRB.GameGetPartyGold ()-Price)
+	# the selected items; the core prices them and pays from the party gold
+	GemRB.StoreTrade (pc, SHOP_BUY)
 
 	UpdateStoreShoppingWindow (GemRB.GetView('WINSHOP'))
 	return
@@ -1112,23 +1101,8 @@ def ToBagPressed ():
 
 def SellPressed ():
 	pc = GemRB.GameGetSelectedPCSingle ()
-	if Bag:
-		RightCount = Bag['StoreItemCount']
-		#going backwards because removed items shift the slots
-		for Slot in range (RightCount-1, -1, -1):
-			Flags = GemRB.IsValidStoreItem (pc, Slot, ITEM_BAG)
-			if Flags & SHOP_SELECT:
-				#NOTE: what if the transaction fails?
-				GemRB.ChangeStoreItem (pc, Slot, SHOP_SELL)
-	else:
-		RightCount = len (inventory_slots)
-		#no need to go reverse
-		for Slot in range (RightCount):
-			Flags = GemRB.IsValidStoreItem (pc, inventory_slots[Slot], ITEM_PC) & SHOP_SELECT
-			if Flags:
-				GemRB.ChangeStoreItem (pc, inventory_slots[Slot], SHOP_SELL)
-
-	GemRB.GameSetPartyGold (GemRB.GameGetPartyGold ()+SellSum)
+	# the selected items (the bag's, if open); the core prices them and pays the party
+	GemRB.StoreTrade (pc, SHOP_SELL)
 	GemRB.PlaySound(DEF_SOLD)
 	UpdateStoreShoppingWindow (GemRB.GetView('WINSHOP'))
 	return
@@ -1469,10 +1443,11 @@ def IdentifyPressed (Window):
 		ErrorWindow (strrefs["idtoocostly"])
 		return
 
-	# identify
+	# identify (the core charges the price)
+	if not GemRB.StoreTrade (pc, SHOP_ID):
+		return
 	TextArea = Window.GetControlAlias ("IDTA")
 	for i in toID:
-		GemRB.ChangeStoreItem (pc, inventory_slots[i], SHOP_ID)
 		Slot = GemRB.GetSlotItem (pc, inventory_slots[i])
 		Item = GemRB.GetItem (Slot['ItemResRef'])
 		# FIXME: some items have the title, some don't - figure it out
@@ -1480,7 +1455,6 @@ def IdentifyPressed (Window):
 		TextArea.Append("\n\n")
 		TextArea.Append(Item['ItemDescIdentified'])
 		TextArea.Append("\n\n\n")
-	GemRB.GameSetPartyGold (EndGold)
 
 	UpdateStoreIdentifyWindow (Window)
 	return
@@ -1588,14 +1562,11 @@ def StealPressed (btn):
 	#if difficulty = 0 and skill=100, automatic success
 	#if difficulty = 0 and skill=50, 50% success
 	#if difficulty = 50 and skill=50, 0% success
-	skill = GemRB.GetPlayerStat (pc, IE_PICKPOCKET)
-	difficulty = GemRB.Roll (1, 100, Store['StealFailure'])
-	if skill > difficulty:
-		GemRB.ChangeStoreItem (pc, LeftIndex, SHOP_STEAL)
+	# (the core rolls it and handles a failure as GemRB.StealFailed)
+	if GemRB.StoreTrade (pc, SHOP_STEAL, LeftIndex):
 		GemRB.PlaySound(DEF_STOLEN)
 		UpdateStoreStealWindow (btn.Window)
 	else:
-		GemRB.StealFailed ()
 		CloseStoreWindow ()
 	return
 
@@ -1819,7 +1790,7 @@ def DonateGold ():
 	RumourFactor = RumourTable.GetValue ("RUMORRATE", "VALUE", GTV_INT)
 	RumourChance = min(RumourFactor * donation, 100) # cap is from the original
 	text = GemRB.GetRumour (RumourChance, Store['TempleRumour'])
-	GemRB.GameSetPartyGold (GemRB.GameGetPartyGold ()-donation)
+	# the core takes the donation from the party gold
 	feedbackSound = DEF_DONATE2
 	feedbackString = strrefs['donorfail']
 	if GemRB.IncreaseReputation (donation):
@@ -1880,7 +1851,7 @@ def BuyHeal ():
 		ErrorWindow (strrefs["spelltoocostly"])
 		return
 
-	GemRB.GameSetPartyGold (gold - price)
+	# the core charges the cure
 	pc = GemRB.GameGetSelectedPCSingle ()
 	Spell = GemRB.GetSpell (Cure['CureResRef'])
 	# for anything but raise/resurrect, the talker should be the caster, so
@@ -1922,8 +1893,9 @@ def GulpDrink (btn):
 		ErrorWindow (strrefs["drinktoocostly"])
 		return
 
-	GemRB.GameSetPartyGold (gold-Drink['Price'])
-	GemRB.SetPlayerStat (pc, IE_INTOXICATION, intox+Drink['Strength'])
+	# the core charges it and makes the PC drunker
+	if not GemRB.StoreService (pc, 0, Index):
+		return
 	text = GemRB.GetRumour (Drink['Strength'], Store['TavernRumour'])
 	if text > -1:
 		TextArea.Append (text)
@@ -1934,9 +1906,9 @@ def GulpDrink (btn):
 
 def RentConfirm (Window0):
 	RentIndex = GemRB.GetVar ("RentIndex")
-	price = Store['StoreRoomPrices'][RentIndex] or 0
-	Gold = GemRB.GameGetPartyGold ()
-	GemRB.GameSetPartyGold (Gold-price)
+	# the core charges the room
+	if not GemRB.StoreService (GemRB.GameGetSelectedPCSingle (), 1, RentIndex):
+		return
 	RestTable = GemRB.LoadTable ("restheal")
 	healFor = RestTable.GetValue (RentIndex, 0, GTV_INT)
 	# TODO: run GemRB.RunRestScripts ()

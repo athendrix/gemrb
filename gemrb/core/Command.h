@@ -106,11 +106,16 @@ enum class CommandVerb : uint8_t {
 	 * Store resref (text: the right-hand store/bag resref, if any): ints[3] = 0 ChangeStoreItem
 	 * (actors[0], slot ints[0], StoreActionFlags ints[1]); 1 SetPurchasedAmount (slot ints[0],
 	 * amount ints[1], right-hand ints[2]); 2 a failed theft by actors[0] (StealFailed); 3 the
-	 * store's cure ints[0] on actors[0], cast by the owner if ints[1] (the temple window); 4 a
-	 * donation of ints[0] gold buys reputation (no store needed; result: the increase).
+	 * store's cure ints[0] on actors[0], cast by the owner if ints[1], paid (the temple window);
+	 * 4 a donation of ints[0] gold, paid, buys reputation (no store needed; result: the
+	 * increase); 5 a trade by actors[0], StoreActionFlags ints[1]: the selection bought, sold or
+	 * identified, or store item ints[0] stolen (the roll is the applier's), priced and paid here
+	 * (CommandDetail::StoreItemPrice; result: ASI_SUCCESS, ASI_PARTIAL for a theft without room,
+	 * else ASI_FAILED); 6 drink ints[0] for actors[0], paid; 7 room ints[0] rented, paid.
+	 * Peers: see CheckPeerCommand (no unpaid trades, no StealFailed).
 	 */
 	StoreItem = 25,
-	/** Party gold changes by ints[0]; feedback if ints[1]. */
+	/** Party gold changes by ints[0]; feedback if ints[1]. Host only (peers pay through StoreItem). */
 	PartyGold = 26,
 	/** World-map travel to area resref, entrance text, direction ints[0] (GemRB.CreateMovement). */
 	Travel = 27,

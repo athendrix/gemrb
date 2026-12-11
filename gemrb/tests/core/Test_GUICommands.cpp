@@ -1069,4 +1069,411 @@ TEST_F(GUICommandTest, LeavePartyFromAClientSeatIsRefused)
 	EXPECT_TRUE(checked);
 	EXPECT_EQ(viaLink, direct);
 }
+
+// --- 6. gold and stats from peers ------------------------------------------------------------
+
+namespace {
+	// a shop with every service: rubies to buy, identification, theft, donations, a cure, a drink and a room
+	void WriteMartData(StoreType type = StoreType::Store, ieWord stealFailure = 0)
+	{
+		Store store;
+		memset(store.unknown, 0, sizeof(store.unknown));
+		memset(store.unknown2, 0, sizeof(store.unknown2));
+		memset(store.unknown3, 0, sizeof(store.unknown3));
+		store.version = STOVersion::V1_0;
+		store.Type = type;
+		store.Flags = StoreActionFlags::Buy | StoreActionFlags::Sell | StoreActionFlags::ID | StoreActionFlags::Steal | StoreActionFlags::Donate |
+			StoreActionFlags::Cure | StoreActionFlags::Drink | StoreActionFlags::Rent | StoreActionFlags::ReCharge; // (keeps the rubies' count)
+		// it buys rubies
+		const Item* ruby = gamedata->GetItem(ResRef("ruby"), true);
+		ASSERT_NE(ruby, nullptr);
+		store.purchased_categories.push_back(ruby->ItemType);
+		store.PurchasedCategoriesCount = 1;
+		gamedata->FreeItem(ruby, ResRef("ruby"), false);
+		store.SellMarkup = 150;
+		store.BuyMarkup = 50;
+		store.IDPrice = 100;
+		store.StealFailureChance = stealFailure;
+		store.AvailableRooms = 1;
+		store.RoomPrices = { 10, 0, 0, 0 };
+		auto* item = new STOItem();
+		memset(item->unknown2, 0, sizeof(item->unknown2));
+		item->ItemResRef = ResRef("ruby");
+		item->Usages = { 1, 0, 0 };
+		item->Flags = IE_INV_ITEM_IDENTIFIED;
+		item->AmountInStock = 3;
+		store.items.push_back(item);
+		store.drinks.push_back(new STODrink { ResRef(), ieStrRef::INVALID, 5, 20 });
+		store.DrinksCount = 1;
+		store.cures.push_back(new STOCure { ResRef("detect"), 40 });
+		store.CuresCount = 1;
+		auto sm = MakePluginHolder<StoreMgr>(IE_STO_CLASS_ID);
+		ASSERT_TRUE(sm);
+		std::unique_ptr<DataStream> out { core->GetCache().Create("tstmart.sto") };
+		ASSERT_TRUE(out);
+		ASSERT_TRUE(sm->PutStore(out.get(), &store));
+	}
+
+	Command Trade(ieDword id, int mode, int32_t i0 = 0, int32_t i1 = 0, const char* store = "tstmart")
+	{
+		Command cmd = PC(CommandVerb::StoreItem, id, i0, i1, 0, mode);
+		cmd.resref = ResRef(store);
+		return cmd;
+	}
+
+	// the GUI inventory slot (GemRB.GetSlots) of a ruby given to pc
+	int GiveRuby(Actor* pc, bool identified)
+	{
+		auto* item = new CREItem();
+		if (!CreateItemCore(item, ResRef("ruby"), 1, 0, 0)) return -1;
+		item->Flags |= IE_INV_ITEM_DESTRUCTIBLE;
+		if (identified) {
+			item->Flags |= IE_INV_ITEM_IDENTIFIED;
+		} else {
+			item->Flags &= ~IE_INV_ITEM_IDENTIFIED;
+		}
+		// an empty inventory slot of its own (not stacked onto other rubies)
+		for (int i = 0; i < int(core->SlotTypes); ++i) {
+			const int slot = core->QuerySlot(i);
+			if ((core->QuerySlotType(slot) & SLOT_INVENTORY) != SLOT_INVENTORY || pc->inventory.GetSlotItem(slot)) continue;
+			if (pc->inventory.AddSlotItem(item, slot) != ASI_SUCCESS) break;
+			return i;
+		}
+		delete item;
+		return -1;
+	}
+
+	int RubyPrice(const Game* game, const Actor* pc, bool storeBuys)
+	{
+		const Store* store = gamedata->GetStore(ResRef("tstmart"));
+		const Item* ruby = gamedata->GetItem(ResRef("ruby"), true);
+		if (!store || !ruby) return -1;
+		const int price = CommandDetail::StoreItemPrice(*game, *store, *pc, *ruby, 1, storeBuys);
+		gamedata->FreeItem(ruby, ResRef("ruby"), false);
+		return price;
+	}
+}
+
+// single player: the store window's trades are priced and paid by the core
+TEST_F(GUICommandTest, StoreTradesInSinglePlayerArePricedByTheCore)
+{
+	Game* game = DeterminismHarness::LoadDemoGame();
+	ASSERT_NE(game, nullptr);
+	DeterminismHarness::Tick(game);
+	WriteMartData();
+	Actor* pc = game->GetPC(0, false);
+	const ieDword id = pc->GetGlobalID();
+	ASSERT_NE(core->SetCurrentStore(ResRef("tstmart"), 0), nullptr);
+	Store* store = core->GetCurrentStore();
+	for (StoreActionType offered : { StoreActionType::BuySell, StoreActionType::Identify, StoreActionType::Steal, StoreActionType::Donate,
+					 StoreActionType::Cure, StoreActionType::Drink, StoreActionType::RoomRent }) {
+		EXPECT_TRUE(CommandDetail::StoreOffers(*store, offered));
+	}
+	game->PartyGold = 10000;
+
+	// buying the selection: the store's price (its markup, the best talker's charisma)
+	const int buyPrice = std::max(1, RubyPrice(game, pc, false));
+	ASSERT_GT(buyPrice, 0);
+	const ieDword stock = store->GetItem(0, true)->AmountInStock;
+	const int rubies = int(pc->inventory.CountItems(ResRef("ruby"), true));
+	game->RunCommand(Trade(id, 0, 0, int32_t(StoreActionFlags::Buy | StoreActionFlags::Select)));
+	EXPECT_EQ(game->RunCommand(Trade(id, 5, 0, int32_t(StoreActionFlags::Buy))), ASI_SUCCESS);
+	EXPECT_EQ(game->PartyGold, ieDword(10000 - buyPrice));
+	EXPECT_EQ(int(pc->inventory.CountItems(ResRef("ruby"), true)), rubies + 1);
+	EXPECT_EQ(store->GetItem(0, true)->AmountInStock, stock - 1);
+	// nothing selected: nothing bought, nothing paid
+	EXPECT_EQ(game->RunCommand(Trade(id, 5, 0, int32_t(StoreActionFlags::Buy))), ASI_FAILED);
+	EXPECT_EQ(game->PartyGold, ieDword(10000 - buyPrice));
+	// too poor: refused as a whole
+	game->RunCommand(Trade(id, 0, 0, int32_t(StoreActionFlags::Buy | StoreActionFlags::Select)));
+	game->PartyGold = ieDword(buyPrice - 1);
+	uint64_t before = ComputeStateHash(*game);
+	EXPECT_EQ(game->RunCommand(Trade(id, 5, 0, int32_t(StoreActionFlags::Buy))), ASI_FAILED);
+	EXPECT_EQ(ComputeStateHash(*game), before);
+	game->RunCommand(Trade(id, 0, 0, int32_t(StoreActionFlags::Buy | StoreActionFlags::Select)));
+	game->PartyGold = 10000;
+
+	// selling: the store's offer, priced before the sale
+	const int sellSlot = GiveRuby(pc, true);
+	ASSERT_GE(sellSlot, 0);
+	const int sellPrice = RubyPrice(game, pc, true);
+	ASSERT_GT(sellPrice, 0);
+	EXPECT_TRUE(bool(CommandDetail::StoreItemActions(*store, nullptr, *pc, sellSlot, 0) & StoreActionFlags::Sell));
+	game->RunCommand(Trade(id, 0, sellSlot, int32_t(StoreActionFlags::Sell | StoreActionFlags::Select)));
+	EXPECT_EQ(game->RunCommand(Trade(id, 5, 0, int32_t(StoreActionFlags::Sell))), ASI_SUCCESS);
+	EXPECT_EQ(game->PartyGold, ieDword(10000 + sellPrice));
+
+	// identifying the selection: the store's fee per item
+	game->PartyGold = 10000;
+	const int idSlot = GiveRuby(pc, false);
+	ASSERT_GE(idSlot, 0);
+	game->RunCommand(Trade(id, 0, idSlot, int32_t(StoreActionFlags::ID | StoreActionFlags::Select)));
+	EXPECT_EQ(game->RunCommand(Trade(id, 5, 0, int32_t(StoreActionFlags::ID))), ASI_SUCCESS);
+	EXPECT_EQ(game->PartyGold, 9900u);
+	EXPECT_TRUE(pc->inventory.GetSlotItem(core->QuerySlot(idSlot))->Flags & IE_INV_ITEM_IDENTIFIED);
+
+	// a theft: the core rolls it against the thief's skill
+	pc->SetBase(IE_PICKPOCKET, 150);
+	const int beforeTheft = int(pc->inventory.CountItems(ResRef("ruby"), true));
+	EXPECT_EQ(game->RunCommand(Trade(id, 5, 0, int32_t(StoreActionFlags::Steal))), ASI_SUCCESS);
+	EXPECT_EQ(int(pc->inventory.CountItems(ResRef("ruby"), true)), beforeTheft + 1);
+	EXPECT_EQ(game->PartyGold, 9900u);
+	pc->SetBase(IE_PICKPOCKET, 0);
+	EXPECT_EQ(game->RunCommand(Trade(id, 5, 0, int32_t(StoreActionFlags::Steal))), ASI_FAILED); // no skill, no try
+
+	// a donation, a cure, a drink and a room: each paid by the core
+	game->PartyGold = 1000;
+	Command donate(CommandVerb::StoreItem);
+	donate.ints = { 100, 0, 0, 4 };
+	game->RunCommand(donate);
+	EXPECT_EQ(game->PartyGold, 900u);
+	donate.ints[0] = 5000;
+	before = ComputeStateHash(*game);
+	EXPECT_EQ(game->RunCommand(donate), 0); // more than the party has
+	EXPECT_EQ(ComputeStateHash(*game), before);
+	EXPECT_EQ(game->RunCommand(Trade(id, 3, 0, 0)), ASI_SUCCESS);
+	EXPECT_EQ(game->PartyGold, 860u);
+	pc->SetBase(IE_INTOXICATION, 0);
+	EXPECT_EQ(game->RunCommand(Trade(id, 6, 0)), ASI_SUCCESS);
+	EXPECT_EQ(game->PartyGold, 855u);
+	EXPECT_EQ(pc->GetBase(IE_INTOXICATION), 20u);
+	pc->SetBase(IE_INTOXICATION, 81);
+	EXPECT_EQ(game->RunCommand(Trade(id, 6, 0)), ASI_FAILED); // too drunk
+	EXPECT_EQ(game->PartyGold, 855u);
+	EXPECT_EQ(game->RunCommand(Trade(id, 7, 0)), ASI_SUCCESS);
+	EXPECT_EQ(game->PartyGold, 845u);
+	EXPECT_EQ(game->RunCommand(Trade(id, 7, 1)), ASI_FAILED); // no such room
+	EXPECT_EQ(game->RunCommand(Trade(id, 6, 9)), ASI_FAILED); // no such drink
+	EXPECT_EQ(game->PartyGold, 845u);
+	game->RunCommand(Command(CommandVerb::LeaveStore));
+}
+
+TEST_F(GUICommandTest, PeerGoldOnlyMovesThroughServerPricedTrades)
+{
+	Game* game = DeterminismHarness::LoadDemoGame();
+	ASSERT_NE(game, nullptr);
+	DeterminismHarness::Tick(game);
+	WriteMartData();
+	WriteBagData();
+	Actor* pc = game->GetPC(0, false);
+	const ieDword id = pc->GetGlobalID();
+	Actor* stranger = Stranger(game);
+	ASSERT_NE(stranger, nullptr);
+	std::string reason;
+	game->PartyGold = 1000;
+
+	// no gold from thin air, either way, even as feedback-only
+	Command gold(CommandVerb::PartyGold);
+	gold.ints = { 1, 0, 0, 0 };
+	Command loss = gold;
+	loss.ints[0] = -1;
+	Command donate(CommandVerb::StoreItem);
+	donate.ints = { 100, 0, 0, 4 };
+	const uint64_t before = ComputeStateHash(*game);
+	std::vector<std::pair<const char*, Command>> refused = {
+		{ "gold", gold },
+		{ "gold loss", loss },
+		{ "donation with no store open", donate },
+	};
+	for (const auto& entry : refused) {
+		EXPECT_FALSE(CheckPeerCommand(*game, Peer(entry.second), &reason)) << entry.first;
+		EXPECT_FALSE(ApplyCommand(*game, Peer(entry.second))) << entry.first;
+		EXPECT_EQ(ComputeStateHash(*game), before) << entry.first;
+	}
+
+	ASSERT_NE(core->SetCurrentStore(ResRef("tstmart"), 0), nullptr);
+	const uint64_t open = ComputeStateHash(*game);
+	Command negative = donate;
+	negative.ints[0] = -50;
+	refused = {
+		{ "an unpaid buy", Trade(id, 0, 0, int32_t(StoreActionFlags::Buy)) },
+		{ "an unpaid sale", Trade(id, 0, 0, int32_t(StoreActionFlags::Sell)) },
+		{ "an unpaid identification", Trade(id, 0, 0, int32_t(StoreActionFlags::ID)) },
+		{ "an unrolled theft", Trade(id, 0, 0, int32_t(StoreActionFlags::Steal)) },
+		{ "a theft failure (the server's roll)", Trade(id, 2) },
+		{ "a selection of something else", Trade(id, 0, 0, int32_t(StoreActionFlags::Donate | StoreActionFlags::Select)) },
+		{ "a trade of something else", Trade(id, 5, 0, int32_t(StoreActionFlags::Donate)) },
+		{ "a trade of a stranger", Trade(stranger->GetGlobalID(), 5, 0, int32_t(StoreActionFlags::Buy)) },
+		{ "a trade elsewhere", Trade(id, 5, 0, int32_t(StoreActionFlags::Buy), "tstshop") },
+		{ "an unknown operation", Trade(id, 9) },
+		{ "a negative donation", negative },
+	};
+	for (const auto& entry : refused) {
+		EXPECT_FALSE(CheckPeerCommand(*game, Peer(entry.second), &reason)) << entry.first;
+		EXPECT_FALSE(ApplyCommand(*game, Peer(entry.second))) << entry.first;
+		EXPECT_EQ(ComputeStateHash(*game), open) << entry.first;
+	}
+
+	// what the window sends: selections, then a server-priced trade; services, a donation here
+	const int buyPrice = std::max(1, RubyPrice(game, pc, false));
+	EXPECT_TRUE(ApplyCommand(*game, Peer(Trade(id, 0, 0, int32_t(StoreActionFlags::Buy | StoreActionFlags::Select)))));
+	int value = -1;
+	EXPECT_TRUE(ApplyCommand(*game, Peer(Trade(id, 5, 0, int32_t(StoreActionFlags::Buy))), &value));
+	EXPECT_EQ(value, ASI_SUCCESS);
+	EXPECT_EQ(game->PartyGold, ieDword(1000 - buyPrice));
+	const ieDword afterBuy = game->PartyGold;
+	EXPECT_TRUE(ApplyCommand(*game, Peer(donate)));
+	EXPECT_EQ(game->PartyGold, afterBuy - 100);
+	for (int mode : { 3, 6, 7 }) {
+		EXPECT_TRUE(CheckPeerCommand(*game, Peer(Trade(id, mode)), &reason)) << mode << reason;
+	}
+	game->RunCommand(Command(CommandVerb::LeaveStore));
+
+	// the inventory's bag window: moving items between the bag and its carrier is free
+	const int slot = GiveBag(pc);
+	ASSERT_GE(slot, 0);
+	ASSERT_TRUE(ApplyCommand(*game, Peer(BagCmd(id, slot, true))));
+	EXPECT_TRUE(CheckPeerCommand(*game, Peer(Trade(id, 0, 0, int32_t(StoreActionFlags::Buy), "tstbag")), &reason)) << reason;
+	EXPECT_FALSE(CheckPeerCommand(*game, Peer(Trade(id, 0, 0, int32_t(StoreActionFlags::Buy), "tstbag"), 2), &reason)) << "another seat";
+	EXPECT_FALSE(CheckPeerCommand(*game, Peer(Trade(game->GetPC(1, false)->GetGlobalID(), 0, 0, int32_t(StoreActionFlags::Buy), "tstbag")), &reason))
+		<< "not the carrier";
+	game->RunCommand(Command(CommandVerb::LeaveStore));
+
+	ASSERT_NE(core->SetCurrentStore(ResRef("tstmart"), 0), nullptr);
+	game->PartyGold = 1000;
+	Fuzz(game, { Trade(id, 5, 0, int32_t(StoreActionFlags::Buy)), Trade(id, 5, 0, int32_t(StoreActionFlags::Steal)), Trade(id, 6, 0), Trade(id, 7, 0), donate, gold },
+	     83);
+	game->RunCommand(Command(CommandVerb::LeaveStore));
+}
+
+TEST_F(GUICommandTest, StoreTradeFromAClientSeatMatchesTheDirectFeed)
+{
+	ieDword pc1 = 0;
+	ieDword goldBefore = 0;
+	const auto setup = [&](Server& server) {
+		WriteMartData();
+		pc1 = server.GetGame()->GetPC(1, false)->GetGlobalID();
+		server.GetGame()->PartyGold = 1000;
+		goldBefore = server.GetGame()->PartyGold;
+		ASSERT_NE(core->SetCurrentStore(ResRef("tstmart"), 0), nullptr);
+	};
+	const Plan plan = [&](unsigned int tick, Server&) -> std::vector<std::pair<uint8_t, std::vector<Command>>> {
+		if (tick == 2) return { { uint8_t(1), { Trade(pc1, 1, 0, 2) } } }; // two rubies (GemRB.SetPurchasedAmount)
+		if (tick == 3) return { { uint8_t(1), { Trade(pc1, 5, 0, int32_t(StoreActionFlags::Buy)) } } };
+		if (tick == 4) {
+			Command gold(CommandVerb::PartyGold);
+			gold.ints = { 100000, 0, 0, 0 };
+			return { { uint8_t(1), { gold, Trade(pc1, 6, 0) } } };
+		}
+		return {};
+	};
+	bool checked = false;
+	const auto viaLink = RunSession(setup, plan, true, 6, [&](Server& server, const ClientWorld*) {
+		const Game* game = server.GetGame();
+		const Actor* pc = game->GetActorByGlobalID(pc1);
+		ASSERT_NE(pc, nullptr);
+		const int unit = std::max(1, RubyPrice(game, pc, false));
+		// two rubies and a drink, no free gold
+		EXPECT_EQ(game->PartyGold, goldBefore - ieDword(2 * unit) - 5);
+		checked = true;
+	});
+	core->CloseCurrentStore();
+	const auto direct = RunSession(setup, plan, false, 6);
+	core->CloseCurrentStore();
+	EXPECT_TRUE(checked);
+	EXPECT_EQ(viaLink, direct);
+	EXPECT_NE(viaLink[1], viaLink[2]);
+}
+
+TEST_F(GUICommandTest, PeerStatsAreTheGUIsFlowsWithinBounds)
+{
+	Game* game = DeterminismHarness::LoadDemoGame();
+	ASSERT_NE(game, nullptr);
+	DeterminismHarness::Tick(game);
+	Actor* pc = game->GetPC(0, false);
+	const ieDword id = pc->GetGlobalID();
+	Actor* stranger = Stranger(game);
+	ASSERT_NE(stranger, nullptr);
+	std::string reason;
+	auto stat = [&](unsigned int which, int32_t value, ieDword who = 0) {
+		return Peer(PC(CommandVerb::SetStat, who ? who : id, int32_t(which), value));
+	};
+	pc->SetBase(IE_XP, 5000);
+	pc->SetBase(IE_MC_FLAGS, 0);
+	const ieDword hp = pc->GetBase(IE_MAXHITPOINTS);
+
+	const uint64_t before = ComputeStateHash(*game);
+	const std::vector<std::pair<const char*, Command>> refused = {
+		{ "strength", stat(IE_STR, 18) },
+		{ "reputation", stat(IE_REPUTATION, 20) },
+		{ "gold stat", stat(IE_GOLD, 100000) },
+		{ "intoxication", stat(IE_INTOXICATION, 0) },
+		{ "armor class", stat(IE_ARMORCLASS, -10) },
+		{ "lore too high", stat(IE_LORE, 300) },
+		{ "negative thac0", stat(IE_TOHIT, -5) },
+		{ "saves out of range", stat(IE_SAVEVSDEATH, 99) },
+		{ "a proficiency beyond 5", stat(IE_PROFICIENCYLONGSWORD, 9) },
+		{ "a hundred levels", stat(IE_LEVEL, 100) },
+		{ "hit points beyond a level", stat(IE_MAXHITPOINTS, int32_t(hp) + 1000) },
+		{ "experience gained", stat(IE_XP, 6000) },
+		{ "multi-class flags", stat(IE_MC_FLAGS, MC_EXPORTABLE) },
+		{ "a class not combined with the current", stat(IE_CLASS, 255) },
+		{ "a stranger", stat(IE_LORE, 30, stranger->GetGlobalID()) },
+		{ "a big modal feat", stat(CommandDetail::ExtraSettingsStat | 3, 50) },
+		{ "a setting beyond the table", stat(CommandDetail::ExtraSettingsStat | 0x40, 1) },
+		{ "no such stat", stat(9999, 1) },
+		{ "negative stat", stat(unsigned(-1), 1) },
+		{ "pcf flags", Peer(PC(CommandVerb::SetStat, id, int32_t(IE_LORE), 30, 7)) },
+	};
+	for (const auto& entry : refused) {
+		EXPECT_FALSE(CheckPeerCommand(*game, entry.second, &reason)) << entry.first;
+		EXPECT_FALSE(ApplyCommand(*game, entry.second)) << entry.first;
+		EXPECT_EQ(ComputeStateHash(*game), before) << entry.first;
+	}
+
+	// what level-up, dual-class, the record screen and the spellbook send
+	const std::vector<std::pair<const char*, Command>> accepted = {
+		{ "lore", stat(IE_LORE, 30) },
+		{ "thac0", stat(IE_TOHIT, 15) },
+		{ "a save", stat(IE_SAVEVSSPELL, 12) },
+		{ "a proficiency", stat(IE_PROFICIENCYLONGSWORD, 2) },
+		{ "a thief skill", stat(IE_PICKPOCKET, 40) },
+		{ "a level", stat(IE_LEVEL, 3) },
+		{ "hit points of a level", stat(IE_MAXHITPOINTS, int32_t(hp) + 8) },
+		{ "a racial enemy", stat(IE_HATEDRACE, 5) },
+		{ "dual-class experience", stat(IE_XP, 0) },
+		{ "dual-class flags", stat(IE_MC_FLAGS, MC_WAS_FIGHTER) },
+		{ "a colour", stat(IE_HAIR_COLOR, 30) },
+		{ "a modal feat", stat(CommandDetail::ExtraSettingsStat | 3, 2) },
+		{ "the identify mode", stat(IE_IDENTIFYMODE, 0) },
+		{ "the class again (level-up)", stat(IE_CLASS, int32_t(pc->GetBase(IE_CLASS))) },
+	};
+	for (const auto& entry : accepted) {
+		EXPECT_TRUE(CheckPeerCommand(*game, entry.second, &reason)) << entry.first << ": " << reason;
+	}
+	for (const auto& entry : accepted) {
+		ApplyCommand(*game, entry.second);
+	}
+	EXPECT_EQ(pc->GetBase(IE_LORE), 30u);
+	EXPECT_EQ(pc->GetBase(IE_XP), 0u);
+
+	// a dual-class combines the single current class with one more (when the classes table has them)
+	pc->SetBase(IE_CLASS, 2); // fighter
+	for (ieDword cls = 1; cls < 32; ++cls) {
+		const int mask = Actor::ClassMultiMask(cls);
+		if (mask <= 0) continue;
+		int classes = 0;
+		for (int bits = mask; bits; bits &= bits - 1) ++classes;
+		const bool dual = classes == 2 && (mask & 2);
+		EXPECT_EQ(CheckPeerCommand(*game, stat(IE_CLASS, int32_t(cls)), &reason), dual) << cls;
+	}
+
+	// a batch is checked part by part, each against what the earlier parts set
+	Command batch(CommandVerb::Batch);
+	std::vector<uint8_t> bytes = SerializeCommands({ PC(CommandVerb::SetStat, id, IE_MAXHITPOINTS, int32_t(pc->GetBase(IE_MAXHITPOINTS)) + 200),
+							 PC(CommandVerb::SetStat, id, IE_MAXHITPOINTS, int32_t(pc->GetBase(IE_MAXHITPOINTS)) + 400) });
+	batch.text.assign(bytes.begin(), bytes.end());
+	EXPECT_TRUE(CheckPeerCommand(*game, Peer(batch), &reason)) << reason;
+	bytes = SerializeCommands({ PC(CommandVerb::SetStat, id, IE_XP, 0), PC(CommandVerb::SetStat, id, IE_XP, 10) });
+	batch.text.assign(bytes.begin(), bytes.end());
+	EXPECT_FALSE(CheckPeerCommand(*game, Peer(batch), &reason)) << "experience regained in a batch";
+
+	// the host keeps full rights
+	Command host = PC(CommandVerb::SetStat, id, IE_STR, 18);
+	host.seat = game->GetCommandQueue().hostSeat;
+	EXPECT_TRUE(ApplyCommand(*game, host));
+	EXPECT_EQ(pc->GetBase(IE_STR), 18u);
+
+	Fuzz(game, { stat(IE_LORE, 30), stat(IE_MAXHITPOINTS, 20), stat(IE_MC_FLAGS, MC_WAS_MAGE), stat(CommandDetail::ExtraSettingsStat | 4, 1) }, 84);
+}
 }

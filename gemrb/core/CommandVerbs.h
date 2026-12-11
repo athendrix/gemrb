@@ -9,11 +9,15 @@
 #define COMMANDVERBS_H
 
 #include "Command.h"
+#include "Store.h"
+
+#include <array>
 
 namespace GemRB {
 
 class Actor;
 class Game;
+class Item;
 class Scriptable;
 
 namespace CommandDetail {
@@ -48,6 +52,28 @@ namespace CommandDetail {
 	void CloseBags(Game& game, const ResRef& store);
 	/** StoreItem from a peer: the open store and the seat's own right-hand bag only. */
 	bool CheckPeerStoreItem(const Game& game, const Command& cmd, std::string* reason);
+
+	// the store rules the server applies (GUISTORE.py's, moved so that peers cannot set the prices)
+	constexpr size_t StoreButtonCount = 7;
+	using StoreButtonList = std::array<StoreActionType, StoreButtonCount>;
+	/** The store window's buttons for a store type, in order (Optional ones depend on the store's flags). */
+	GEM_EXPORT const StoreButtonList& StoreButtons(StoreType type);
+	/** The store flag that enables an optional button. */
+	GEM_EXPORT StoreActionFlags StoreButtonBit(StoreActionType action);
+	/** Whether the store's window offers action (a button of its type that its flags allow). */
+	GEM_EXPORT bool StoreOffers(const Store& store, StoreActionType action);
+	/**
+	 * GemRB.IsValidStoreItem: what may be done with an item; type 0 is actor's GUI inventory
+	 * slot, 1 the store's item, 2 the right-hand store's (rhstore) item. None if there is no item.
+	 */
+	GEM_EXPORT StoreActionFlags StoreItemActions(const Store& store, const Store* rhstore, const Actor& actor, int slot, int type);
+	/**
+	 * GUISTORE.GetRealPrice: what one item (usages: its first charge counter) costs when the
+	 * store sells it, or fetches when the store buys it (storeBuys), bartered by the party.
+	 */
+	GEM_EXPORT int StoreItemPrice(const Game& game, const Store& store, const Actor& actor, const Item& item, ieWord usages, bool storeBuys);
+	/** GUISTORE.GetRealCurePrice: the price of the store's cure for patient; -1 if there is no such cure. */
+	GEM_EXPORT int StoreCurePrice(const Store& store, size_t cure, const Actor& patient);
 
 	// CommandGame.cpp
 	/** JournalEntry from a peer: a valid note, section, chapter and feedback; strrefs are host only. */

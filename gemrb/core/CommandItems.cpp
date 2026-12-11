@@ -8,6 +8,7 @@
 // seat (Game::GetHeldItem); the GUI's dragged item only shows the local seat's. Feedback strings
 // and sounds are presentation: only the issuing machine shows them.
 
+#include "ie_feats.h"
 #include "ie_stats.h"
 
 #include "CommandVerbs.h"
@@ -25,6 +26,9 @@
 #include "Logging/Logging.h"
 #include "Scriptable/Actor.h"
 #include "Scriptable/Container.h"
+
+#include <algorithm>
+#include <limits>
 
 namespace GemRB {
 namespace CommandDetail {
@@ -209,7 +213,7 @@ namespace CommandDetail {
 			return false;
 		}
 
-		int SellBetweenStores(STOItem* si, StoreActionFlags action, Store* store)
+		int SellBetweenStores(STOItem* si, StoreActionFlags action, Store* store, int* moved = nullptr)
 		{
 			CREItem ci(si);
 			ci.Flags &= ~IE_INV_ITEM_SELECTED;
@@ -231,6 +235,7 @@ namespace CommandDetail {
 				}
 				si->PurchasedAmount--;
 				store->AddItem(&ci);
+				if (moved) ++*moved;
 			}
 			return ASI_SUCCESS;
 		}
@@ -266,7 +271,8 @@ namespace CommandDetail {
 			}
 		}
 
-		int ChangeStoreItem(const Game& game, const Command& cmd, Store* store, Store* rhstore, int slot, Actor* actor, StoreActionFlags action)
+		// moved (if given) counts the items that changed hands
+		int ChangeStoreItem(const Game& game, const Command& cmd, Store* store, Store* rhstore, int slot, Actor* actor, StoreActionFlags action, int* moved = nullptr)
 		{
 			switch (action) {
 				case StoreActionFlags::Steal:
@@ -278,6 +284,7 @@ namespace CommandDetail {
 						if (action == StoreActionFlags::Steal) {
 							si->PurchasedAmount = 1;
 						}
+						const ieWord wanted = si->PurchasedAmount;
 						if (!rhstore) {
 							//the amount of items is stored in si->PurchasedAmount
 							//it will adjust AmountInStock/PurchasedAmount
@@ -285,6 +292,7 @@ namespace CommandDetail {
 						} else {
 							SellBetweenStores(si, action, rhstore);
 						}
+						if (moved) *moved = wanted - si->PurchasedAmount;
 						if (si->PurchasedAmount) {
 							//was not able to buy it due to lack of space
 							return ASI_FAILED;
@@ -323,7 +331,7 @@ namespace CommandDetail {
 						if (rhstore) {
 							STOItem* si = rhstore->GetItem(slot, true);
 							if (!si) return ASI_FAILED;
-							int res = SellBetweenStores(si, action, store);
+							int res = SellBetweenStores(si, action, store, moved);
 							//if no item remained, remove it
 							if (si->AmountInStock) {
 								si->Flags &= ~IE_INV_ITEM_SELECTED;
@@ -343,6 +351,7 @@ namespace CommandDetail {
 							store->AddItem(si);
 						}
 						delete si;
+						if (moved) *moved = 1;
 						return ASI_SUCCESS;
 					}
 				default:
@@ -605,17 +614,370 @@ namespace CommandDetail {
 		return 1;
 	}
 
-	// a temple donation: the reputation it buys (reputatio.2da), as GemRB.IncreaseReputation
-	// (the gold is a separate PartyGold command, as the GUI pays)
+	// the store window's buttons per store type (GemRB.GetStore's StoreButtons)
+	const StoreButtonList& StoreButtons(StoreType type)
+	{
+		static const EnumArray<StoreType, StoreButtonList> buttons {
+			StoreButtonList { // store
+					  StoreActionType::BuySell,
+					  StoreActionType::Identify | StoreActionType::Optional,
+					  StoreActionType::Steal | StoreActionType::Optional,
+					  StoreActionType::Donate | StoreActionType::Optional,
+					  StoreActionType::Cure | StoreActionType::Optional,
+					  StoreActionType::Drink | StoreActionType::Optional,
+					  StoreActionType::RoomRent | StoreActionType::Optional },
+			StoreButtonList { // tavern
+					  StoreActionType::Drink,
+					  StoreActionType::BuySell | StoreActionType::Optional,
+					  StoreActionType::Identify | StoreActionType::Optional,
+					  StoreActionType::Steal | StoreActionType::Optional,
+					  StoreActionType::Donate | StoreActionType::Optional,
+					  StoreActionType::Cure | StoreActionType::Optional,
+					  StoreActionType::RoomRent | StoreActionType::Optional },
+			StoreButtonList { // inn
+					  StoreActionType::RoomRent,
+					  StoreActionType::BuySell | StoreActionType::Optional,
+					  StoreActionType::Drink | StoreActionType::Optional,
+					  StoreActionType::Steal | StoreActionType::Optional,
+					  StoreActionType::Identify | StoreActionType::Optional,
+					  StoreActionType::Donate | StoreActionType::Optional,
+					  StoreActionType::Cure | StoreActionType::Optional },
+			StoreButtonList { // temple
+					  StoreActionType::Cure,
+					  StoreActionType::Donate | StoreActionType::Optional,
+					  StoreActionType::BuySell | StoreActionType::Optional,
+					  StoreActionType::Identify | StoreActionType::Optional,
+					  StoreActionType::Steal | StoreActionType::Optional,
+					  StoreActionType::Drink | StoreActionType::Optional,
+					  StoreActionType::RoomRent | StoreActionType::Optional },
+			StoreButtonList { // iwd container
+					  StoreActionType::BuySell,
+					  StoreActionType::None, StoreActionType::None, StoreActionType::None, StoreActionType::None, StoreActionType::None, StoreActionType::None },
+			StoreButtonList { // no need to steal from your own container (original engine had STEAL instead of DRINK)
+					  StoreActionType::BuySell,
+					  StoreActionType::Identify | StoreActionType::Optional,
+					  StoreActionType::Drink | StoreActionType::Optional,
+					  StoreActionType::Cure | StoreActionType::Optional,
+					  StoreActionType::None, StoreActionType::None, StoreActionType::None },
+			StoreButtonList { // gemrb specific store type: (temple 2), added steal, removed identify
+					  StoreActionType::BuySell,
+					  StoreActionType::Steal | StoreActionType::Optional,
+					  StoreActionType::Donate | StoreActionType::Optional,
+					  StoreActionType::Cure | StoreActionType::Optional,
+					  StoreActionType::None, StoreActionType::None, StoreActionType::None }
+		};
+		return buttons[std::min(type, StoreType::Bag)];
+	}
+
+	StoreActionFlags StoreButtonBit(StoreActionType action)
+	{
+		// buy/sell, identify, steal, cure, donate, drink, rent
+		static const EnumArray<StoreActionType, StoreActionFlags> bits { StoreActionFlags::Buy | StoreActionFlags::Sell, StoreActionFlags::ID, StoreActionFlags::Steal,
+										 StoreActionFlags::Cure, StoreActionFlags::Donate, StoreActionFlags::Drink, StoreActionFlags::Rent };
+		action &= ~StoreActionType::Optional;
+		if (action >= StoreActionType::count) return StoreActionFlags::None;
+		return bits[action];
+	}
+
+	bool StoreOffers(const Store& store, StoreActionType action)
+	{
+		for (StoreActionType button : StoreButtons(store.Type)) {
+			const bool optional = bool(button & StoreActionType::Optional);
+			button &= ~StoreActionType::Optional;
+			if (button != action) continue;
+			return !optional || bool(store.Flags & StoreButtonBit(button));
+		}
+		return false;
+	}
+
+	StoreActionFlags StoreItemActions(const Store& store, const Store* rhstore, const Actor& actor, int slot, int type)
+	{
+		ResRef itemRef;
+		ieDword flags;
+		if (type) {
+			const Store* from = type == 2 ? rhstore : &store;
+			const STOItem* si = from && slot >= 0 ? from->GetItem(unsigned(slot), true) : nullptr;
+			if (!si) return StoreActionFlags::None;
+			itemRef = si->ItemResRef;
+			flags = si->Flags;
+		} else {
+			const CREItem* si = ValidGUISlot(slot) ? actor.inventory.GetSlotItem(core->QuerySlot(slot)) : nullptr;
+			if (!si) return StoreActionFlags::None;
+			itemRef = si->ItemResRef;
+			flags = si->Flags;
+		}
+		const Item* item = gamedata->GetItem(itemRef, true);
+		if (!item) return StoreActionFlags::None;
+
+		StoreActionFlags ret = store.AcceptableItemType(item->ItemType, flags, type == 0 || type == 2);
+		if (actor.GetBase(IE_PICKPOCKET) <= 0) {
+			ret &= ~StoreActionFlags::Steal;
+		}
+		// no bag into itself
+		if (itemRef == store.Name) {
+			ret &= ~StoreActionFlags::Sell;
+		}
+		// reports the selection too
+		if (flags & IE_INV_ITEM_SELECTED) {
+			ret |= StoreActionFlags::Select;
+		}
+		// no overstuffed bags
+		if (store.Capacity && store.Capacity <= store.GetRealStockSize()) {
+			ret = (ret | StoreActionFlags::Capacity) & ~StoreActionFlags::Sell;
+		}
+		// buying into a bag respects the bag's limits
+		if (rhstore && type != 0) {
+			StoreActionFlags accept = rhstore->AcceptableItemType(item->ItemType, flags, true);
+			if (!(accept & StoreActionFlags::Sell)) {
+				ret &= ~StoreActionFlags::Buy;
+			}
+			if (!(accept & StoreActionFlags::Buy)) {
+				ret &= ~StoreActionFlags::Sell;
+			}
+			if (rhstore->Capacity && rhstore->Capacity <= rhstore->GetRealStockSize()) {
+				ret = (ret | StoreActionFlags::Capacity) & ~StoreActionFlags::Buy;
+			}
+		}
+		gamedata->FreeItem(item, itemRef, false);
+		return ret;
+	}
+
+	static int64_t FloorDiv(int64_t a, int64_t b)
+	{
+		int64_t q = a / b;
+		if ((a % b != 0) && ((a < 0) != (b < 0))) --q;
+		return q;
+	}
+
+	int StoreItemPrice(const Game& game, const Store& store, const Actor& actor, const Item& item, ieWord usages, bool storeBuys)
+	{
+		int64_t price = item.Price;
+		if (item.MaxStackAmount > 1) {
+			price *= usages;
+		} else if (!item.extHeaders.empty() && item.extHeaders.back().Charges > 0) {
+			price = FloorDiv(price * usages, item.extHeaders.back().Charges);
+		}
+
+		// the store's markup, in percent
+		int64_t mod;
+		const bool mercantile = actor.GetFeat(Feat::MercantileBackground) != 0;
+		if (storeBuys) {
+			mod = int64_t(store.BuyMarkup) + (mercantile ? 5 : 0);
+			// depreciation: each one in stock lowers the offer (not for jewelry), down to 20 %
+			unsigned int found = store.FindItem(item.Name, false);
+			const STOItem* si = found == unsigned(-1) ? nullptr : store.GetItem(found, true);
+			int64_t count = si && si->InfiniteSupply != -1 ? si->AmountInStock : 0;
+			if (count) {
+				AutoTable types = gamedata->LoadTable("itemtype");
+				if (types) {
+					for (const char* jewelry : { "GEM", "RING", "AMULET" }) {
+						if (types->GetRowIndex(TableMgr::key_t(jewelry)) == item.ItemType) count = 0;
+					}
+				}
+				mod -= count * int64_t(store.DepreciationRate);
+				mod = std::max<int64_t>(mod, 20);
+			}
+		} else {
+			mod = int64_t(store.SellMarkup) - (mercantile ? 5 : 0);
+			// the charisma of the party's best talker (the first one with the highest)
+			int charisma = 0;
+			const Actor* talker = &actor;
+			for (int i = 1; i <= game.GetPartySize(false); ++i) {
+				const Actor* pc = game.FindPC(unsigned(i));
+				if (pc && int(pc->GetStat(IE_CHR)) > charisma) {
+					charisma = int(pc->GetStat(IE_CHR));
+					talker = pc;
+				}
+			}
+			mod += core->GetCharismaBonus(int(talker->GetStat(IE_CHR)) - 1, 0);
+			// the reputation (not in iwd2 and pst)
+			if (!core->HasFeature(GFFlags::RULES_3ED) && !core->HasFeature(GFFlags::PST_STATE_FLAGS) && !(store.Flags & StoreActionFlags::NoRepAdj)) {
+				AutoTable repmod = gamedata->LoadTable("repmodst");
+				if (repmod) {
+					const int column = int(game.Reputation / 10) - 1;
+					mod = FloorDiv(mod * repmod->QueryFieldSigned<int>(0, TableMgr::index_t(column)), 100);
+				}
+			}
+		}
+
+		int64_t effective = FloorDiv(price * mod, 100);
+		// even 1 gp items are worth 1 gp
+		if (effective == 0 && item.Price > 0) effective = 1;
+		return int(std::max<int64_t>(std::min<int64_t>(effective, std::numeric_limits<int>::max()), std::numeric_limits<int>::min()));
+	}
+
+	int StoreCurePrice(const Store& store, size_t cure, const Actor& patient)
+	{
+		const STOCure* entry = cure < store.cures.size() ? store.cures[cure] : nullptr;
+		if (!entry) return -1;
+		const bool raise = entry->CureResRef == ResRef("sppr504");
+		const bool resurrect = entry->CureResRef == ResRef("sppr712");
+		if (raise || resurrect) {
+			AutoTable prices = gamedata->LoadTable("raisdead");
+			if (prices) {
+				int raising = prices->QueryFieldSigned<int>(fmt::format("{}", patient.GetStat(IE_CLASSLEVELSUM)), "VALUE");
+				return resurrect ? int(FloorDiv(150 * int64_t(raising), 100)) : raising;
+			}
+		}
+		return int(entry->Price);
+	}
+
+	// a donation of donation gold: the reputation it buys (reputatio.2da), as GemRB.IncreaseReputation
 	static int DonationIncrease(int donation)
 	{
 		if (donation < 0 || gamedata->GetReputationMod(8) > donation) return 0;
 		return gamedata->GetReputationMod(4);
 	}
 
+	static bool Pay(Game& game, int64_t price)
+	{
+		if (price < 0 || price > int64_t(game.PartyGold)) return false;
+		game.PartyGold -= ieDword(price);
+		return true;
+	}
+
+	// the actor's GUI inventory slots (GemRB.GetSlots (pc, SLOT_INVENTORY)) with a selected item
+	static std::vector<int> SelectedInventorySlots(const Actor* actor)
+	{
+		std::vector<int> slots;
+		for (int i = 0; i < int(core->SlotTypes); ++i) {
+			int id = core->QuerySlot(i);
+			if ((core->QuerySlotType(id) & SLOT_INVENTORY) != SLOT_INVENTORY) continue;
+			const CREItem* item = actor->inventory.GetSlotItem(id);
+			if (item && (item->Flags & IE_INV_ITEM_SELECTED)) slots.push_back(i);
+		}
+		return slots;
+	}
+
+	static int ItemPrice(const Game& game, const Store* store, const Actor* actor, const ResRef& itemRef, ieWord usages, bool storeBuys)
+	{
+		const Item* item = gamedata->GetItem(itemRef, true);
+		if (!item) return 0;
+		int price = StoreItemPrice(game, *store, *actor, *item, usages, storeBuys);
+		gamedata->FreeItem(item, itemRef, false);
+		return price;
+	}
+
+	// a failed theft: the owner notices (GemRB.StealFailed)
+	static int StealFailed(Game& game, const Store* store, Actor* actor)
+	{
+		Map* map = actor->GetCurrentArea();
+		Actor* owner = map ? map->GetActorByGlobalID(store->GetOwnerID()) : nullptr;
+		if (!owner) owner = game.GetActorByGlobalID(store->GetOwnerID());
+		if (!owner) {
+			Log(WARNING, "Command", "No owner found!");
+			return ASI_FAILED;
+		}
+		// apply the reputation penalty
+		int repmod = gamedata->GetReputationMod(2);
+		if (repmod) {
+			game.SetReputation(game.Reputation + repmod);
+		}
+		if (core->HasFeature(GFFlags::STEAL_IS_ATTACK)) {
+			owner->AttackedBy(actor);
+		}
+		owner->AddTrigger(TriggerEntry(trigger_stealfailed, actor->GetGlobalID()));
+		return ASI_SUCCESS;
+	}
+
+	// GUISTORE's buy, sell, identify and steal buttons, priced here
+	static int Trade(Game& game, const Command& cmd, Store* store, Store* rhstore, Actor* actor, bool& applied)
+	{
+		const auto action = static_cast<StoreActionFlags>(cmd.ints[1]);
+		switch (action) {
+			case StoreActionFlags::Buy:
+				{
+					if (!StoreOffers(*store, StoreActionType::BuySell)) return ASI_FAILED;
+					// the selected store items, the last first (a sold out one is removed)
+					std::vector<std::pair<unsigned int, int>> picks;
+					int64_t total = 0;
+					for (unsigned int i = store->GetRealStockSize(); i-- > 0;) {
+						const STOItem* si = store->GetItem(i, true);
+						if (!si || !(si->Flags & IE_INV_ITEM_SELECTED) || !si->PurchasedAmount) continue;
+						if (!bool(StoreItemActions(*store, rhstore, *actor, int(i), 1) & StoreActionFlags::Buy)) continue;
+						int unit = std::max(1, ItemPrice(game, store, actor, si->ItemResRef, si->Usages[0], false));
+						total += int64_t(unit) * si->PurchasedAmount;
+						picks.emplace_back(i, unit);
+					}
+					if (picks.empty() || total > int64_t(game.PartyGold)) return ASI_FAILED;
+					applied = true;
+					int res = ASI_FAILED;
+					for (const auto& pick : picks) {
+						int moved = 0;
+						if (ChangeStoreItem(game, cmd, store, rhstore, int(pick.first), actor, action, &moved) == ASI_SUCCESS) res = ASI_SUCCESS;
+						Pay(game, int64_t(pick.second) * moved);
+					}
+					return res;
+				}
+			case StoreActionFlags::Sell:
+				{
+					if (!StoreOffers(*store, StoreActionType::BuySell)) return ASI_FAILED;
+					// priced before anything is sold (the stock changes the offers)
+					std::vector<std::pair<int, int64_t>> picks;
+					if (rhstore) {
+						for (unsigned int i = rhstore->GetRealStockSize(); i-- > 0;) {
+							const STOItem* si = rhstore->GetItem(i, true);
+							if (!si || !(si->Flags & IE_INV_ITEM_SELECTED)) continue;
+							StoreActionFlags valid = StoreItemActions(*store, rhstore, *actor, int(i), 2);
+							if (!bool(valid & StoreActionFlags::Sell)) continue;
+							int unit = bool(valid & StoreActionFlags::ID) ? 1 : ItemPrice(game, store, actor, si->ItemResRef, si->Usages[0], true);
+							picks.emplace_back(int(i), unit);
+						}
+					} else {
+						for (int slot : SelectedInventorySlots(actor)) {
+							StoreActionFlags valid = StoreItemActions(*store, rhstore, *actor, slot, 0);
+							if (!bool(valid & StoreActionFlags::Sell)) continue;
+							const CREItem* si = actor->inventory.GetSlotItem(core->QuerySlot(slot));
+							int price = bool(valid & StoreActionFlags::ID) ? 1 : ItemPrice(game, store, actor, si->ItemResRef, si->Usages[0], true);
+							picks.emplace_back(slot, price);
+						}
+					}
+					applied = !picks.empty();
+					int res = ASI_FAILED;
+					for (const auto& pick : picks) {
+						int moved = 0;
+						if (ChangeStoreItem(game, cmd, store, rhstore, pick.first, actor, action, &moved) == ASI_SUCCESS) res = ASI_SUCCESS;
+						const int64_t earned = std::max<int64_t>(0, pick.second * moved);
+						game.PartyGold = ieDword(std::min<int64_t>(int64_t(game.PartyGold) + earned, std::numeric_limits<ieDword>::max()));
+					}
+					return res;
+				}
+			case StoreActionFlags::ID:
+				{
+					if (!StoreOffers(*store, StoreActionType::Identify)) return ASI_FAILED;
+					std::vector<int> picks;
+					for (int slot : SelectedInventorySlots(actor)) {
+						if (bool(StoreItemActions(*store, nullptr, *actor, slot, 0) & StoreActionFlags::ID)) picks.push_back(slot);
+					}
+					if (picks.empty() || !Pay(game, int64_t(store->IDPrice) * int64_t(picks.size()))) return ASI_FAILED;
+					applied = true;
+					for (int slot : picks) {
+						ChangeStoreItem(game, cmd, store, nullptr, slot, actor, action);
+					}
+					return ASI_SUCCESS;
+				}
+			case StoreActionFlags::Steal:
+				{
+					if (!StoreOffers(*store, StoreActionType::Steal)) return ASI_FAILED;
+					if (!bool(StoreItemActions(*store, rhstore, *actor, cmd.ints[0], 1) & StoreActionFlags::Steal)) return ASI_FAILED;
+					// a percentage check: difficulty 0 and skill 50 succeeds half the time
+					int difficulty = core->Roll(1, 100, store->StealFailureChance);
+					applied = true;
+					if (int(actor->GetStat(IE_PICKPOCKET)) > difficulty) {
+						return ChangeStoreItem(game, cmd, store, rhstore, cmd.ints[0], actor, action) == ASI_SUCCESS ? ASI_SUCCESS : ASI_PARTIAL;
+					}
+					StealFailed(game, store, actor);
+					return ASI_FAILED;
+				}
+			default:
+				return ASI_FAILED;
+		}
+	}
+
 	int ApplyStoreItem(Game& game, const Command& cmd, bool& applied)
 	{
-		if (cmd.ints[3] == 4) { // a donation (GemRB.IncreaseReputation)
+		if (cmd.ints[3] == 4) { // a donation (GemRB.IncreaseReputation); the party pays it
+			if (cmd.ints[0] < 0 || !Pay(game, cmd.ints[0])) return 0;
 			const int increase = DonationIncrease(cmd.ints[0]);
 			if (increase) game.SetReputation(ieDword(int(game.Reputation) + increase));
 			applied = true;
@@ -658,32 +1020,14 @@ namespace CommandDetail {
 					break;
 				}
 			case 2: // StealFailed
+				if (!actor) return ASI_FAILED;
+				res = StealFailed(game, store, actor);
+				break;
+			case 3: // one of the store's cures on actors[0] (GemRB.ApplySpell from the temple window), paid
 				{
-					if (!actor) return ASI_FAILED;
-					Map* map = actor->GetCurrentArea();
-					Actor* owner = map ? map->GetActorByGlobalID(store->GetOwnerID()) : nullptr;
-					if (!owner) owner = game.GetActorByGlobalID(store->GetOwnerID());
-					if (!owner) {
-						Log(WARNING, "Command", "No owner found!");
-						return ASI_FAILED;
-					}
-					// apply the reputation penalty
-					int repmod = gamedata->GetReputationMod(2);
-					if (repmod) {
-						game.SetReputation(game.Reputation + repmod);
-					}
-					if (core->HasFeature(GFFlags::STEAL_IS_ATTACK)) {
-						owner->AttackedBy(actor);
-					}
-					owner->AddTrigger(TriggerEntry(trigger_stealfailed, actor->GetGlobalID()));
-					res = ASI_SUCCESS;
-					break;
-				}
-			case 3: // one of the store's cures on actors[0] (GemRB.ApplySpell from the temple window)
-				{
-					if (!actor || cmd.ints[0] < 0 || size_t(cmd.ints[0]) >= store->cures.size() || !store->cures[size_t(cmd.ints[0])]) {
-						return ASI_FAILED;
-					}
+					if (!actor || cmd.ints[0] < 0 || !StoreOffers(*store, StoreActionType::Cure)) return ASI_FAILED;
+					const int price = StoreCurePrice(*store, size_t(cmd.ints[0]), *actor);
+					if (price < 0 || !Pay(game, price)) return ASI_FAILED;
 					// cast by the store's owner (ints[1] = 1) when there is one, else by the patient
 					Scriptable* caster = actor;
 					if (cmd.ints[1]) {
@@ -693,6 +1037,26 @@ namespace CommandDetail {
 						if (owner) caster = owner;
 					}
 					core->ApplySpell(store->cures[size_t(cmd.ints[0])]->CureResRef, actor, caster, 0);
+					res = ASI_SUCCESS;
+					break;
+				}
+			case 5: // a trade (StoreActionFlags ints[1]: the selection bought, sold or identified, or store item ints[0] stolen)
+				if (!actor) return ASI_FAILED;
+				return Trade(game, cmd, store, rhstore, actor, applied);
+			case 6: // drink ints[0] for actors[0] (the tavern's rumour window)
+				{
+					const STODrink* drink = cmd.ints[0] >= 0 && size_t(cmd.ints[0]) < store->drinks.size() ? store->drinks[size_t(cmd.ints[0])] : nullptr;
+					if (!actor || !drink || !StoreOffers(*store, StoreActionType::Drink)) return ASI_FAILED;
+					const ieDword intoxication = actor->GetBase(IE_INTOXICATION);
+					if (intoxication > 80 || !Pay(game, drink->Price)) return ASI_FAILED;
+					SetCreatureStat(actor, IE_INTOXICATION, intoxication + drink->Strength, true);
+					res = ASI_SUCCESS;
+					break;
+				}
+			case 7: // room ints[0] rented (the inn's window; the rest is a separate command)
+				{
+					if (cmd.ints[0] < 0 || cmd.ints[0] >= int(store->RoomPrices.size()) || !(store->AvailableRooms & (1u << cmd.ints[0]))) return ASI_FAILED;
+					if (!StoreOffers(*store, StoreActionType::RoomRent) || !Pay(game, store->RoomPrices[size_t(cmd.ints[0])])) return ASI_FAILED;
 					res = ASI_SUCCESS;
 					break;
 				}
@@ -716,7 +1080,7 @@ namespace CommandDetail {
 			case CommandVerb::ContainerItem:
 				return actor ? 1 : 0;
 			case CommandVerb::StoreItem:
-				if (cmd.ints[3] == 4) return DonationIncrease(cmd.ints[0]);
+				if (cmd.ints[3] == 4) return cmd.ints[0] >= 0 && ieDword(cmd.ints[0]) <= game.PartyGold ? DonationIncrease(cmd.ints[0]) : 0;
 				return gamedata->GetStore(cmd.resref) ? ASI_SUCCESS : ASI_FAILED;
 			default:
 				return 0;
@@ -825,9 +1189,13 @@ namespace CommandDetail {
 
 	bool CheckPeerStoreItem(const Game& game, const Command& cmd, std::string* reason)
 	{
-		if (cmd.ints[3] == 4) return true; // a donation needs no store
-		// the store the window shows, and the seat's own bag beside it
 		const Store* current = core->GetCurrentStore();
+		if (cmd.ints[3] == 4) { // a donation, at a temple's window
+			if (!current || !StoreOffers(*current, StoreActionType::Donate)) return Refuse(reason, "no store taking donations");
+			if (cmd.ints[0] < 0) return Refuse(reason, "negative donation");
+			return true;
+		}
+		// the store the window shows, and the seat's own bag beside it
 		if (!current || cmd.resref != current->Name) return Refuse(reason, "not the open store");
 		if (!cmd.text.empty()) {
 			const Game::OpenBag* bag = game.GetOpenBag(cmd.seat);
@@ -835,8 +1203,39 @@ namespace CommandDetail {
 				return Refuse(reason, "not the seat's open bag");
 			}
 		}
-		if (cmd.ints[3] < 0 || cmd.ints[3] > 4) return Refuse(reason, "store operation");
-		return true;
+		const bool needsActor = cmd.ints[3] == 0 || cmd.ints[3] == 3 || cmd.ints[3] == 5 || cmd.ints[3] == 6;
+		if (needsActor && (cmd.actors.size() != 1 || !FindCommandable(game, cmd.actors[0]))) return Refuse(reason, "no such commandable actor");
+		const auto action = static_cast<StoreActionFlags>(cmd.ints[1]);
+		switch (cmd.ints[3]) {
+			case 0:
+				// selecting is free; moving items without paying only between the seat's own bag and its owner
+				if (bool(action & StoreActionFlags::Select)) {
+					const StoreActionFlags what = action & ~StoreActionFlags::Select;
+					if (what != StoreActionFlags::Buy && what != StoreActionFlags::Sell && what != StoreActionFlags::ID && what != StoreActionFlags::Steal) {
+						return Refuse(reason, "store selection");
+					}
+					return true;
+				}
+				if (action == StoreActionFlags::Buy || action == StoreActionFlags::Sell) {
+					const Game::OpenBag* bag = game.GetOpenBag(cmd.seat);
+					if (bag && bag->inventory && bag->store == current->Name && bag->owner == cmd.actors[0]) return true;
+				}
+				return Refuse(reason, "unpaid trade (trades are priced by the server)");
+			case 1: // the amount selected
+			case 3: // a cure, paid
+			case 6: // a drink, paid
+			case 7: // a room, paid
+				return true;
+			case 5:
+				if (action != StoreActionFlags::Buy && action != StoreActionFlags::Sell && action != StoreActionFlags::ID && action != StoreActionFlags::Steal) {
+					return Refuse(reason, "trade action");
+				}
+				return true;
+			case 2:
+				return Refuse(reason, "the theft's roll is the server's");
+			default:
+				return Refuse(reason, "store operation");
+		}
 	}
 }
 }

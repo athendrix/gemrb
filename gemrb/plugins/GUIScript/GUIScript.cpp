@@ -7190,61 +7190,7 @@ returns it in a dictionary.\n\
 **See also:** [EnterStore](EnterStore.md), [GetStoreCure](GetStoreCure.md), [GetStoreDrink](GetStoreDrink.md), [GetRumour](GetRumour.md)\n\
 ");
 
-constexpr Py_ssize_t STORE_BUTTON_COUNT = 7;
-using StoreButtons = std::array<StoreActionType, STORE_BUTTON_COUNT>;
-static EnumArray<StoreType, StoreButtons> storebuttons {
-	StoreButtons { //store
-		       StoreActionType::BuySell,
-		       StoreActionType::Identify | StoreActionType::Optional,
-		       StoreActionType::Steal | StoreActionType::Optional,
-		       StoreActionType::Donate | StoreActionType::Optional,
-		       StoreActionType::Cure | StoreActionType::Optional,
-		       StoreActionType::Drink | StoreActionType::Optional,
-		       StoreActionType::RoomRent | StoreActionType::Optional },
-	StoreButtons { // tavern
-		       StoreActionType::Drink,
-		       StoreActionType::BuySell | StoreActionType::Optional,
-		       StoreActionType::Identify | StoreActionType::Optional,
-		       StoreActionType::Steal | StoreActionType::Optional,
-		       StoreActionType::Donate | StoreActionType::Optional,
-		       StoreActionType::Cure | StoreActionType::Optional,
-		       StoreActionType::RoomRent | StoreActionType::Optional },
-	StoreButtons { // inn
-		       StoreActionType::RoomRent,
-		       StoreActionType::BuySell | StoreActionType::Optional,
-		       StoreActionType::Drink | StoreActionType::Optional,
-		       StoreActionType::Steal | StoreActionType::Optional,
-		       StoreActionType::Identify | StoreActionType::Optional,
-		       StoreActionType::Donate | StoreActionType::Optional,
-		       StoreActionType::Cure | StoreActionType::Optional },
-	StoreButtons { // temple
-		       StoreActionType::Cure,
-		       StoreActionType::Donate | StoreActionType::Optional,
-		       StoreActionType::BuySell | StoreActionType::Optional,
-		       StoreActionType::Identify | StoreActionType::Optional,
-		       StoreActionType::Steal | StoreActionType::Optional,
-		       StoreActionType::Drink | StoreActionType::Optional,
-		       StoreActionType::RoomRent | StoreActionType::Optional },
-	StoreButtons { // iwd container
-		       StoreActionType::BuySell,
-		       StoreActionType::None, StoreActionType::None, StoreActionType::None, StoreActionType::None, StoreActionType::None, StoreActionType::None },
-	StoreButtons { // no need to steal from your own container (original engine had STEAL instead of DRINK)
-		       StoreActionType::BuySell,
-		       StoreActionType::Identify | StoreActionType::Optional,
-		       StoreActionType::Drink | StoreActionType::Optional,
-		       StoreActionType::Cure | StoreActionType::Optional,
-		       StoreActionType::None, StoreActionType::None, StoreActionType::None },
-	StoreButtons { // gemrb specific store type: (temple 2), added steal, removed identify
-		       StoreActionType::BuySell,
-		       StoreActionType::Steal | StoreActionType::Optional,
-		       StoreActionType::Donate | StoreActionType::Optional,
-		       StoreActionType::Cure | StoreActionType::Optional,
-		       StoreActionType::None, StoreActionType::None, StoreActionType::None }
-};
-
-//buy/sell, identify, steal, cure, donate, drink, rent
-static const EnumArray<StoreActionType, StoreActionFlags> storeBits { StoreActionFlags::Buy | StoreActionFlags::Sell, StoreActionFlags::ID, StoreActionFlags::Steal,
-								      StoreActionFlags::Cure, StoreActionFlags::Donate, StoreActionFlags::Drink, StoreActionFlags::Rent };
+constexpr Py_ssize_t STORE_BUTTON_COUNT = Py_ssize_t(CommandDetail::StoreButtonCount);
 
 static PyObject* GemRB_GetStore(PyObject* /*self*/, PyObject* args)
 {
@@ -7291,11 +7237,11 @@ static PyObject* GemRB_GetStore(PyObject* /*self*/, PyObject* args)
 
 	p = PyTuple_New(STORE_BUTTON_COUNT);
 	Py_ssize_t i = 0;
-	for (auto bit : storebuttons[store->Type]) {
+	for (auto bit : CommandDetail::StoreButtons(store->Type)) {
 		if (bool(bit & StoreActionType::Optional)) {
 			bit &= ~StoreActionType::Optional;
 			//check if the type was disabled
-			if (!(store->Flags & storeBits[bit])) {
+			if (!(store->Flags & CommandDetail::StoreButtonBit(bit))) {
 				continue;
 			}
 		} else if (bit == StoreActionType::None) {
@@ -7363,72 +7309,8 @@ static PyObject* GemRB_IsValidStoreItem(PyObject* /*self*/, PyObject* args)
 	if (!store) {
 		return RuntimeError("No current store!");
 	}
-
-	ResRef ItemResRef;
-	ieDword Flags;
-
-	if (type) {
-		const STOItem* si = nullptr;
-		if (type != 2) {
-			si = store->GetItem(Slot, true);
-		} else if (RightHandStore()) {
-			si = RightHandStore()->GetItem(Slot, true);
-		}
-		if (!si) {
-			return PyLong_FromLong(0);
-		}
-		ItemResRef = si->ItemResRef;
-		Flags = si->Flags;
-	} else {
-		const CREItem* si = actor->inventory.GetSlotItem(core->QuerySlot(Slot));
-		if (!si) {
-			return PyLong_FromLong(0);
-		}
-		ItemResRef = si->ItemResRef;
-		Flags = si->Flags;
-	}
-	const Item* item = gamedata->GetItem(ItemResRef, true);
-	if (!item) {
-		Log(ERROR, "GUIScript", "Invalid resource reference: {}", ItemResRef);
-		return PyLong_FromLong(0);
-	}
-
-	StoreActionFlags ret = store->AcceptableItemType(item->ItemType, Flags, type == 0 || type == 2);
-	if (actor->GetBase(IE_PICKPOCKET) <= 0) {
-		ret &= ~StoreActionFlags::Steal;
-	}
-
-	//don't allow putting a bag into itself
-	if (ItemResRef == store->Name) {
-		ret &= ~StoreActionFlags::Sell;
-	}
-	//this is a hack to report on selected items
-	if (Flags & IE_INV_ITEM_SELECTED) {
-		ret |= StoreActionFlags::Select;
-	}
-
-	//don't allow overstuffing bags
-	if (store->Capacity && store->Capacity <= store->GetRealStockSize()) {
-		ret = (ret | StoreActionFlags::Capacity) & ~StoreActionFlags::Sell;
-	}
-
-	//buying into bags respects bags' limitations
-	if (RightHandStore() && type != 0) {
-		StoreActionFlags accept = RightHandStore()->AcceptableItemType(item->ItemType, Flags, true);
-		if (!(accept & StoreActionFlags::Sell)) {
-			ret &= ~StoreActionFlags::Buy;
-		}
-		//probably won't happen in sane games, but doesn't hurt to check
-		if (!(accept & StoreActionFlags::Buy)) {
-			ret &= ~StoreActionFlags::Sell;
-		}
-
-		if (RightHandStore()->Capacity && RightHandStore()->Capacity <= RightHandStore()->GetRealStockSize()) {
-			ret = (ret | StoreActionFlags::Capacity) & ~StoreActionFlags::Buy;
-		}
-	}
-
-	gamedata->FreeItem(item, ItemResRef, false);
+	// the server's rules (CommandDetail::StoreItemActions), so the window shows what it allows
+	StoreActionFlags ret = CommandDetail::StoreItemActions(*store, RightHandStore(), *actor, Slot, type);
 	return PyLong_FromLong(under_t<StoreActionFlags>(ret));
 }
 
@@ -7561,6 +7443,85 @@ static PyObject* GemRB_ChangeStoreItem(PyObject* /*self*/, PyObject* args)
 	Command cmd = ActorCommand(CommandVerb::StoreItem, actor, slot, actint, 0, 0);
 	cmd.resref = store->Name;
 	if (RightHandStore()) cmd.text = RightHandStore()->Name.c_str();
+	return PyLong_FromLong(RunPlayerCommand(std::move(cmd)));
+}
+
+PyDoc_STRVAR(GemRB_StoreTrade__doc,
+	     "===== StoreTrade =====\n\
+\n\
+**Prototype:** GemRB.StoreTrade (PartyID, action[, index])\n\
+\n\
+**Description:** Buys or sells the selected items (the right-hand bag's, if \n\
+one is open), identifies the selected inventory items, or tries to steal the \n\
+store item index. The server prices the trade and pays it from the party gold; \n\
+the theft's roll is the server's too (a failed one is a StealFailed).\n\
+\n\
+**Parameters:**\n\
+  * PartyID - the PC's position in the party\n\
+  * action - SHOP_BUY, SHOP_SELL, SHOP_ID or SHOP_STEAL\n\
+  * index - the store item to steal\n\
+\n\
+**Return value:** 0 if nothing was traded (or the thief was caught), 1 if a \n\
+theft succeeded but there was no room, 2 on success\n\
+\n\
+**See also:** [ChangeStoreItem](ChangeStoreItem.md), [IsValidStoreItem](IsValidStoreItem.md)");
+
+static PyObject* GemRB_StoreTrade(PyObject* /*self*/, PyObject* args)
+{
+	int globalID;
+	int action;
+	int index = 0;
+	PARSE_ARGS(args, "ii|i", &globalID, &action, &index);
+	GET_GAME();
+	GET_ACTOR_GLOBAL();
+
+	const Store* store = core->GetCurrentStore();
+	if (!store) {
+		return RuntimeError("No current store!");
+	}
+
+	Command cmd = ActorCommand(CommandVerb::StoreItem, actor, index, action, 0, 5);
+	cmd.resref = store->Name;
+	if (RightHandStore()) cmd.text = RightHandStore()->Name.c_str();
+	return PyLong_FromLong(RunPlayerCommand(std::move(cmd)));
+}
+
+PyDoc_STRVAR(GemRB_StoreService__doc,
+	     "===== StoreService =====\n\
+\n\
+**Prototype:** GemRB.StoreService (PartyID, service, index)\n\
+\n\
+**Description:** Buys a drink (service 0) for the PC or rents a room \n\
+(service 1); the server takes the price from the party gold.\n\
+\n\
+**Parameters:**\n\
+  * PartyID - the PC's position in the party\n\
+  * service - 0 a drink, 1 a room\n\
+  * index - the drink's or the room's index\n\
+\n\
+**Return value:** 2 on success, else 0\n\
+\n\
+**See also:** [GetStoreDrink](GetStoreDrink.md), [RestParty](RestParty.md)");
+
+static PyObject* GemRB_StoreService(PyObject* /*self*/, PyObject* args)
+{
+	int globalID;
+	int service;
+	int index;
+	PARSE_ARGS(args, "iii", &globalID, &service, &index);
+	GET_GAME();
+	GET_ACTOR_GLOBAL();
+
+	const Store* store = core->GetCurrentStore();
+	if (!store) {
+		return RuntimeError("No current store!");
+	}
+	if (service != 0 && service != 1) {
+		return AttributeError(GemRB_StoreService__doc);
+	}
+
+	Command cmd = ActorCommand(CommandVerb::StoreItem, actor, index, 0, 0, service ? 7 : 6);
+	cmd.resref = store->Name;
 	return PyLong_FromLong(RunPlayerCommand(std::move(cmd)));
 }
 
@@ -12689,6 +12650,8 @@ static PyMethodDef GemRBMethods[] = {
 	METHOD(SpellCast, METH_VARARGS),
 	METHOD(TakeClassLevel5e, METH_VARARGS),
 	METHOD(StealFailed, METH_NOARGS),
+	METHOD(StoreService, METH_VARARGS),
+	METHOD(StoreTrade, METH_VARARGS),
 	METHOD(UnmemorizeSpell, METH_VARARGS),
 	METHOD(UpdateTooltipDelay, METH_VARARGS),
 	METHOD(UpdateVolume, METH_VARARGS),
