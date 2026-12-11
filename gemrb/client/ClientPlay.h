@@ -29,7 +29,10 @@ struct ClientOptions {
 	/**
 	 * "combat": the walking, attacking and pausing script of the cross-process check;
 	 * "dialogue": a party member talks to the demo's riddler and answers through the
-	 * dialogue window (the message window's options, the continue and end buttons).
+	 * dialogue window (the message window's options, the continue and end buttons);
+	 * "walk": a player's tap to walk and nothing else (no pause or unpause of its own, as a
+	 * player who just started the game): a party member must be seen walking, its mirror
+	 * where the server has it.
 	 */
 	std::string script;
 	/** Quit once a view this many ticks after the first one shown arrived (0: never). */
@@ -56,10 +59,13 @@ public:
 	/** Dialogue choices the script made through the dialogue window, and dialogues that closed. */
 	size_t DialogueChoices() const noexcept { return dialogueChoices; }
 	size_t DialoguesClosed() const noexcept { return dialoguesClosed; }
+	/** The walk script: pixels the walker's mirror moved from where it stood when it was sent. */
+	int WalkedDistance() const noexcept { return walked; }
 
 private:
 	void Script(Game& game, uint32_t tick);
 	void DialogueScript(Game& game, uint32_t tick);
+	void WalkScript(Game& game, uint32_t tick);
 	std::string CheckDialogue() const;
 	void SendCommands(Game& game);
 	void Fail(const std::string& why);
@@ -81,6 +87,10 @@ private:
 	uint32_t answeredSerial = 0;
 	size_t dialogueChoices = 0;
 	size_t dialoguesClosed = 0;
+	uint32_t walker = 0;
+	int walkFromX = 0;
+	int walkFromY = 0;
+	int walked = 0;
 	uint64_t lastFrameUs = 0;
 };
 

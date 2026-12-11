@@ -13,6 +13,8 @@
 #     must mirror every one of them.
 #  With SCRIPT dialogue the client talks to the demo's riddler instead and answers through the
 #  dialogue window (its options and buttons); it must make three choices and see the dialogue close.
+#  With SCRIPT walk the client only taps to walk, as a player on a fresh start (no pause key): its
+#  party member must be seen walking.
 # usage: client-server-check.sh SERVER CLIENT TESTER_CFG WORKDIR TICKS [VALHALLA_CLIENT_SMOKE|-] [SCRIPT]
 set -eu
 server=$1 client=$2 cfg=$3 work=$4 ticks=$5 smoke=${6:-} script=${7:-combat}

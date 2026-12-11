@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <vector>
 
 namespace GemRB {
@@ -51,6 +52,10 @@ void ClientPlay::Script(Game& game, uint32_t tick)
 {
 	if (options.script == "dialogue") {
 		DialogueScript(game, tick);
+		return;
+	}
+	if (options.script == "walk") {
+		WalkScript(game, tick);
 		return;
 	}
 	// (ticks counted from the first view shown) what the GUI does for a click, a key or a button:
@@ -136,6 +141,37 @@ void ClientPlay::DialogueScript(Game& game, uint32_t tick)
 	}
 }
 
+void ClientPlay::WalkScript(Game& game, uint32_t tick)
+{
+	const GameControl* gc = core->GetGameControl();
+	if (!gc || !world.HasView() || world.Latest().areas.empty()) return;
+	const Valhalla::ViewActor* record = walker ? world.Actor(walker) : nullptr;
+	if (record) {
+		// how far the mirror's walker got: where the view has it (the check compares the mirror)
+		const int dx = int(record->x) - walkFromX;
+		const int dy = int(record->y) - walkFromY;
+		walked = std::max(walked, std::max(std::abs(dx), std::abs(dy)));
+		return;
+	}
+	if (walker || tick < 2) return;
+	// a tap on open ground 120 pixels away with the seat's own party member selected (what
+	// GameControl::CommandSelectedMovement does for one actor); nothing else: no pause key
+	Actor* pc = nullptr;
+	for (Actor* selected : game.selected) {
+		if (selected->InParty) {
+			pc = selected;
+			break;
+		}
+	}
+	if (!pc) return;
+	record = world.Actor(pc->GetGlobalID());
+	if (!record) return;
+	walker = pc->GetGlobalID();
+	walkFromX = int(record->x);
+	walkFromY = int(record->y);
+	gc->CreateMovement(pc, Point(walkFromX - 120, walkFromY), false, false, CommandFlag::StopFirst);
+}
+
 std::string ClientPlay::CheckDialogue() const
 {
 	// what the server shows (the view's flag, the events) and what the GUI shows agree
@@ -199,7 +235,14 @@ void ClientPlay::Frame(Game* game, tick_t now)
 			++checked;
 		}
 		if (!options.script.empty()) Script(*game, world.Latest().tick - firstTick);
-		if (options.ticks && world.Latest().tick - firstTick >= options.ticks) running = false;
+		if (options.ticks && world.Latest().tick - firstTick >= options.ticks) {
+			running = false;
+			// a walk the mirror never showed (the party stood where it started)
+			if (options.script == "walk" && walked < 16) {
+				Fail("the walk was sent, but the party member was seen " + std::to_string(walked) + " pixels from where it started");
+				return;
+			}
+		}
 	}
 	// sounds, text, overhead text and dialogue of the ticks the views showed
 	if (world.HasView()) {
