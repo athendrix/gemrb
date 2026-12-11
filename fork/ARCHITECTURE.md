@@ -1,6 +1,28 @@
 # athendrix/gemrb: fork architecture
 
-This fork departs from upstream GemRB's goal of reproducing the original engine's behaviour exactly. Goals:
+This fork departs from upstream GemRB's goal of reproducing the original engine's behaviour exactly.
+
+## Guiding principle
+
+**The core logic is deterministic; the view is derived from it, and need not be deterministic.**
+
+The simulation is a pure function of its starting state and the command stream. Everything a player sees or hears is
+computed *from* the simulation's state and may differ per machine (frame rate, interpolation, effects quality,
+cosmetic randomness, camera, UI). Information flows one way: commands in, state out. Nothing presentational may ever
+influence the simulation: not frame timing, animation progress, the camera, the screen size, audio, wall-clock time,
+the GUI's own state, or the cosmetic RNG.
+
+Holding to this solves whole classes of problems before they happen: multiplayer needs only commands on the wire;
+desyncs are detected by a state hash, and the per-section hashes say where; saves, rollback, replays and late join are
+the core state plus commands; weak devices can drop frames or effects without changing outcomes; and the whole game is
+testable headless against golden hashes. It is also Valhalla's model (server modules deterministic, clients derived).
+
+Treat any change that lets presentation reach back into the simulation as a design error, not a bug to patch around.
+The hardest fixes so far were exactly such leaks inherited from the original engine: hits landing on an animation
+frame (S2), "on screen" meaning the local camera (S3), the GUI mutating game objects directly (S3), and effects sharing
+the gameplay RNG (S1).
+
+## Goals
 
 1. **A lean simulation**, separate from presentation: game rules advance in fixed ticks from commands only, with no
    rendering, audio, GUI or wall-clock input. It is **deterministic**: the same starting state and the same command
