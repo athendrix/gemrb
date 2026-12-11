@@ -12,6 +12,11 @@ session `server` module (fork/VALHALLA.md).
 | wasi-sdk | 34.0 (clang 23.1), `wasi-sdk-34.0-x86_64-linux.tar.gz` | `b761e3a0721dbae9c09a0059e5fdb2bf917d1b4a8a7b430fb3b5aafb0984b2c4` |
 | wasmtime | 51.0.1, `wasmtime-v51.0.1-x86_64-linux.tar.xz` | `8c811009ab8a6eb455848db88de26b4f907fda6369327eb8f836e2c1c05f48f8` |
 | zlib | 1.3.1, `zlib-1.3.1.tar.gz` | `9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23` |
+| CPython (client) | 3.13.18, `Python-3.13.18.tgz` | `99dbc847fb6a3fb26358370fb4c591215864116ebb584f2b89ab0b74c51dfa2a` |
+| libpng (client) | 1.6.44, `libpng-1.6.44.tar.xz` | `60c4da1d5b7f0aa8d158da48e8f8afa9773c1c8baa5d21974df61f1886b8ce8e` |
+| FreeType (client) | 2.13.3, `freetype-2.13.3.tar.xz` | `0550350666d427c74daeb85d5ac7bb353acba5f76956395995311a9c6f063289` |
+| libogg (client) | 1.3.5, `libogg-1.3.5.tar.gz` | `0eb4b4b9420a0f51db142ba3f9c64b333f826532dc0f48c6410ae51f4799b664` |
+| libvorbis (client) | 1.3.7, `libvorbis-1.3.7.tar.xz` | `b33cc4934322bcbf6efcbacf49e3ca01aadbea4114ec9589d1b1e9d20f72954b` |
 
 `fetch-tools.sh [DIR]` downloads them from the official GitHub releases into `DIR` (default `~/tools`, outside
 the source tree) and checks the checksums.
@@ -45,6 +50,44 @@ driver and checks that both publish byte-identical views and events.
 
 The same configuration builds natively, for comparison:
 `cmake -DSIM_ONLY=ON -DSTATIC_LINK=ON ...`, then `gemrb-sim -c <build>/tester.cfg -s CachePath=/tmp/cache`.
+
+## The client module and the session ROM
+
+`client.wasm` is GemRB with its GUI as a Valhalla client module (fork/CLIENT.md §2 and M5): the `fb` software
+video driver presenting with `fb_present`, the host's pointer, keys and pad as GemRB's events, GemRB's mixer
+streamed with `audio_stream_track`, and CPython 3.13 for the GUI scripts. Build order, after `fetch-tools.sh`:
+
+```sh
+export WASI_SDK=~/tools/wasi-sdk ZLIB_TARBALL=~/tools/dl/zlib-1.3.1.tar.gz
+platforms/wasm/build.sh ../build-wasm               # zlib, the simulation, server.wasm
+platforms/wasm/build-cpython.sh ../build-cpython    # libpython3.13.a for wasm32-wasip1 (~10 min at -j2)
+platforms/wasm/build-client-libs.sh ../build-wasm   # libpng, FreeType, libogg, libvorbis
+CPYTHON=../build-cpython platforms/wasm/build-client.sh ../build-wasm   # client.wasm (+ wasm-opt -O3)
+VALHALLA=path/to/valhalla platforms/wasm/valhalla/pack-rom.sh ../build-wasm ../build-cpython demo-rom
+```
+
+`build-client.sh` runs Binaryen's `wasm-opt -O3` when `BINARYEN` (default `~/tools/binaryen`, version 125 was
+used) is there; without it the module works, a little slower. The C libraries are built with
+`-mllvm -wasm-enable-sjlj` (libpng's and FreeType's `setjmp` error handling over wasm exceptions, linked with
+`-lsetjmp`) and `-msimd128` (Valhalla allows `simd128`, not relaxed SIMD).
+
+`pack-rom.sh` makes the ROM folder (`manifest.toml` and both modules at the top; everything both modules read
+under `server/`, since a server module sees only that part of the ROM: `server/game` the game,
+`server/gemrb` GemRB's GUI scripts, override and unhardcoded data; `client/gemrb.cfg`; `python/` the stdlib
+subset listed in `valhalla/stdlib.txt`, precompiled) and, with `VALHALLA` set to the CLI, binds it into
+`demo-rom.hall`. The CLI was built from the read-only Valhalla clone into a separate target directory
+(`cargo build --release --target-dir ...`), leaving the clone untouched. Then:
+
+```sh
+valhalla check demo-rom.hall                       # server replay and rollback, timings
+valhalla run demo-rom.hall --size 1280x720 --frames 120 --screenshot shot.png --tap 60:620,20 --audio out.wav
+```
+
+`--tap` takes safe-area units (the manifest's `logical_size`, 640×480). For timing the steady render,
+`ValhallaBenchRenders = N` in `client/gemrb.cfg` (`EXTRA_CLIENT_CFG`) runs N engine frames per render.
+
+Sizes and times for the demo are in fork/CLIENT.md (Measurements). A full game needs more than the demo: see
+fork/VALHALLA.md for the ROM limits BG2:EE runs into.
 
 ## What the wasm build needs
 

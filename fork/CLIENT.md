@@ -59,13 +59,14 @@ is equivalent and faster (no encode/decode).
 ## 2. Valhalla client ABI, as used
 
 Valhalla's client module (SPEC §20.1, `guest/sdk-c/valhalla.h`, re-read at `e4924fa`): exports `valhalla_init`,
-`valhalla_update` (60 Hz: read input, `command_send`), `valhalla_render` (draw, `fb_present` RGBA8; no state
+`valhalla_update` (tick_hz: read input, `command_send`), `valhalla_render` (draw, `fb_present` RGBA8; no state
 change). Imports: `view_read`/`view_tick` (latest view), `event_recv` (reliable ordered, ≤ 1024 bytes each, ≤ 1024
 pending), `command_send` (≤ `command_max`, latest call per tick wins), `input`/`pointer`/`keys`/`touches`,
 `display_size` (adaptive ROMs; clients may call it in update), `sound_load` (WAV, init only)/`sound_play`/
 `audio_stream_track`/`listener_set`, `asset_*` and the read-only WASI file view of the ROM (§19.2: `path_open`,
 `fd_read`, `fd_readdir` on the ROM root: the game files can be read with ordinary file I/O). There is **no CPython**
-in Valhalla; its SDL2 layer (§19.9) targets single-module ROMs (main loop under Asyncify or SDL3-style callbacks).
+in Valhalla (the client brings its own); its SDL2 layer (§19.9) targets single-module ROMs (main loop under Asyncify
+or SDL3-style callbacks).
 
 Limits that shape the design: `view_max` ≤ 131072 bytes per player and tick (manifest default 4096: set it),
 latest wins; events ≤ 1024 bytes, ≤ 1024 per server tick, ≤ 1024 pending in a client; `command_max` ≤ 1024 bytes
@@ -74,32 +75,60 @@ per player and tick (default 64), one `command_send` per tick, latest wins. `req
 `wallclock`) advance only per tick (§10.3, §19.2), so a client cannot measure time inside a tick.
 
 Consequences:
-- **Tick rate**: the manifest uses `tick_hz = 60` with `ValhallaTicksPerSimTick = 4` (as the server already
-  defaults to). Then the client's `valhalla_update` runs at 60 Hz, and interpolation (§7) counts host ticks since
-  the last view (`frame()`, 0..3 → alpha 0, ¼, ½, ¾) instead of reading a clock: smooth 60 fps movement, fully
-  determined by the tick counter. With `tick_hz = 15` the client would update at 15 Hz and could not interpolate
-  (no clock between ticks); not recommended. Manifests set `features.real_time = false` and `rom.abi = "0.1"`.
+- **Tick rate**: the manifest uses `tick_hz = 15`, the simulation's rate (server `ValhallaTicksPerSimTick = 1`).
+  `valhalla_update` runs once per tick; `valhalla_render` runs at the display's rate in between. Since clocks do
+  not advance inside a tick, the client keeps its own **presentation clock**: whole ticks, plus the share of a
+  tick a render is at (renders since the last update over a running mean of renders per update, 4 on a 60 Hz
+  display). The clock never runs backwards; GemRB's `GetMilliseconds()` reads it (`SetPresentationClock`), so
+  interpolation (§7), animations and GUI timers advance smoothly between ticks. It is the view's clock only:
+  nothing it drives reaches the simulation. Manifests set `features.real_time = false` and `rom.abi = "0.1"`.
 - **No blocking main loop**: the runtime enables wasm exception handling (exnref), which Binaryen's Asyncify does
-  not support, and GemRB needs exceptions. So GemRB's main loop body (`Interface::Main()`'s `do { … }`) is split
-  into a callable per-frame step (`Interface::RunFrame()`); native keeps its loop around it, `client.wasm` calls it
-  from `valhalla_update` (input, link, presenter) and `valhalla_render` (draw, present).
+  not support, and GemRB needs exceptions. So GemRB's main loop body is a callable per-frame step,
+  `Interface::RunFrame()` (input, update, draw; native `Main()` loops around it unchanged). Movies are frame
+  driven (`MoviePlayer::BeginPlay`/`PlayFrame`/`EndPlay`, the GUI waits on the movie window), and the loading
+  screens and modal waits the client can hit draw through the same frame. `valhalla_render` calls `RunFrame()`
+  once per render.
 - `client.wasm` exports the three functions itself; `valhalla_update` drains `event_recv`, reads `view_read` when
-  `view_tick` changed, and sends the frame's commands as one `SerializeCommands()` list (≤ 64 commands, ≤
-  `command_max`; more wait for the next tick: commands are latest-wins per tick, so the client must not call
-  `command_send` twice in one update).
-- Rendering: GemRB's video drivers are SDL. For wasm the plan is a small **`ValhallaVideo`** driver: GemRB's
-  software blitters into an RGBA buffer in scratch memory, presented with `fb_present`; input from
-  `pointer`/`keys`/`input` (pad → controller mode, CONTROLLER.md). This avoids building SDL2 + Asyncify for a client
-  that already has a per-tick entry point. Valhalla's SDL2 layer (`ports/sdl`: SDL 2.32.8, image, mixer) was
-  considered and not used as is: it has no session glue (`view_read`/`event_recv`/`command_send`), hard-codes a
-  60 Hz tick (`vh_audio.c` `TICK_FRAMES`, `vh_timer.c`), uses a fixed window of `logical_size`, and its
-  `make-rom.sh` builds C++ with `-fno-exceptions` (GemRB needs exceptions); it would need those changed in a copy
-  (the valhalla repo is read-only here).
-- GUI scripts need CPython for WASI (not part of Valhalla; a guest-side library compiled into the ROM). Until it
-  exists the wasm client runs **without GUIScript**: the map, actors, overhead text, selection and mouse/pad
-  commands through `GameControl` (which works without Python since S5's `StartGameControl()`), no windows.
-- Audio: `sound_play` needs WAVs loaded at init; GemRB's sounds are ACM/WAV resources inside BIFs. The interim is
-  `audio_stream_track` with GemRB's own mixer output (a null-thread audio driver that mixes per update).
+  `view_tick` changed, reads the seat's input and sends the frame's commands as one `SerializeCommands()` list
+  (≤ 64 commands, ≤ `command_max`; more wait for the next tick: commands are latest-wins per tick, so the client
+  must not call `command_send` twice in one update).
+- **Rendering: a software `Video` driver, `fb`** (`plugins/FBVideo`), not Valhalla's SDL2 layer. Decision and
+  reasons:
+  - Valhalla's SDL2 layer (`ports/sdl`: SDL 2.32.8, image, mixer) would need a copy adapted for this ROM: it has no
+    session glue (`view_read`/`event_recv`/`command_send`), hard-codes 60 Hz (`vh_audio.c` `TICK_FRAMES`,
+    `vh_timer.c`), uses a fixed window of `logical_size`, builds C++ with `-fno-exceptions` and expects a blocking
+    main loop (Asyncify) or SDL3-style callbacks. And it would still end in a software renderer (`SDL_Renderer`
+    over a surface) with a copy into `fb_present`'s buffer, plus SDL's code (several hundred KB of wasm) for
+    windowing, threads and formats the client never uses.
+  - `fb` is GemRB's own `Video` interface implemented straight on an RGBA8 buffer, which is `fb_present`'s format:
+    no conversion at present. Sprites keep their own format; paletted sprites draw through a cached 256-entry
+    RGBA table per palette and flag combination (an opaque table takes a 4×-unrolled copy), RGBA sprites through a
+    lazily converted copy that is invalidated on unlock. Blends use 4-lane vector code (`Blitter.h`, GCC/Clang
+    vector extensions: SSE2 natively, `simd128` in wasm, a scalar path that the tests check bit for bit against
+    it). The screen is composed from its buffers only where they are dirty, and buffers are cleared only where they
+    were drawn.
+  - It is also the native headless renderer (`VideoDriver = fb`), which makes the wasm frame profilable natively
+    with callgrind and gives tests pixels without a display.
+- **Display size**: adaptive. At init the client asks `display_size` and picks a screen at least the game's
+  minimum (the demo forces 800×600; BG2 takes the display's aspect at ≥ 640×480, capped at `max_size`); the host
+  fits the presented frame into the display, aspect-correct and centred (SPEC §6.2), and the client maps pointer
+  coordinates (safe-area units) back through the same letterbox. The screen is not resized at run time when the
+  display changes; the host keeps scaling the frame.
+- **Input** (`core/Input/HostInput`): each update reads the seat's `pointer` (motion, buttons, wheel), `keys`
+  (key down/up with GemRB key codes and text for printable keys) and `input` (pad buttons, sticks and triggers
+  into the fork's controller mode, CONTROLLER.md, with its layout and radial menu, when `ControllerMode` is on), and
+  the first `touches` finger as the left button when there is no mouse. Everything goes into `EventMgr` as native
+  events; values out of range are clamped or dropped.
+- **GUI scripts: CPython 3.13 for WASI**, built by `platforms/wasm/build-cpython.sh` as a static `libpython3.13.a`
+  (upstream's wasm32-wasip1 configuration: no threads, no dynamic loading, its C modules built in) and linked into `client.wasm`. The
+  scripts and a trimmed stdlib (`platforms/wasm/valhalla/stdlib.txt`, 66 modules as `.py`, 3.4 MB) are read from
+  the ROM's file view under `/python`. GUIScript runs the demo's GUI unchanged.
+- **Audio**: GemRB's own mixer (`plugins/MixerAudio`: WAV, ACM, OGG through the usual readers, positional sounds
+  panned and attenuated against the listener) mixes 48 kHz stereo in each update and streams it with
+  `audio_stream_track` on two tracks, effects and music (the manifest's `[[audio.tracks]]`). `sound_load` takes
+  only WAV and only at init, while GemRB's sounds are resources in BIFs found during play, so the event-triggered
+  `sound_play` path does not fit; streaming keeps the engine's behaviour (ambients, speech, music cross-fades) the
+  same as natively.
 
 ## 3. Native link protocol (TCP)
 
@@ -256,10 +285,10 @@ effects that are not commands (none left after S3 except presentation: selection
 
 ## 7. Interpolation
 
-Views arrive at 15 Hz; the screen runs at 60 Hz (Valhalla) or the display rate (native). The client draws at
+Views arrive at 15 Hz; the screen runs at the display rate. The client draws at
 **render time = latest view time − one tick + elapsed**: positions are linear between the previous and the latest
-record (`alpha` = elapsed / tick length, clamped to [0, 1]; under Valhalla elapsed is counted in host ticks
-since the view, natively in milliseconds), so movement is smooth at the cost of one tick (67 ms)
+record (`alpha` = elapsed / tick length, clamped to [0, 1]; under Valhalla elapsed is read from the client's
+presentation clock (§2), natively in milliseconds), so movement is smooth at the cost of one tick (67 ms)
 of display delay. Exceptions: an actor whose step exceeds a jump threshold (teleports, area entry: more than
 2 × the fastest walk per tick), new actors, and paused views (alpha held) snap. Orientation, stance and the stance
 clock switch with the latest record (one-shot stance frames change at ≤ 15 fps anyway). Projectiles interpolate
@@ -427,27 +456,42 @@ Measured before and after in Status. Targets, all equivalent in behaviour:
   and choosing the spatial/voice preset per sound (the events do not carry the channel).
   The CHR import is hardened against hostile sheets (counts fitted to the file, invalid spell pages skipped, at
   least the game's inventory slots), found by fuzzing the import (`FuzzedPartySheetsImportSafely`).
-- **M5, the WebAssembly client** (engine side done; pixels and the GUI scripts not yet).
-  - `client.wasm` (`gemrb-valhalla-client`, `client/ValhallaClientExports.cpp`): a reactor exporting
-    `valhalla_init`, `valhalla_update`, `valhalla_render` (and `memory`, `_initialize`) and importing only
-    `valhalla.{log, asset_size, asset_read, session_player, view_tick, view_read, event_recv, command_send}`
-    plus WASI. `valhalla_init` starts the engine headless from the server's file layout (`/rom/game`,
-    `/rom/gemrb`, `client/gemrb.cfg`); `valhalla_update` (60 Hz) takes the tick's events, a new view when
-    `view_tick` changed (a view longer than the buffer is never applied) and sends the mirror's queued
-    commands as one list of at most 1024 bytes (the rest waits for the next tick); `valhalla_render`
-    interpolates by host ticks since the view (4 per sim tick) and draws the map. No Asyncify, no `main`.
+- **M5, the WebAssembly client** (playable demo GUI on Valhalla; what is left is listed at the end).
+  - `client.wasm` (`gemrb-valhalla-client`, `client/ValhallaClientExports.cpp`): GemRB with its GUI scripts as a
+    reactor exporting `valhalla_init`, `valhalla_update`, `valhalla_render`. `valhalla_init` starts the engine
+    from the ROM (`client/gemrb.cfg`, the game under `/server/game`, CPython's home at `/python`), with the `fb`
+    video driver on a framebuffer in declared scratch memory sized for the display; `valhalla_update` (tick_hz
+    15) takes the tick's events, a new view when `view_tick` changed (a view longer than the buffer is never
+    applied), the seat's input, sends the GUI's queued commands as one list of at most `command_max` bytes and
+    streams the tick's audio; `valhalla_render` runs one `Interface::RunFrame()` at the presentation clock and
+    presents it. No Asyncify, no `main`.
+  - Per-frame loop: `Interface::RunFrame()` (native `Main()` loops around it), frame-driven movies
+    (`MoviePlayer`), loading screens and modal waits drawn through the same frame.
+  - Drivers: `plugins/FBVideo` (§2), `core/Input/HostInput` (pointer, keys, pad → controller mode, touch),
+    `plugins/MixerAudio` with `core/Audio/MixerOutput.h` (GemRB's mixer, streamed per tick). FBVideo and
+    MixerAudio are also built natively (`VideoDriver = fb`, `AudioDriver = mixer`), tested by
+    `Test_HostInput` and the `FBBlitter` tests (vector blits equal to scalar).
+  - Libraries for wasm (`platforms/wasm/build-client-libs.sh`, pinned and sha256-checked in `fetch-tools.sh`):
+    libpng 1.6.44, FreeType 2.13.3, libogg 1.3.5, libvorbis 1.3.7, built with `-mllvm -wasm-enable-sjlj`
+    (their `setjmp` error paths over wasm exceptions) and `-msimd128`; CPython 3.13.18
+    (`build-cpython.sh`, upstream's wasm32-wasip1 configuration: no threads, no dynamic loading, the C modules
+    built in) as `libpython3.13.a`.
+  - ROM: `platforms/wasm/valhalla/` holds the session manifest (`manifest.toml`: abi "0.1", tick_hz 15,
+    real_time false, `command_max` 1024, `view_max` 65536, 256 MiB, adaptive display, two audio tracks), the
+    configs and `pack-rom.sh`, which assembles a ROM folder from the demo (modules, `server/game`,
+    `server/gemrb`, the GUI scripts, the stdlib subset) and binds it with the `valhalla` CLI when given one
+    (built from the read-only clone into a separate target dir). `valhalla check` passes server replay and
+    rollback with the demo ROM; `valhalla run --screenshot` shows the area, the party and the GUI, and a tap on
+    the map button opens the area map.
   - Shared with the native build: `ValhallaClient` (engine, `ClientWorld`, `ClientPresenter`) and
-    `gemrb-valhalla-client-smoke`, which plays a recorded session (`gemrb-server --dump-views`) as the host
-    would, one view per sim tick and four renders per view, checks the mirror against every view and times
-    it. ctest `gemrb-client-server` runs it natively; under wasmtime it mirrors all 450 views of the combat
-    run exactly as natively.
-  - `platforms/wasm/build-client.sh` builds both in a `build.sh` directory (build.sh itself unchanged) and
-    runs `wasm-opt -O3`.
-  - Still to do for a playable wasm client: a framebuffer video driver over `fb_present` (GemRB's renderer is
-    SDL's; the options are Valhalla's SDL2 layer built out of tree in its callbacks mode, or a software
-    `Video` subclass), `Interface::Main` split into per-frame `RunFrame()` for `valhalla_render`, CPython for
-    WASI with the GUI scripts in the ROM, input (`input`/`pointer`/`keys`) into the engine's events, and audio
-    (`sound_load` takes WAV at init only: streaming the game's ACM/OGG needs `audio_stream_track`).
+    `gemrb-valhalla-client-smoke`, which plays a recorded session (`gemrb-server --dump-views`) headlessly and
+    checks the mirror against every view; ctest `gemrb-client-server` runs it natively; under wasmtime it
+    mirrors all 450 views of the combat run exactly as natively.
+  - Left: a walk command from a tap is sent and accepted by the server (its hash diverges at the next tick) but
+    the party's position in the views did not change in the demo run, to be traced on the server/presenter
+    side; the display size is chosen at init (no resize at run time); controller mode through the host's pad is
+    tested natively but not yet under the CLI; CPython's built-in module table is not trimmed (only the stdlib
+    files are); a full BG2:EE ROM needs Valhalla's limits raised (VALHALLA.md).
 
 ### Measurements (M3–M5)
 
@@ -471,6 +515,37 @@ of events.
 
 Efficiency taken: views are deltas against the acknowledged view (M2); the mirror never ticks (no scripts,
 pathfinding or effects on the client); drawing order is the presentation queue, sorted once per frame
-(`Map::QueueForPresentation`); `wasm-opt -O3` (18% less frame time in wasm, a third of the size). Not taken:
-caching the message window's text layout and SIMD blits, which are the GUI's and the renderer's own costs and
-belong with the framebuffer driver.
+(`Map::QueueForPresentation`); `wasm-opt -O3` (18% less frame time in wasm, a third of the size). 
+
+**With pixels (M5).** `client.wasm` with the GUI, the demo's start area, an 800×600 screen presented on a
+1280×720 display, `valhalla check` (wasmtime under the runtime, `wasm-opt -O3`). `check` renders only after its
+updates, so its mean includes the game's start (about 156 ms in the first render); the steady frame was measured
+with `ValhallaBenchRenders = N` (each render runs `RunFrame()` N times) as (mean at 11 − mean at 1) / 10.
+Natively the same frame is timed by a harness running `RunFrame()` with `VideoDriver = fb`.
+
+| render, steady frame | native (`fb`) | wasm |
+|---|---|---|
+| first working driver (correctness fixes only) | 2.1 ms | 4.02 ms |
+| after the optimisations below | 0.75 ms | 1.46 ms |
+| for comparison: native SDL2 driver on llvmpipe | ≈ 10 ms (800×600), 13 ms (1024×768) | |
+
+Screenshots of frame 90 before and after the optimisations are identical pixel for pixel. Other numbers:
+`valhalla_update` ≈ 22 µs, the server tick ≈ 99 µs (`valhalla check`); session start ≈ 4.5 s on this machine,
+of which about 2.9 s is wasmtime compiling `client.wasm`; the client's linear memory is 64 MiB once the game has
+started (the server's 25 MiB); `client.wasm` is 10.7 MB after `wasm-opt -O3` (38.9 MB with debug sections),
+`server.wasm` 4.1 MB, the demo ROM (`demo.hall`) 17.8 MB, of which the stdlib subset is 3.4 MB.
+
+Efficiency taken in M5, all keeping the pixels the same:
+- `fb` writes RGBA8, `fb_present`'s format, so presenting is one call on the screen buffer, no conversion;
+- per-palette RGBA colour tables cached per flag combination; an opaque table takes a 4×-unrolled copy;
+  half-transparent paletted blits (the fog of war) have their own loop;
+- RGBA sprites converted once, lazily, and the copy dropped when the sprite is unlocked;
+- blending 4 pixels at a time with vector extensions (`simd128` in wasm, SSE2 natively), equal to the scalar
+  code bit for bit (tested);
+- buffers cleared only where they were drawn, the screen composed only from dirty regions;
+- the TrueType font converts single-byte TLK characters to Unicode once per font (a 256-entry table) instead of
+  with iconv per glyph (a hot spot of the message window in the callgrind profile);
+- `-O3` and `wasm-opt -O3` for the module and the libraries. LTO for the wasm module was not tried
+  yet.
+Not taken yet (the next wins, in order): caching the area's tiles composed with their lighting, skipping fully
+fogged tiles, and caching the message window's text layout across frames.
