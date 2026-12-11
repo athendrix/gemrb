@@ -37,9 +37,13 @@ IF(MINGW_COMPILER STREQUAL "clang")
 	EXECUTE_PROCESS(COMMAND ${MINGW_TRIPLE}-g++-posix -print-libgcc-file-name
 		OUTPUT_VARIABLE MINGW_LIBGCC OUTPUT_STRIP_TRAILING_WHITESPACE)
 	GET_FILENAME_COMPONENT(MINGW_GCC_DIR "${MINGW_LIBGCC}" DIRECTORY)
-	SET(MINGW_CLANG_FLAGS "--gcc-toolchain=/usr -fuse-ld=bfd -B/usr/bin/${MINGW_TRIPLE}- -L${MINGW_GCC_DIR}")
-	SET(CMAKE_C_FLAGS_INIT "${MINGW_CLANG_FLAGS}")
-	SET(CMAKE_CXX_FLAGS_INIT "${MINGW_CLANG_FLAGS}")
+	# clang would take the C++ headers of the win32-threads GCC (the first directory it finds), whose
+	# std::mutex calls __gthr_win32_*, missing from the posix-threads libstdc++ linked below
+	SET(MINGW_CXX_INC "${MINGW_GCC_DIR}/include/c++")
+	STRING(APPEND CMAKE_CXX_FLAGS_INIT " -nostdinc++ -isystem ${MINGW_CXX_INC}"
+		" -isystem ${MINGW_CXX_INC}/${MINGW_TRIPLE} -isystem ${MINGW_CXX_INC}/backward")
+	# (linking only: unused arguments while compiling are errors under -Werror)
+	SET(MINGW_CLANG_LINK_FLAGS "-fuse-ld=lld -B/usr/bin/${MINGW_TRIPLE}- -L${MINGW_GCC_DIR}")
 	SET(CMAKE_AR /usr/bin/${MINGW_TRIPLE}-ar)
 	SET(CMAKE_RANLIB /usr/bin/${MINGW_TRIPLE}-ranlib)
 ELSE()
@@ -58,7 +62,7 @@ IF(MINGW_ARCH STREQUAL "i686")
 ENDIF()
 
 # one self-contained .exe: no libstdc++/libgcc/winpthread DLLs to ship next to it
-SET(CMAKE_EXE_LINKER_FLAGS_INIT "-static -static-libgcc -static-libstdc++")
+SET(CMAKE_EXE_LINKER_FLAGS_INIT "-static -static-libgcc -static-libstdc++ ${MINGW_CLANG_LINK_FLAGS}")
 
 SET(CMAKE_FIND_ROOT_PATH /usr/${MINGW_TRIPLE})
 SET(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
@@ -66,5 +70,5 @@ SET(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
 SET(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
 SET(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)
 
-# gemrb-sim.exe runs under wine on the build host (platforms/windows/run.sh)
+# gemrb-sim.exe runs under wine on the build host (platforms/windows/run-sim.sh)
 SET(CMAKE_CROSSCOMPILING_EMULATOR wine)

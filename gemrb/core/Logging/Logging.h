@@ -45,8 +45,11 @@ void error(const char* owner, const char* format, ARGS&&... args)
 
 }
 
-// poison printf
+// poison printf (not where it is an inline definition, as in mingw-w64's stdio.h: clang refuses an
+// attribute after the definition)
+#if !(defined(__MINGW32__) && defined(__clang__))
 [[deprecated("GemRB doesn't use printf; use Log instead.")]]
 int printf(const char* message, ...);
+#endif
 
 #endif
