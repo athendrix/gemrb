@@ -13,9 +13,14 @@ from ie_restype import RES_2DA
 def Switch (name):
 	"""The value of a 5erules.2da switch; 0 when the table or its row is missing."""
 
+	return SwitchValue (name, 0)
+
+def SwitchValue (name, default):
+	"""The value of a 5erules.2da switch, or default when the table or its row is missing."""
+
 	table = GemRB.LoadTable ("5erules", True, True)
 	if not table or table.GetRowIndex (name) is None:
-		return 0
+		return default
 	return table.GetValue (name, "VALUE", GTV_INT)
 
 def ClassValue (className, column):
@@ -37,6 +42,38 @@ def PreparedPriests ():
 
 def SpontaneousScrolls ():
 	return Switch ("SPONTANEOUS_SCROLLS") != 0
+
+def PerClassLevels ():
+	"""Single-classed characters choose the class of every level-up (PerClass5e.py)."""
+	return Switch ("PER_CLASS_LEVELS") != 0
+
+def CharacterLevelCap ():
+	"""CHARACTER_LEVEL_CAP: the highest character level, 20 by default; 0 uncapped."""
+	return max(0, SwitchValue ("CHARACTER_LEVEL_CAP", 20))
+
+def XPPerLevelAbove20 ():
+	"""XP_PER_LEVEL_ABOVE_20: the XP of each character level above 20; 0 for X(20) - X(19)."""
+	return max(0, SwitchValue ("XP_PER_LEVEL_ABOVE_20", 0))
+
+def XPTable (className):
+	"""X(n) for character levels n = 1, 2, ...: the XPLEVEL.2DA row of a class (CLASS.IDS name)."""
+
+	table = GemRB.LoadTable ("xplevel", False, True)
+	if not table or not className or table.GetRowIndex (className) is None:
+		return []
+	row = table.GetRowIndex (className)
+	return [table.GetValue (row, col, GTV_INT) for col in range (table.GetColumnCount (row))]
+
+def Prerequisites (className):
+	"""The multiclassing prerequisites of a class (PREREQ of 5eclass.2da), as PerClass5e.ParsePrerequisites."""
+
+	import PerClass5e
+	return PerClass5e.ParsePrerequisites (ClassValue (className, "PREREQ"))
+
+def CasterKind (className):
+	"""CASTER of 5eclass.2da: FULL, HALF, PACT or * (not a caster), for the multiclass spell slots."""
+
+	return ClassValue (className, "CASTER").upper ()
 
 def BookType (className, tableBookType):
 	"""BOOKTYPE of 5eclass.2da with CLASS_BOOKTYPES on, else the given one of clskills.2da."""

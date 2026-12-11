@@ -270,6 +270,20 @@ def GetActorClassTitle (actor):
 
 	ClassName = GetClassRowName (actor)
 	KitIndex = GetKitIndex (actor)
+
+	# 5e per-class levels: every class with its level, the first class first ("Fighter 5 / Mage 3")
+	ClassLevels = GemRB.GetClassLevels5e (actor)
+	if len(ClassLevels) > 1:
+		First = GemRB.GetPlayerStat (actor, IE_CLASS)
+		Titles = []
+		for Class in [First] + sorted (c for c in ClassLevels if c != First):
+			if KitIndex and CommonTables.KitList.GetValue (KitIndex, 7) == Class: # CLASS
+				Title = CommonTables.KitList.GetValue (KitIndex, 2, GTV_REF)
+			else:
+				Title = CommonTables.ClassText.GetValue (GetClassRowName (Class, "class"), "MIXED", GTV_REF)
+			Titles.append (Title + " " + str(ClassLevels.get (Class, 0)))
+		return " / ".join (Titles)
+
 	Multi = HasMultiClassBits (actor)
 	Dual = IsDualClassedDetailed (actor)
 	MCFlags = GemRB.GetPlayerStat (actor, IE_MC_FLAGS)
@@ -553,6 +567,11 @@ def CanDualClass(actor):
 
 	# already dualclassed
 	if IsDualClassed (actor):
+		return 0
+
+	# 5erules.2da PER_CLASS_LEVELS: new classes come with the level-ups instead
+	import Rules5e
+	if Rules5e.PerClassLevels () or GemRB.GetClassLevels5e (actor):
 		return 0
 
 	DualClassTable = GemRB.LoadTable ("dualclas")

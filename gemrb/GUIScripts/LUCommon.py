@@ -99,6 +99,11 @@ def CanLevelUp(actor):
 	if GemRB.GetPlayerStat(actor, IE_LEVELDRAIN)>0:
 		return False
 
+	# 5erules.2da PER_CLASS_LEVELS: X(character level + 1), any class that can take it
+	import PerClassLevelUp
+	if PerClassLevelUp.Eligible (actor):
+		return PerClassLevelUp.CanLevelUp (actor)
+
 	if GameCheck.IsIWD2():
 		import GUIREC
 		levelsum = GemRB.GetPlayerStat (actor, IE_CLASSLEVELSUM)

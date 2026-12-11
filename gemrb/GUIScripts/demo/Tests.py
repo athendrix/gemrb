@@ -12,7 +12,7 @@ import inspect
 
 # runs individual test groups and keeps score
 def RunTests():
-	groups = [ RunTextAreaTests, RunRadialMenuTests, RunRules5eTests ]
+	groups = [ RunTextAreaTests, RunRadialMenuTests, RunRules5eTests, RunPerClass5eTests ]
 
 	successes = 0
 	failures = 0
@@ -270,6 +270,112 @@ def RunRules5eTests():
 		Rules5e.Switch, Rules5e.ClassValue = oldSwitch, oldClassValue
 
 	msg = "Testing the 5e rules\n"
+	successes = sum (1 for r in results if r[0])
+	failures = len(results) - successes
+	for r in results:
+		msg += r[1]
+	print (msg)
+	return (successes, failures, msg)
+
+###################################################
+# 5e per-class levels (GUIScripts/PerClass5e.py): the numbers of tests/core/Test_PerClass5e.cpp,
+# which checks the engine's copy of the rules, and the picker and spell slot rules
+
+def RunPerClass5eTests():
+	import PerClass5e as P
+	import Rules5e
+	results = []
+	def Check (name, actual, expected):
+		results.append (DisplayTestResult ("pc5e_" + name, actual, expected))
+
+	# the switches: off without the tables
+	Check ("Off", [Rules5e.PerClassLevels (), Rules5e.CharacterLevelCap (), Rules5e.XPPerLevelAbove20 (), \
+		Rules5e.Prerequisites ("FIGHTER"), Rules5e.CasterKind ("MAGE")], [False, 20, 0, [], "*"])
+	oldSwitchValue, oldClassValue = Rules5e.SwitchValue, Rules5e.ClassValue
+	Rules5e.SwitchValue = lambda name, default: { "PER_CLASS_LEVELS": 1, "CHARACTER_LEVEL_CAP": 0 }.get (name, default)
+	Rules5e.ClassValue = lambda className, column: { ("PALADIN", "PREREQ"): "STR13+CHA13", ("RANGER", "CASTER"): "half" }.get ((className, column), "*")
+	try:
+		Check ("On", [Rules5e.PerClassLevels (), Rules5e.CharacterLevelCap (), Rules5e.Prerequisites ("PALADIN"), \
+			Rules5e.CasterKind ("RANGER")], [True, 0, [[("STR", 13), ("CHA", 13)]], "HALF"])
+	finally:
+		Rules5e.SwitchValue, Rules5e.ClassValue = oldSwitchValue, oldClassValue
+
+	MAGE, FIGHTER, CLERIC, THIEF, BARD, PALADIN, FIGHTER_MAGE, DRUID, RANGER, SORCERER, MONK = 1, 2, 3, 4, 5, 6, 7, 11, 12, 19, 20
+	Check ("Parse", [P.ParsePrerequisites ("STR13|DEX13"), P.ParsePrerequisites ("dex13+WIS13"), P.ParsePrerequisites ("*"), \
+		P.ParsePrerequisites ("FOO13|INT12")], [[[("STR", 13)], [("DEX", 13)]], [[("DEX", 13), ("WIS", 13)]], [], [[("INT", 12)]]])
+	prereqs = { MAGE: [[("INT", 13)]], FIGHTER: [[("STR", 13)], [("DEX", 13)]], CLERIC: [[("WIS", 13)]], \
+		PALADIN: [[("STR", 13), ("CHA", 13)]], MONK: [[("DEX", 13), ("WIS", 13)]] }
+	scores = { "STR": 15, "DEX": 12, "CON": 10, "INT": 14, "WIS": 10, "CHA": 13 }
+	Check ("Meets", [P.MeetsPrerequisites (prereqs[c], scores) for c in (MAGE, FIGHTER, CLERIC, PALADIN, MONK)] + \
+		[P.MeetsPrerequisites ([], scores), P.MeetsPrerequisites (prereqs[FIGHTER], { "DEX": 13 })], [True, True, False, True, False, True, True])
+
+	xp = [0, 1500, 4000, 9000, 18000, 35000, 60000, 110000, 175000, 275000, 425000, 650000, 950000, \
+		1350000, 1850000, 2500000, 3250000, 4100000, 5000000, 6000000, 100000000, 101000000]
+	f5 = { FIGHTER: 5 }
+	fm53 = { FIGHTER: 5, MAGE: 3 }
+	big = 99999999
+	def C (levels, cls, money = big, table = xp, cap = 20):
+		return P.CheckClassLevelUp (levels, cls, prereqs, scores, money, table, cap)
+	Check ("Check", [C (f5, MAGE), C (f5, FIGHTER), C (f5, FIGHTER_MAGE), C ({}, FIGHTER), C (f5, CLERIC), \
+		C ({ MONK: 2 }, MAGE), C ({ MONK: 2 }, MONK)], [P.OK, P.OK, P.NOT_A_CLASS, P.NOT_A_CLASS, P.PREREQUISITES, P.PREREQUISITES, P.OK])
+	Check ("CheckXP", [C (f5, MAGE, 34999), C (f5, MAGE, 35000), C (fm53, MAGE, 174999), C (fm53, FIGHTER, 175000), \
+		C (fm53, MAGE, 0, [])], [P.NOT_ENOUGH_XP, P.OK, P.NOT_ENOUGH_XP, P.OK, P.OK])
+	f19m1 = { FIGHTER: 19, MAGE: 1 }
+	f20m5 = { FIGHTER: 20, MAGE: 5 }
+	Check ("CheckCaps", [C (f19m1, FIGHTER), C (f19m1, FIGHTER, cap = 0), C (f19m1, FIGHTER, 6999999, cap = 0), \
+		C (f20m5, FIGHTER, cap = 0), C (f20m5, MAGE, cap = 0)], [P.CHARACTER_CAP, P.OK, P.NOT_ENOUGH_XP, P.CLASS_CAP, P.OK])
+	Check ("Thresholds", [P.LevelUpXP (xp, n) for n in (1, 2, 9, 20, 21)] + [P.LevelUpXP (xp, 21, 0), P.LevelUpXP (xp, 40, 0), \
+		P.LevelUpXP (xp, 22, 0, 500000)], [0, 1500, 175000, 6000000, -1, 7000000, 26000000, 7000000])
+	Check ("CharacterLevel", [P.CharacterLevel (fm53), P.CharacterLevel ({}), P.CharacterLevel ({ MAGE: 0, THIEF: 2 })], [8, 0, 2])
+
+	# the picker: the game's classes with their levels and whether they can be taken
+	options = P.PickerOptions (fm53, [MAGE, FIGHTER, CLERIC, THIEF, FIGHTER_MAGE], prereqs, scores, 175000, xp)
+	Check ("Picker", options, [(MAGE, 3, P.OK), (FIGHTER, 5, P.OK), (CLERIC, 0, P.PREREQUISITES), (THIEF, 0, P.OK)])
+	Check ("PickerXP", [r for c, l, r in P.PickerOptions (fm53, [MAGE, THIEF], prereqs, scores, 0, xp)], [P.NOT_ENOUGH_XP] * 2)
+	Check ("CanLevelUp", [P.CanLevelUp (fm53, prereqs, scores, 175000, xp), P.CanLevelUp (fm53, prereqs, scores, 174999, xp)], [True, False])
+
+	# hit points: the class's average; a new class's first level from the level 2 row
+	fighterHP = [(1, 10, 0)] + [(1, 6, 0)] * 19
+	mageHP = [(6, 1, 0)] * 20
+	Check ("HP", [P.ClassLevelHitPoints (fighterHP, 1), P.ClassLevelHitPoints (fighterHP, 6), P.ClassLevelHitPoints (mageHP, 1), \
+		P.ClassLevelHitPoints (mageHP, 25), P.ClassLevelHitPoints ([], 2), P.ClassLevelHitPoints ([(0, 0, 0)] * 2, 2)], [6, 6, 4, 4, 0, 1])
+
+	# spell slots: the combined caster level, full + half rounded up; pact magic apart
+	kinds = { MAGE: "FULL", CLERIC: "FULL", DRUID: "FULL", BARD: "FULL", SORCERER: "FULL", PALADIN: "HALF", RANGER: "HALF", FIGHTER: "*" }
+	Check ("CasterLevel", [P.CasterLevel ({ MAGE: 3, CLERIC: 3 }, kinds), P.CasterLevel ({ PALADIN: 5, MAGE: 2 }, kinds), \
+		P.CasterLevel ({ RANGER: 1 }, kinds), P.CasterLevel ({ FIGHTER: 5, MAGE: 3 }, kinds), \
+		P.CasterLevel ({ SORCERER: 4, 99: 3 }, dict(list (kinds.items ()) + [(99, "PACT")]))], [6, 5, 1, 3, 4])
+
+	# the 5e full caster table (MXSPLWIZ), half casters (MXSPLPAL), by class level
+	full = [[], [2], [3], [4, 2], [4, 3], [4, 3, 2], [4, 3, 3], [4, 3, 3, 1], [4, 3, 3, 2], [4, 3, 3, 3, 1], [4, 3, 3, 3, 2]]
+	half = [[], [2], [2], [3], [3], [4, 2], [4, 2], [4, 3], [4, 3], [4, 3, 2]]
+	books = { MAGE: "WIZARD", SORCERER: "WIZARD", BARD: "WIZARD", CLERIC: "PRIEST", DRUID: "PRIEST", PALADIN: "PRIEST", RANGER: "PRIEST", FIGHTER: None }
+	def Own (cls, level):
+		table = half if kinds[cls] == "HALF" else full
+		return (table[min(level, len(table) - 1)] + [0] * 9)[:9]
+	def Full (level):
+		return (full[min(level, len(full) - 1)] + [0] * 9)[:9]
+	def Slots (levels):
+		slots = P.CombinedSlots (levels, kinds, books, Own, Full)
+		return [slots["WIZARD"][:5], slots["PRIEST"][:5]]
+	# one caster: its own table
+	Check ("SlotsOne", Slots ({ FIGHTER: 5, MAGE: 3 }), [[4, 2, 0, 0, 0], [0] * 5])
+	Check ("SlotsHalf", Slots ({ FIGHTER: 5, PALADIN: 5 }), [[0] * 5, [4, 2, 0, 0, 0]])
+	# cleric 3 / wizard 3: a 6th-level caster's 4/3/3 shared (ties alternate); both cast up to 2nd
+	# level, so the 3rd-level slots become 2nd-level ones
+	Check ("SlotsClericWizard", Slots ({ CLERIC: 3, MAGE: 3 }), [[2, 3, 0, 0, 0], [2, 3, 0, 0, 0]])
+	# two arcane classes share the wizard book: a 4th-level caster's 4/3, but neither casts
+	# 2nd-level spells yet, so all are 1st-level slots
+	Check ("SlotsSameBook", Slots ({ MAGE: 2, SORCERER: 2 }), [[7, 0, 0, 0, 0], [0] * 5])
+	Check ("SlotsSameBook2", Slots ({ MAGE: 3, SORCERER: 3 }), [[4, 6, 0, 0, 0], [0] * 5])
+	# paladin 4 / wizard 5: caster level 7 (4/3/3/1) split 2:5; the paladin casts 1st level, the
+	# wizard up to 3rd
+	Check ("SlotsPaladinWizard", Slots ({ PALADIN: 4, MAGE: 5 }), [[3, 2, 3, 0, 0], [3, 0, 0, 0, 0]])
+	# the total is the 5e multiclass table's
+	Check ("SlotsTotal", [sum (sum (b) for b in Slots (l)) for l in ({ CLERIC: 3, MAGE: 3 }, { PALADIN: 4, MAGE: 5 }, { CLERIC: 5, DRUID: 4, MAGE: 1 })], [10, 11, 15])
+	Check ("SlotsNoCaster", Slots ({ FIGHTER: 5, THIEF: 3 }), [[0] * 5, [0] * 5])
+
+	msg = "Testing 5e per-class levels\n"
 	successes = sum (1 for r in results if r[0])
 	failures = len(results) - successes
 	for r in results:

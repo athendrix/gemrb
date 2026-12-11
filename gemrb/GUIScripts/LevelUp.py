@@ -14,6 +14,7 @@ import Spellbook
 import CommonTables
 import LUSpellSelection
 import LUCommon
+import PerClassLevelUp
 if GameCheck.HasTOB():
 	import LUHLASelection
 import LUProfsSelection
@@ -60,6 +61,11 @@ def OpenLevelUpWindow():
 	global Level, Classes, NumClasses, DualSwap, IsMulti
 	global OldHPMax, OldSaves, OldLore, OldThaco, DeltaDSpells, DeltaWSpells
 	global NewDSpells, NewWSpells, OldDSpells, OldWSpells, pc, HLACount, ClassName, IsDual
+
+	# 5erules.2da PER_CLASS_LEVELS: the class of this level comes first (it calls us back)
+	if PerClassLevelUp.NeedsChoice (GemRB.GameGetSelectedPCSingle ()):
+		PerClassLevelUp.OpenClassPicker (GemRB.GameGetSelectedPCSingle (), OpenLevelUpWindow)
+		return
 
 	LevelUpWindow = GemRB.LoadWindow (3, "GUIREC")
 
@@ -150,6 +156,14 @@ def OpenLevelUpWindow():
 	Level = LUCommon.GetNextLevels(pc, Classes)
 	LevelDiff = LUCommon.GetLevelDiff(pc, Level)
 
+	# 5e per-class levels: one level of the chosen class
+	PerClass = PerClassLevelUp.Active (pc)
+	if PerClass:
+		Classes, Level, LevelDiff = PerClassLevelUp.LevelLists (pc)
+		ClassName = GUICommon.GetClassRowName (Classes[0], "class")
+		if not Kit or CommonTables.KitList.GetValue (Kit, 7) != Classes[0]: # CLASS
+			KitName = ClassName
+
 	# clear some globals, since we may get called multiple times with different classes
 	DeltaWSpells = 0
 	DeltaDSpells = 0
@@ -159,7 +173,13 @@ def OpenLevelUpWindow():
 	NewWSpells = [0]*9
 
 	# calculate the new spells (results are stored in global variables)
-	GetNewSpells(pc, Classes, Level, LevelDiff, Kit)
+	if PerClass:
+		# the 5e multiclass spell slots, shared by the books
+		OldWSpells, NewWSpells, OldDSpells, NewDSpells = PerClassLevelUp.NewSpellSlots (pc)
+		DeltaWSpells = sum(NewWSpells) - sum(OldWSpells)
+		DeltaDSpells = sum(NewDSpells) - sum(OldDSpells)
+	else:
+		GetNewSpells(pc, Classes, Level, LevelDiff, Kit)
 
 # this is handled by core
 #		# setup class bonuses for this class
@@ -177,10 +197,14 @@ def OpenLevelUpWindow():
 	print("LevelDiffs: " + str(LevelDiff) + "\tActor LevelDiffs: " + str(actor.LevelDiffs()))
 
 	#update our saves, thaco, hp and lore
-	LUCommon.SetupSavingThrows (pc, Level)
-	LUCommon.SetupThaco (pc, Level)
-	LUCommon.SetupLore (pc, LevelDiff)
-	LUCommon.SetupHP (pc, Level, LevelDiff)
+	if PerClass:
+		# hit points with the level (GemRB.TakeClassLevel5e)
+		PerClassLevelUp.SetupStats (pc)
+	else:
+		LUCommon.SetupSavingThrows (pc, Level)
+		LUCommon.SetupThaco (pc, Level)
+		LUCommon.SetupLore (pc, LevelDiff)
+		LUCommon.SetupHP (pc, Level, LevelDiff)
 
 	# we set up these labels so late, so they can show the new HP
 	if GameCheck.IsBG1() or GameCheck.IsIWD1():
@@ -201,7 +225,7 @@ def OpenLevelUpWindow():
 
 	# use total levels for HLAs
 	HLACount = 0
-	if GameCheck.HasTOB(): # make sure SoA doesn't try to get it
+	if GameCheck.HasTOB() and not PerClass: # make sure SoA doesn't try to get it
 		HLATable = GemRB.LoadTable("lunumab")
 		# we need to check each level against a multi value (this is kinda screwy)
 		if actor.multiclass:
@@ -245,7 +269,9 @@ def OpenLevelUpWindow():
 	Level1 = []
 	for i in range (len (Level)):
 		Level1.append (Level[i]-LevelDiff[i])
-	if GameCheck.IsBG2 () or GameCheck.IsAnyEE ():
+	if PerClass:
+		LUProfsSelection.SetupProfsWindow (pc, LUProfsSelection.LUPROFS_TYPE_LEVELUP, LevelUpWindow, RedrawSkills, Level1, Level, Classes[0])
+	elif GameCheck.IsBG2 () or GameCheck.IsAnyEE ():
 		LUProfsSelection.SetupProfsWindow (pc, LUProfsSelection.LUPROFS_TYPE_LEVELUP, LevelUpWindow, RedrawSkills, Level1, Level)
 	else:
 		LUProfsSelection.SetupProfsWindow (pc, LUProfsSelection.LUPROFS_TYPE_LEVELUP, LevelUpWindow, RedrawSkills, Level1, Level, 0, False, 0)
@@ -254,7 +280,9 @@ def OpenLevelUpWindow():
 	#we autohide the skills and let SetupSkillsWindow show them if needbe
 	for i in range (4):
 		HideSkills (i)
-	if GameCheck.IsBG2 () or GameCheck.IsAnyEE ():
+	if PerClass:
+		LUSkillsSelection.SetupSkillsWindow (pc, LUSkillsSelection.LUSKILLS_TYPE_LEVELUP, LevelUpWindow, RedrawSkills, Level1, Level, Classes[0])
+	elif GameCheck.IsBG2 () or GameCheck.IsAnyEE ():
 		LUSkillsSelection.SetupSkillsWindow (pc, LUSkillsSelection.LUSKILLS_TYPE_LEVELUP, LevelUpWindow, RedrawSkills, Level1, Level)
 	else:
 		LUSkillsSelection.SetupSkillsWindow (pc, LUSkillsSelection.LUSKILLS_TYPE_LEVELUP, LevelUpWindow, RedrawSkills, Level1, Level, 0, False)
@@ -439,7 +467,10 @@ def GetLevelUpNews():
 		News += GemRB.GetString (5376) + ": " + str(LOHGain) + '\n\n'
 
 	# 5293 - HP increased by
-	if (OldHPMax != GemRB.GetPlayerStat (pc, IE_MAXHITPOINTS, 1)):
+	if PerClassLevelUp.Active (pc):
+		# added with the level when done
+		News += GemRB.GetString (5293) + ": " + str(PerClassLevelUp.HitPointGain (pc)) + '\n'
+	elif (OldHPMax != GemRB.GetPlayerStat (pc, IE_MAXHITPOINTS, 1)):
 		News += GemRB.GetString (5293) + ": " + str(GemRB.GetPlayerStat (pc, IE_MAXHITPOINTS, 1) - OldHPMax) + '\n'
 
 	# 5377 - Lore Increased by
@@ -485,18 +516,23 @@ def LevelUpDonePress():
 	LUSkillsSelection.SkillsSave (pc)
 
 	# level
-	if DualSwap: # swap the IE_LEVELs around if a backward dual
+	if PerClassLevelUp.Active (pc):
+		# the class level, the character level (IE_LEVEL), hit points and class abilities
+		PerClassLevelUp.TakeLevel (pc)
+	elif DualSwap: # swap the IE_LEVELs around if a backward dual
 		GemRB.SetPlayerStat (pc, IE_LEVEL2, Level[0])
 		GemRB.SetPlayerStat (pc, IE_LEVEL, Level[1])
 	else:
 		GemRB.SetPlayerStat (pc, IE_LEVEL, Level[0])
 		GemRB.SetPlayerStat (pc, IE_LEVEL2, Level[1])
-	GemRB.SetPlayerStat (pc, IE_LEVEL3, Level[2])
+	if not PerClassLevelUp.Active (pc):
+		GemRB.SetPlayerStat (pc, IE_LEVEL3, Level[2])
 
 	print("Levels:", Level[0], "/", Level[1], "/", Level[2])
 
 	# spells
 	SaveNewSpells()
+	PerClassLevelUp.ClearChoice ()
 
 	# hlas
 	# level, xp and other stuff by the core?
@@ -685,8 +721,13 @@ def GetNewSpells(actor, Classes, Level, LevelDiff, Kit=0):
 				DeltaDSpells = sum(NewDSpells)-sum(OldDSpells)
 
 def SaveNewSpells():
+	# 5e per-class levels: both books, also where a shared slot moved to the other book
+	PerClass = PerClassLevelUp.Active (pc)
+	if PerClass:
+		PerClassLevelUp.SetSpellSlots (pc, NewWSpells, NewDSpells)
+
 	# save our number of memorizable spells per level
-	if DeltaWSpells > 0:
+	if DeltaWSpells > 0 and not PerClass:
 		# loop through each wizard spell level
 		for i in range(len(NewWSpells)):
 			if NewWSpells[i] > 0: # we have new spells, so update
@@ -698,7 +739,7 @@ def SaveNewSpells():
 
 	for i in range (len(NewDSpells)):
 		# get each update
-		if NewDSpells[i] > 0:
+		if NewDSpells[i] > 0 and not PerClass:
 			GemRB.SetMemorizableSpellsCount (pc, NewDSpells[i], IE_SPELL_TYPE_PRIEST, i)
 
 		# can we memorize spells of this level?

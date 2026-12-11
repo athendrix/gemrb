@@ -27,6 +27,9 @@ spell states). Unknown rows are logged and ignored.
 | `CLASS_BOOKTYPES` | 0/1 | The `BOOKTYPE` column of `5eclass.2da` replaces the one of `clskills.2da`: any class can cast spontaneously. | engine + GUI |
 | `PREPARED_PRIESTS` | 0/1 | Spontaneous priest books (`BOOKTYPE` 3) choose their spells at level up (and at character creation) instead of knowing the whole priest list. The number to choose comes from the class's `KNOWN` table. | GUI |
 | `SPONTANEOUS_SCROLLS` | 0/1 | Spontaneous arcane casters (any class with a `MAGESPELL` table) can learn spells from scrolls, as 5e wizards copy spells into their book. The scroll's spell becomes a known spell they can cast. | GUI |
+| `PER_CLASS_LEVELS` | 0/1 | Single-classed characters choose the class of every level-up: true 5e multiclassing (below). | GUI + engine |
+| `CHARACTER_LEVEL_CAP` | level, default 20; 0 = uncapped | The highest character level (the sum of the class levels). Uncapped, every class goes to 20. | GUI + engine |
+| `XP_PER_LEVEL_ABOVE_20` | XP, default X(20) − X(19) | The XP of each character level above 20 (uncapped only). | GUI + engine |
 | `ADV_ATTACK` | spell state | The actor's attack rolls have advantage. | engine |
 | `DISADV_ATTACK` | spell state | The actor's attack rolls have disadvantage. | engine |
 | `ADV_AGAINST` | spell state | Attack rolls against the actor have advantage (for example a restrained target). | engine |
@@ -51,6 +54,8 @@ them).
 | `BOOKTYPE` | `*`, or as in `clskills.2da`: 1 memorize, 2 spontaneous arcane, 3 spontaneous priest | With `CLASS_BOOKTYPES`. A class has one spontaneous book: for Cleric/Mage, only one of the two can be spontaneous. |
 | `CASTING` | `STR`, `DEX`, `CON`, `INT`, `WIS`, `CHA` or `*` | The spellcasting ability of the class: the spell save DC of its casters. |
 | `SAVES` | Comma separated engine save types: `SPELL`, `BREATH`, `DEATH`, `WANDS`, `POLY` | The class's proficient saves. |
+| `PREREQ` | `*`, or alternatives separated by `\|`, each minimums joined by `+`: `INT13`, `STR13\|DEX13`, `DEX13+WIS13` | With `PER_CLASS_LEVELS`: taking a new class needs the `PREREQ` of every class the character has and of the new one (2024 multiclassing). |
+| `CASTER` | `FULL`, `HALF`, `PACT` or `*` | With `PER_CLASS_LEVELS`: how the class counts for the shared spell slots. Without the column, classes with a spell book count as full casters. |
 | `KNOWN` | a 2DA name or `*` | The spells to choose when levelling up (rows: class level, columns: spell level, values: total spells of that level). Used for spontaneous casters at level up, and for prepared priests. `*` keeps the engine's tables (`SPLSRCKN` for sorcerers, `SPLWIZKN`, `SPLBRDKN`, the slot table for priests). |
 
 ### `5esavedc.2da`: DCs without a caster
@@ -109,6 +114,60 @@ of its columns, and would break when GemRB adds one). Without the switch, an ove
 `classes.2da` (from `gemrb/unhardcoded/bg2ee/classes.2da`) with `CONBONLVL` 20 on every row
 does the same.
 
+### Per-class levels (`PER_CLASS_LEVELS`)
+
+Rules-spec 7.4 and 1.5: true 5e multiclassing, as IWD2 does it. Engine multi- and dual-classes
+(`MULTICLASS_*`, `DUALCLASS_5E`) keep their own rules; everyone else is a single-classed
+character that may take levels in other classes.
+
+- **Level-up**: before the level-up window, a class picker (the chargen class window) lists the
+  game's single classes (mage, fighter, cleric, thief, bard, paladin, druid, ranger, sorcerer,
+  monk, shaman; barbarian is a fighter kit) with their levels. Any class the character has can
+  take the level, and a new class when the `PREREQ` of every current class and of the new one
+  are met. Choosing the only class the character has is the usual single-class level-up.
+  Dual-classing is off with the switch: new classes come with the level-ups.
+- **XP**: the next level needs X(character level + 1) of the first class's `XPLEVEL.2DA` row,
+  whichever class takes it, up to `CHARACTER_LEVEL_CAP`; a class stops at 20. One level per
+  level-up: with XP for more, the button stays lit.
+- **Storage**: `Actor::classLevels5e` (`ClassLevels5e`, by class ID) holds the class levels of a
+  character that took a second class. `IE_CLASS` stays the first class (scripts' `Class()` and
+  the class row of every class table keep working) and `IE_LEVEL` is the character level, the sum
+  of the class levels; `IE_LEVEL2`/`IE_LEVEL3` stay 0. The IWD2 per-class level stats can't be used
+  for BG2 actors: fighter, mage and thief share their slots with `IE_LEVEL`, `IE_LEVEL2` and
+  `IE_LEVEL3`, and CRE V1.0 saves none of them. So the levels live in the save sidecar
+  (`gemrbsim.dat`, chunk `CLSL`, `core/SimulationSave.h`) for the party and the global NPCs,
+  applied on every load (not only in deterministic mode), and are hashed with the actor
+  (`core/StateHash.cpp`). A save loaded without the sidecar, or a character another engine
+  changed, is a plain character of its first class at the character level.
+- **Scripts**: `Class()`/`Kit()` see the first class and its kit; `Level()`, `LevelGT()`,
+  `LevelLT()`, `LevelParty*()` and the XP level see the character level (F5/W3 is level 8);
+  `LevelInClass()` (and `LevelInClassGT/LT`) see each class's level. In the engine,
+  `GetClassLevel()` gives the per-class levels, so caster levels (a F5/W3 casts wizard spells at
+  3), turn undead, backstab, lay on hands, monk AC and `IsWarrior()` follow the classes taken.
+- **Hit points**: each level adds the class's hit die average (die / 2 + 1, the 5e fixed rule;
+  its kit's table for the kit's class) without rolling; a new class's first level uses its
+  table's level 2 row (the average, not the maximum). `GemRB.TakeClassLevel5e` adds them with the
+  level. Constitution counts every character level (`CON_BONUS_LEVEL`, of the first class's row).
+- **Proficiency**: the character level (`GetHighestLevel()` is `IE_LEVEL`): saves, spell DCs and
+  THAC0 (`THAC0.2DA` of the first class at the character level). Save proficiencies: the first
+  class only. Spell DC: the best `CASTING` ability of the classes taken.
+- **Class abilities**: `ApplyKit` grants each class's `CLAB` up to its own level (the kit's
+  `CLAB` for the class the kit belongs to); a level-up only adds those of the class that took it.
+  Spontaneous books (`CLASS_BOOKTYPES`) are those of every class taken.
+- **Spell slots** (5e multiclass spellcaster, `PerClass5e.CombinedSlots`): with one casting class,
+  its book keeps its own table. With two or more, the combined caster level (full casters' levels
+  + half casters' rounded up; `PACT` apart) gives the slots of `MXSPLWIZ` at that level, which are
+  shared between the wizard and the priest book: every book casts up to the highest spell level
+  its own classes reach (their own tables at their own levels); each spell level's slots are
+  split by the books' caster levels, and slots above a book's highest level become slots of that
+  level (5e casts lower spells from them). The total is the 5e table's. Cleric 3/Wizard 3: 4/3/3
+  becomes wizard 2/3 and priest 2/3. Spells known and prepared stay per class (`KNOWN` tables at
+  the class's own level, chosen when that class levels).
+- **Not shared**: Extra Attack and other class features come from each class's own `CLAB` at its
+  own level, so they don't stack across classes; item usability: any class taken (as for engine
+  multiclasses), the kit's restrictions too; weapon proficiency points and thief skills come
+  from the class that took the level; lore from its rate. No high level abilities.
+
 ### Spontaneous casting (`CLASS_BOOKTYPES`, `PREPARED_PRIESTS`, `SPONTANEOUS_SCROLLS`)
 
 - The engine marks the book of a class with `BOOKTYPE` 2 or 3 as sorcerer-style
@@ -155,6 +214,17 @@ of its own):
 - **Advantage stand-ins** (+4/−4 to-hit, rules-spec 2.9): replace with spell states.
 
 ## Not done yet
+
+- Per-class levels: the action bar follows the first class (a fighter who takes wizard levels
+  has no cast button unless the bar is customised); 5e's limited multiclass armour and weapon
+  proficiencies aren't modelled (usability is that of any class taken);
+  one kit for all classes (a subclass of a second class needs `AddSuperKit`, which replaces the
+  first class's kit); the record screen shows the first class's title and the character level;
+  character export (`.chr`) and saves without the sidecar drop the class levels; the picker
+  reuses the chargen class window (title "Class"); a `PACT` kit (the mod's warlock is a sorcerer
+  kit) can't be told apart from its class, since `CASTER` is per class. Checked by gtest (rules,
+  an actor taking levels, hash, sidecar, save and load) and `demo/Tests.py` (rules, picker, slots),
+  not in a running BG2.
 
 - Swapping a known spell at level up; Cleric/Mage multiclasses with two spontaneous books.
 - Dual-classing into a prepared priest (`DualClass.py`) still learns the whole level-1 list.
