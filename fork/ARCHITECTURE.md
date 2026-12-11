@@ -462,7 +462,8 @@ Started (branch `valhalla-sim`):
   file; C++ exceptions as wasm exception handling (exnref); WASI preopened directories for the data; sockets
   stubbed (`Net/SocketTransportNone.cpp`). **All 38 checkpoints equal the native golden hashes**: S4's rules
   hold on a third libm/compiler/runtime. ~1.1 ms per tick under wasmtime vs ~0.19 ms native; 25 MiB of
-  linear memory; 4 MB module without debug info. Details and numbers: `platforms/wasm/README.md`.
+  linear memory; 4 MB module without debug info. Re-checked after merging `bg5e`'s regenerated goldens (still
+  38/38 on both). Details and numbers: `platforms/wasm/README.md`.
 - **Fixes found on the way**: `ResolveCase` recursed forever on "." where "." is inaccessible (WASI without a
   working-directory preopen); the static plugin list doubled on every reconfigure; clang warnings
   (unused private field in `NetSession`, `Event` declared as class and struct).

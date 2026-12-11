@@ -63,6 +63,10 @@ The same configuration builds natively, for comparison:
 | memory | 14 MB peak RSS | 25 MiB linear memory (final = peak); 54 MB wasmtime RSS |
 | binary | | 9.7 MB, 4.0 MB without debug info and names (3.6 MB code, 0.34 MB data) |
 
+Re-checked after merging `bg5e` (S3 finish, 5e multiclassing; goldens regenerated there: party ends at
+`0x1F61FA1C1DA9C27C`, combat at `0xD53D58757FF761BE`): native and wasm again print the same 38 hashes, all
+equal to the new table; 25.1 MiB linear memory (times on a busier host: ~390 µs native, ~1.5 ms wasm per tick).
+
 WASI imports used: `args_*`, `environ_*`, `clock_time_get`, `fd_{close,fdstat_get,fdstat_set_flags,prestat_*,read,
 readdir,seek,write}`, `path_{create_directory,filestat_get,open,readlink,remove_directory,rename,unlink_file}`,
 `poll_oneoff`, `proc_exit`. The writes are the cache directory and `gemrb_path.txt` in the game directory.

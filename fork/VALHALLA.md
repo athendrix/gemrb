@@ -85,7 +85,7 @@ directory would escape them. Saves (multi-file folders) would go the same way an
 
 ## Measured so far (wasmtime 51, no Valhalla)
 
-The wasm build reproduces all 38 golden checkpoints bit for bit. About 1.1 ms per 15 Hz tick for two actors
+The wasm build reproduces all 38 golden checkpoints bit for bit (also after `bg5e`'s regenerated goldens). About 1.1 ms per 15 Hz tick for two actors
 fighting a rabbit (native: 0.19 ms), 25 MiB of linear memory (the snapshot size rollback would copy, before
 incremental snapshots), a 4 MB module without debug info. WASI imports used: args/environ, `clock_time_get`,
 `fd_*` (read, write, seek, readdir, prestat), `path_*` (open, filestat, create/remove directory, rename,
