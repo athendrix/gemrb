@@ -13,6 +13,7 @@
 
 #include "ActorMgr.h"
 #include "ArchiveImporter.h"
+#include "CacheDir.h"
 #include "Calendar.h"
 #include "Command.h"
 #include "DataFileMgr.h"
@@ -306,14 +307,20 @@ Interface::Interface(CoreSettings&& cfg)
 	gamedata = std::make_unique<GameData>();
 	sgIterator = std::make_unique<SaveGameIterator>();
 
-	if (!MakeDirectories(config.CachePath)) {
-		ThrowException(fmt::format("Unable to create cache directory '{}'", config.CachePath));
-	}
+	if (config.CacheInMemory) {
+		// nothing under CachePath: the cache lives in this process (CacheDir.h)
+		cache = MakeMemoryCache(size_t(config.MemoryCacheLimit) << 20);
+	} else {
+		if (!MakeDirectories(config.CachePath)) {
+			ThrowException(fmt::format("Unable to create cache directory '{}'", config.CachePath));
+		}
 
-	if (StupidityDetector(config.CachePath)) {
-		ThrowException(fmt::format("Cache path {} doesn't exist, not a folder or contains alien files!", config.CachePath));
+		if (StupidityDetector(config.CachePath)) {
+			ThrowException(fmt::format("Cache path {} doesn't exist, not a folder or contains alien files!", config.CachePath));
+		}
+		cache = MakeDiskCache(config.CachePath);
+		if (!config.KeepCache) cache->Clear(false);
 	}
-	if (!config.KeepCache) DelTree(config.CachePath, false);
 
 	vars = std::move(config.vars);
 	// for simple GUIScript access
@@ -334,10 +341,8 @@ Interface::Interface(CoreSettings&& cfg)
 		ThrowException("no DirectoryImporter!");
 	}
 
-	path_t path = config.CachePath;
-	if (!gamedata->AddSource(path, "Cache", PLUGIN_RESOURCE_DIRECTORY, RM_USE_EMPTY_SOURCE)) {
-		ThrowException("The cache path couldn't be registered, please check!");
-	}
+	gamedata->AddSource(std::make_shared<CacheSource>(*cache));
+	path_t path;
 
 	for (const auto& modPath : config.ModPath) {
 		gamedata->AddSource(modPath, "Mod paths", PLUGIN_RESOURCE_CACHEDDIRECTORY);
@@ -723,7 +728,7 @@ Interface::~Interface() noexcept
 	gamedata.reset();
 
 	// Removing all stuff from Cache, except bifs
-	if (!config.KeepCache) DelTree(config.CachePath, true);
+	if (!config.KeepCache) cache->Clear(true);
 }
 
 GameControl* Interface::StartGameControl()
@@ -2561,7 +2566,7 @@ void Interface::LoadGame(Holder<SaveGame> sg, GAMVersion verOverride)
 	std::unique_ptr<WorldMapArray> newWorldmap;
 
 	LoadProgress(10);
-	if (!config.KeepCache) DelTree(config.CachePath, true);
+	if (!config.KeepCache) cache->Clear(true);
 	LoadProgress(15);
 
 	saveGameAREExtractor = SaveGameAREExtractor(sg);
@@ -3779,8 +3784,7 @@ std::unique_ptr<Effect> Interface::GetEffect(const ResRef& resname, int level, c
 int Interface::SwapoutArea(Map* map) const
 {
 	auto RemoveFromCache = [&](const ResRef& resref, SClass_ID classID) {
-		path_t filename = PathJoinExt(config.CachePath, resref, TypeExt(classID));
-		UnlinkFile(filename);
+		cache->Remove(fmt::format("{}.{}", resref, TypeExt(classID)));
 	};
 
 	//refuse to save ambush areas, for example
@@ -3797,12 +3801,9 @@ int Interface::SwapoutArea(Map* map) const
 	}
 	int size = mm->GetStoredFileSize(map);
 	if (size > 0) {
-		//created streams are always autofree (close file on destruct)
-		//this one will be destructed when we return from here
-		FileStream str;
-
-		str.Create(map->GetScriptName().c_str(), IE_ARE_CLASS_ID);
-		int ret = mm->PutArea(&str, map);
+		std::unique_ptr<DataStream> str { cache->Create(fmt::format("{}.{}", map->GetScriptName(), TypeExt(IE_ARE_CLASS_ID))) };
+		int ret = str ? mm->PutArea(str.get(), map) : GEM_ERROR;
+		str.reset();
 		if (ret != GEM_OK) {
 			Log(WARNING, "Core", "Area removed: {}",
 			    map->GetScriptName());
@@ -3886,8 +3887,33 @@ int Interface::WriteGame(const path_t& folder)
 
 int Interface::WriteWorldMap(const path_t& folder)
 {
+	FileStream str1;
+	FileStream str2;
+	auto open = [&folder](FileStream& str, const ResRef& name) {
+		return str.Create(folder, name.c_str(), IE_WMP_CLASS_ID);
+	};
+	return WriteWorldMap([&](int idx) -> DataStream* {
+		FileStream& str = idx ? str2 : str1;
+		open(str, WorldMapName[idx]);
+		return &str;
+	});
+}
+
+int Interface::WriteWorldMapToCache()
+{
+	std::unique_ptr<DataStream> str1;
+	std::unique_ptr<DataStream> str2;
+	return WriteWorldMap([&](int idx) -> DataStream* {
+		auto& str = idx ? str2 : str1;
+		str.reset(cache->Create(fmt::format("{}.{}", WorldMapName[idx], TypeExt(IE_WMP_CLASS_ID))));
+		return str.get();
+	});
+}
+
+int Interface::WriteWorldMap(const std::function<DataStream*(int)>& create)
+{
 	PluginHolder<WorldMapMgr> wmm = MakePluginHolder<WorldMapMgr>(IE_WMP_CLASS_ID);
-	if (wmm == nullptr) {
+	if (wmm == nullptr || !worldmap) {
 		return -1;
 	}
 
@@ -3907,19 +3933,16 @@ int Interface::WriteWorldMap(const path_t& folder)
 	if ((size1 < 0) || (size2 < 0)) {
 		ret = -1;
 	} else {
-		//created streams are always autofree (close file on destruct)
-		//this one will be destructed when we return from here
-		FileStream str1;
-		FileStream str2;
-
-		str1.Create(folder, WorldMapName[0].c_str(), IE_WMP_CLASS_ID);
-		if (!worldmap->IsSingle()) {
-			str2.Create(folder, WorldMapName[1].c_str(), IE_WMP_CLASS_ID);
+		DataStream* str1 = create(0);
+		DataStream* str2 = worldmap->IsSingle() ? nullptr : create(1);
+		if (!str1 || (!worldmap->IsSingle() && !str2)) {
+			ret = -1;
+		} else {
+			ret = wmm->PutWorldMap(str1, str2, worldmap.get());
 		}
-		ret = wmm->PutWorldMap(&str1, &str2, worldmap.get());
 	}
 	if (ret < 0) {
-		Log(WARNING, "Core", "Internal error, worldmap cannot be saved: {}", folder);
+		Log(WARNING, "Core", "Internal error, worldmap cannot be saved");
 		return -1;
 	}
 	return 0;
@@ -3937,10 +3960,6 @@ int Interface::CompressSave(const path_t& folder, bool overrideRunning)
 	FileStream str;
 
 	str.Create(folder, GameNameResRef.c_str(), IE_SAV_CLASS_ID);
-	DirectoryIterator dir(config.CachePath);
-	if (!dir) {
-		return GEM_ERROR;
-	}
 	PluginHolder<ArchiveImporter> ai = MakePluginHolder<ArchiveImporter>(IE_SAV_CLASS_ID);
 	ai->CreateArchive(&str);
 
@@ -3952,33 +3971,26 @@ int Interface::CompressSave(const path_t& folder, bool overrideRunning)
 		return GEM_ERROR;
 	}
 
-	dir.SetFlags(DirectoryIterator::Files);
+	const std::vector<path_t> names = cache->List();
 	//.tot and .toh should be saved last, because they are updated when an .are is saved
-	int priority = 2;
-	while (priority) {
-		do {
-			const path_t& name = dir.GetName();
-			if (SavedExtension(name) == priority) {
-				path_t dtmp = dir.GetFullPath();
-				FileStream fs;
-				if (!fs.Open(dtmp)) {
-					Log(ERROR, "Interface", "Failed to open \"{}\".", dtmp);
-				}
+	for (int priority = 2; priority > 0; --priority) {
+		for (const path_t& name : names) {
+			if (SavedExtension(name) != priority) continue;
 
-				if (IsBlobSaveItem(dtmp)) {
-					if (overrideRunning) {
-						saveGameAREExtractor.updateSaveGame(str.GetPos());
-						ai->AddToSaveGameCompressed(&str, &fs);
-					}
-				} else {
-					ai->AddToSaveGame(&str, &fs);
-				}
+			std::unique_ptr<DataStream> fs { cache->OpenRead(name) };
+			if (!fs) {
+				Log(ERROR, "Interface", "Failed to open \"{}\".", cache->Describe(name));
+				continue;
 			}
-		} while (++dir);
-		//reopen list for the second round
-		priority--;
-		if (priority > 0) {
-			dir.Rewind();
+
+			if (IsBlobSaveItem(name)) {
+				if (overrideRunning) {
+					saveGameAREExtractor.updateSaveGame(str.GetPos());
+					ai->AddToSaveGameCompressed(&str, fs.get());
+				}
+			} else {
+				ai->AddToSaveGame(&str, fs.get());
+			}
 		}
 	}
 

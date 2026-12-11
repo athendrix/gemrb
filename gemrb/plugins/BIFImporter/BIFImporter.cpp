@@ -4,6 +4,7 @@
 
 #include "BIFImporter.h"
 
+#include "CacheDir.h"
 #include "Compressor.h"
 #include "Interface.h"
 #include "PluginMgr.h"
@@ -12,6 +13,8 @@
 #include "Streams/FileCache.h"
 #include "Streams/FileStream.h"
 #include "Streams/SlicedStream.h"
+
+#include <memory>
 #if defined(SUPPORTS_MEMSTREAM)
 	#include "Streams/MappedFileMemoryStream.h"
 #endif
@@ -23,7 +26,7 @@ BIFImporter::~BIFImporter(void)
 	delete stream;
 }
 
-DataStream* BIFImporter::DecompressBIFC(DataStream* compressed, const path_t& path)
+DataStream* BIFImporter::DecompressBIFC(DataStream* compressed, const path_t& cacheName)
 {
 	Log(MESSAGE, "BIFImporter", "Decompressing {} ...", compressed->filename);
 	PluginHolder<Compressor> comp = MakePluginHolder<Compressor>(PLUGIN_COMPRESSION_ZLIB);
@@ -32,35 +35,29 @@ DataStream* BIFImporter::DecompressBIFC(DataStream* compressed, const path_t& pa
 #if !defined(SUPPORTS_MEMSTREAM)
 	fflush(stdout);
 #endif
-	FileStream out;
-	if (!out.Create(path)) {
-		Log(ERROR, "BIFImporter", "Cannot write {}.", path);
+	CacheDir& cache = core->GetCache();
+	std::unique_ptr<DataStream> out { cache.Create(cacheName) };
+	if (!out) {
+		Log(ERROR, "BIFImporter", "Cannot write {}.", cache.Describe(cacheName));
 		return NULL;
 	}
 	size_t finalsize = 0;
-	int laststep = 0;
 	while (finalsize < unCompBifSize) {
 		ieDword complen;
 		ieDword declen;
-		compressed->ReadDword(declen);
-		compressed->ReadDword(complen);
-		if (comp->Decompress(&out, compressed, complen) != GEM_OK) {
+		if (compressed->ReadDword(declen) != 4 || compressed->ReadDword(complen) != 4 ||
+		    comp->Decompress(out.get(), compressed, complen) != GEM_OK || out->GetPos() <= finalsize) {
+			out.reset();
+			cache.Remove(cacheName);
 			return NULL;
 		}
-		finalsize = out.GetPos();
-		if ((int) (finalsize * (10.0 / unCompBifSize)) != laststep) {
-			laststep++;
-		}
+		finalsize = out->GetPos();
 	}
-	out.Close(); // This is necessary, since windows won't open the file otherwise.
-#if defined(SUPPORTS_MEMSTREAM)
-	return new MappedFileMemoryStream { path };
-#else
-	return FileStream::OpenFile(path);
-#endif
+	out.reset(); // This is necessary, since windows won't open the file otherwise.
+	return cache.OpenRead(cacheName, true);
 }
 
-DataStream* BIFImporter::DecompressBIF(DataStream* compressed, const path_t& /*path*/)
+DataStream* BIFImporter::DecompressBIF(DataStream* compressed, const path_t& /*cacheName*/)
 {
 	ieDword fnlen;
 	ieDword complen;
@@ -78,22 +75,17 @@ int BIFImporter::OpenArchive(const path_t& path)
 	delete stream;
 	stream = nullptr;
 
-	path_t cachePath = PathJoin(core->config.CachePath, ExtractFileFromPath(path));
+	// an unpacked copy in the cache (CacheDir.h) is used if there is one
+	const path_t cacheName = ExtractFileFromPath(path);
 	char Signature[8];
+	stream = core->GetCache().OpenRead(cacheName, true);
+	if (!stream) {
 #if defined(SUPPORTS_MEMSTREAM)
-	auto cacheStream = new MappedFileMemoryStream { cachePath };
-
-	if (!cacheStream->isOk()) {
-		delete cacheStream;
-
-		auto file = new MappedFileMemoryStream { path };
-		if (!file->isOk()) {
+		DataStream* file = new MappedFileMemoryStream { path };
+		if (!static_cast<MappedFileMemoryStream*>(file)->isOk()) {
 			delete file;
 #else
-	stream = FileStream::OpenFile(cachePath);
-
-	if (!stream) {
-		FileStream* file = FileStream::OpenFile(path);
+		DataStream* file = FileStream::OpenFile(path);
 		if (!file) {
 #endif
 			return GEM_ERROR;
@@ -104,10 +96,10 @@ int BIFImporter::OpenArchive(const path_t& path)
 		}
 
 		if (strncmp(Signature, "BIF V1.0", 8) == 0) {
-			stream = DecompressBIF(file, cachePath);
+			stream = DecompressBIF(file, cacheName);
 			delete file;
 		} else if (strncmp(Signature, "BIFCV1.0", 8) == 0) {
-			stream = DecompressBIFC(file, cachePath);
+			stream = DecompressBIFC(file, cacheName);
 			delete file;
 		} else if (strncmp(Signature, "BIFFV1  ", 8) == 0) {
 			file->Seek(0, GEM_STREAM_START);
@@ -116,10 +108,6 @@ int BIFImporter::OpenArchive(const path_t& path)
 			delete file;
 			return GEM_ERROR;
 		}
-#if defined(SUPPORTS_MEMSTREAM)
-	} else {
-		stream = cacheStream;
-#endif
 	}
 
 	if (!stream)

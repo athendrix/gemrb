@@ -4,7 +4,6 @@
 
 #include "FileStream.h"
 
-#include "Interface.h"
 #include "ResourceSource.h"
 
 #include "Logging/Logging.h"
@@ -80,12 +79,6 @@ bool FileStream::Modify(const path_t& fname)
 	filename = ExtractFileFromPath(fname);
 	Pos = 0;
 	return true;
-}
-
-//Creating file in the cache
-bool FileStream::Create(const path_t& fname, SClass_ID ClassID)
-{
-	return Create(core->config.CachePath, fname, ClassID);
 }
 
 bool FileStream::Create(const path_t& folder, const path_t& fname, SClass_ID ClassID)

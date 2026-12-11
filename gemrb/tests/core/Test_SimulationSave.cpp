@@ -10,6 +10,7 @@
 
 	#include "DeterminismHarness.h"
 
+	#include "../../core/CacheDir.h"
 	#include "../../core/Determinism.h"
 	#include "../../core/FogRenderer.h"
 	#include "../../core/GameScript/GSUtils.h"
@@ -608,9 +609,9 @@ TEST_F(StateHashCoverageTest, Store)
 	{
 		auto stoMgr = MakePluginHolder<StoreMgr>(IE_STO_CLASS_ID);
 		ASSERT_NE(stoMgr, nullptr);
-		FileStream str;
-		ASSERT_TRUE(str.Create(store->Name.c_str(), IE_STO_CLASS_ID));
-		ASSERT_TRUE(stoMgr->PutStore(&str, store.get()));
+		std::unique_ptr<DataStream> str { core->GetCache().Create("simstore.sto") };
+		ASSERT_NE(str, nullptr);
+		ASSERT_TRUE(stoMgr->PutStore(str.get(), store.get()));
 	}
 
 	Store* loaded = gamedata->GetStore(ResRef("simstore"));

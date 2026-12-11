@@ -9,6 +9,7 @@
 
 #include "ActorMgr.h"
 #include "AnimationMgr.h"
+#include "CacheDir.h"
 #include "CharAnimations.h"
 #include "Effect.h"
 #include "EffectMgr.h"
@@ -399,12 +400,11 @@ void GameData::SaveStore(Store* store)
 		error("GameData", "Can't save store to cache.");
 	}
 
-	FileStream str;
-
-	if (!str.Create(store->Name.c_str(), IE_STO_CLASS_ID)) {
+	std::unique_ptr<DataStream> str { core->GetCache().Create(fmt::format("{}.{}", store->Name, TypeExt(IE_STO_CLASS_ID))) };
+	if (!str) {
 		error("GameData", "Can't create file while saving store.");
 	}
-	if (!sm->PutStore(&str, store)) {
+	if (!sm->PutStore(str.get(), store)) {
 		error("GameData", "Error saving store.");
 	}
 

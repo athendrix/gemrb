@@ -176,6 +176,9 @@ CoreSettings LoadFromDictionary(InterfaceConfig cfg)
 	CONFIG_INT("GUIEnhancements", config.GUIEnhancements);
 	CONFIG_INT("Height", config.Height);
 	CONFIG_INT("KeepCache", config.KeepCache);
+	CONFIG_INT("CacheInMemory", config.CacheInMemory);
+	CONFIG_INT("MemoryCacheLimit", config.MemoryCacheLimit);
+	config.MemoryCacheLimit = std::min(std::max(1, config.MemoryCacheLimit), 3072);
 	CONFIG_INT("MaxPartySize", config.MaxPartySize);
 	config.MaxPartySize = std::min(std::max(1, config.MaxPartySize), 10);
 	CONFIG_INT("MouseFeedback", config.MouseFeedback);

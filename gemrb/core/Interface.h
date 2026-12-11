@@ -39,6 +39,7 @@
 #include "Strings/StringMap.h"
 
 #include <array>
+#include <functional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -47,6 +48,7 @@ namespace GemRB {
 
 class Actor;
 class CREItem;
+class CacheDir;
 class Calendar;
 class Container;
 class DataFileMgr;
@@ -294,6 +296,8 @@ private:
 	std::unique_ptr<FogRenderer> fogRenderer;
 	GameControl* gamectrl = nullptr;
 	std::unique_ptr<SaveGameIterator> sgIterator;
+	// the cache directory (CacheDir.h), on disk or in memory; outlives gamedata, which reads it
+	std::unique_ptr<CacheDir> cache;
 	tokens_t tokens;
 	StringMap<std::vector<ieDword>> lists;
 	variables_t vars;
@@ -514,6 +518,8 @@ public:
 	/** load saved game by index (-1 is default), ver_override is an optional parameter
 	to override the saved game's version */
 	void LoadGame(Holder<SaveGame> save, GAMVersion verOverride);
+	/** The cache directory (CacheDir.h). */
+	CacheDir& GetCache() const { return *cache; }
 	/** reloads the world map from a resource file */
 	void UpdateWorldMap(const ResRef& wmResRef);
 	/** fix changes in global script/worldmap*/
@@ -604,6 +610,10 @@ public:
 	int WriteGame(const path_t& folder);
 	/** saves the worldmap object to the destination folder */
 	int WriteWorldMap(const path_t& folder);
+	/** saves the worldmap object into the cache (the EEs keep it in the SAV) */
+	int WriteWorldMapToCache();
+	/** saves the worldmap object into the streams create(0) and, for a second map, create(1) gives */
+	int WriteWorldMap(const std::function<DataStream*(int)>& create);
 	/** saves the .are and .sto files to the destination folder */
 	int CompressSave(const path_t& folder, bool overrideRunning);
 	/**

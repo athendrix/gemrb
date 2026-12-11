@@ -6,6 +6,7 @@
 
 #include "TlkOverride.h"
 
+#include "CacheDir.h"
 #include "Interface.h"
 
 #include "Logging/Logging.h"
@@ -288,32 +289,34 @@ std::unique_ptr<DataStream> CTlkOverride::GetAuxHdr(bool create)
 {
 	char Signature[] = "TLK ";
 
-	path_t nPath = PathJoin(core->config.CachePath, "default.toh");
-	auto fs = std::make_unique<FileStream>();
+	CacheDir& cache = core->GetCache();
+	const path_t name = fmt::format("default.{}", TypeExt(IE_TOH_CLASS_ID));
 
 	while (true) {
-		if (fs->Modify(nPath)) {
+		std::unique_ptr<DataStream> fs { cache.Modify(name) };
+		if (fs) {
 			return fs;
 		}
 		if (create) {
-			fs->Create("default", IE_TOH_CLASS_ID);
+			fs.reset(cache.Create(name));
+			if (!fs) return nullptr;
 			fs->Write(Signature, 4);
 			fs->WriteFilling(TOH_HEADER_SIZE - 4);
 			create = false;
 			continue;
 		}
-		fs.reset();
 		return nullptr;
 	}
 }
 
 std::unique_ptr<DataStream> CTlkOverride::GetAuxTlk(bool create)
 {
-	path_t nPath = PathJoin(core->config.CachePath, "default.tot");
-	auto fs = std::make_unique<FileStream>();
+	CacheDir& cache = core->GetCache();
+	const path_t name = fmt::format("default.{}", TypeExt(IE_TOT_CLASS_ID));
 
 	while (true) {
-		if (fs->Modify(nPath)) {
+		std::unique_ptr<DataStream> fs { cache.Modify(name) };
+		if (fs) {
 			if (fs->Size() % (SEGMENT_SIZE + 12) == 0) {
 				return fs;
 			}
@@ -328,11 +331,11 @@ std::unique_ptr<DataStream> CTlkOverride::GetAuxTlk(bool create)
 		}
 
 		if (create) {
-			fs->Create("default", IE_TOT_CLASS_ID);
+			fs.reset(cache.Create(name));
+			if (!fs) return nullptr;
 			create = false;
 			continue;
 		}
-		fs.reset();
 		return nullptr;
 	}
 }

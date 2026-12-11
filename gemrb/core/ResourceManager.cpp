@@ -99,6 +99,11 @@ bool ResourceManager::AddSource(const path_t& path, const std::string& descripti
 	return true;
 }
 
+void ResourceManager::AddSource(PluginHolder<ResourceSource> source)
+{
+	searchPath.push_back(std::move(source));
+}
+
 void ResourceManager::AddPathToSource(const path_t& path, const std::string& description)
 {
 	for (const auto& path2 : searchPath) {

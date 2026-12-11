@@ -47,7 +47,6 @@ public:
 	bool Open(const path_t& filename);
 	bool Modify(const path_t& filename);
 	bool Create(const path_t& folder, const path_t& filename, SClass_ID ClassID);
-	bool Create(const path_t& filename, SClass_ID ClassID);
 	bool Create(const path_t& filename);
 	strret_t Read(void* dest, strpos_t length) override;
 	strret_t Write(const void* src, strpos_t length) override;

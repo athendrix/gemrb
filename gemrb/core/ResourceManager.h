@@ -35,6 +35,8 @@ public:
 	 * @param[in] type Plugin type used for source.
 	 **/
 	bool AddSource(const path_t& path, const std::string& description, PluginID type, int flags = 0);
+	/** Adds an already opened source (e.g. the cache, CacheDir.h) to the end of the search path. */
+	void AddSource(PluginHolder<ResourceSource> source);
 	void AddPathToSource(const path_t& path, const std::string& description);
 
 	/** returns true if resource exists */

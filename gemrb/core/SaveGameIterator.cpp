@@ -400,12 +400,9 @@ static bool DoSaveGame(const path_t& Path, bool overrideRunning, Holder<Sprite2D
 	gamedata->SaveAllStores();
 
 	// Create .wmp file from WorldMap() object
-	path_t wmpPath = Path;
-	if (core->HasFeature(GFFlags::HAS_EE_EFFECTS)) {
-		// create it inside the SAV instead
-		wmpPath = core->config.CachePath;
-	}
-	if (core->WriteWorldMap(wmpPath)) {
+	// (the EEs keep it inside the SAV instead: into the cache, which goes into the SAV)
+	const bool wmpInSave = core->HasFeature(GFFlags::HAS_EE_EFFECTS);
+	if (wmpInSave ? core->WriteWorldMapToCache() : core->WriteWorldMap(Path)) {
 		return false;
 	}
 

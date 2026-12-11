@@ -25,6 +25,7 @@
 #cmakedefine RPI 1
 #cmakedefine HAVE_MMAP ${HAVE_MMAP}
 #cmakedefine SUPPORTS_MEMSTREAM ${SUPPORTS_MEMSTREAM}
+#cmakedefine SIM_ONLY 1
 #cmakedefine BAKE_ICON 1
 #cmakedefine HAVE_ATTRIBUTE_UNUSED
 #cmakedefine HAVE_ATTRIBUTE_WARN_UNUSED_RESULT

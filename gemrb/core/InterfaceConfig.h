@@ -99,6 +99,14 @@ struct CoreSettings {
 	int GUIEnhancements = 23;
 
 	bool KeepCache = false;
+	// fork: keep the cache directory in memory instead of under CachePath (CacheDir.h); the
+	// default in SIM_ONLY builds. MemoryCacheLimit caps it, in MiB.
+#ifdef SIM_ONLY
+	bool CacheInMemory = true;
+#else
+	bool CacheInMemory = false;
+#endif
+	int MemoryCacheLimit = 1024;
 	bool MultipleQuickSaves = false;
 	bool UseAsLibrary = false;
 	// once GemRB own format is working well, this might be set to 0
