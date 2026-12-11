@@ -46,14 +46,14 @@ namespace {
 	using CommandDetail::ActionName;
 
 	// the script actions the GUI generates (GameControl clicks, the action bar, inventory)
-	constexpr std::array<const char*, 34> PeerActions {
+	constexpr std::array<const char*, 33> PeerActions {
 		"MoveToPoint", "RunToPoint", "AddWayPoint",
 		// talk, defend (protect), attack, the other click verbs (GameControl::PerformActionOn & co.)
 		"NIDSpecial1", "NIDSpecial2", "NIDSpecial3", "NIDSpecial4", "NIDSpecial5", "NIDSpecial6",
 		"NIDSpecial7", "NIDSpecial8", "NIDSpecial9",
 		"BashDoor", "PickPockets", "PickLock", "RemoveTraps", "UseContainer",
 		"Spell", "SpellNoDec", "SpellPoint", "SpellPointNoDec", "UseItem", "UseItemPoint",
-		"Attack", "Interact", "Dialogue", "LeaveParty",
+		"Attack", "Interact", "Dialogue",
 		// GUI buttons run through GemRB.ExecuteString
 		"EquipWeapon", "EquipMostDamagingMelee", "EquipRanged",
 		"NoAction", "Wait", "ProtectPoint", "Hide"
@@ -219,6 +219,10 @@ namespace {
 				return CommandDetail::CheckBag(game, cmd, false, reason);
 			case CommandVerb::JournalEntry:
 				return CommandDetail::CheckPeerJournalEntry(game, cmd, reason);
+			case CommandVerb::LeaveParty:
+			case CommandVerb::EndCutScene:
+				// they change the party and the game flow for every seat (fork/CLIENT.md §10)
+				return Refuse(reason, "host only");
 			case CommandVerb::StoreItem:
 				return CommandDetail::CheckPeerStoreItem(game, cmd, reason);
 			case CommandVerb::ConsolidateLoot:

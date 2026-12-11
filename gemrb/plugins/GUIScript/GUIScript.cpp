@@ -590,7 +590,13 @@ This is mainly a debugging command.\n\
 
 static PyObject* GemRB_EndCutSceneMode(PyObject* /*self*/, PyObject* /*args*/)
 {
-	core->SetCutSceneMode(false);
+	// a command, host only in a session (fork/CLIENT.md §10); at once in a local game, and
+	// without a game (the death window of a game being torn down) as before
+	if (core->GetGame()) {
+		RunPlayerCommand(Command(CommandVerb::EndCutScene));
+	} else {
+		core->SetCutSceneMode(false);
+	}
 	Py_RETURN_NONE;
 }
 
@@ -10174,16 +10180,8 @@ static PyObject* GemRB_LeaveParty(PyObject* /*self*/, PyObject* args)
 	GET_GAME();
 	GET_ACTOR_GLOBAL();
 
-	if (initDialog) {
-		if (initDialog == 2) {
-			GameScript::SetLeavePartyDialogFile(actor, nullptr);
-		}
-		if (actor->GetBase(IE_HITPOINTS) > 0) {
-			actor->Stop();
-			actor->AddAction("Dialogue([PC])");
-		}
-	}
-	game->LeaveParty(actor, false);
+	// a command, host only in a session (fork/CLIENT.md §10); at once in a local game
+	RunPlayerCommand(ActorCommand(CommandVerb::LeaveParty, actor, initDialog));
 
 	Py_RETURN_NONE;
 }

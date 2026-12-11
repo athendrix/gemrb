@@ -748,6 +748,14 @@ namespace {
 					CommandDetail::CloseBags(game, name);
 					return true;
 				}
+			case CommandVerb::LeaveParty:
+				{
+					const bool applied = CommandDetail::ApplyLeaveParty(game, cmd);
+					RefreshGUI();
+					return applied;
+				}
+			case CommandVerb::EndCutScene:
+				return CommandDetail::ApplyEndCutScene(cmd);
 			case CommandVerb::JournalEntry:
 				{
 					const bool applied = CommandDetail::ApplyJournalEntry(game, cmd);

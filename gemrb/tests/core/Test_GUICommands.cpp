@@ -1001,4 +1001,72 @@ TEST_F(GUICommandTest, JournalNotesFromAClientSeatReachEverySeat)
 	EXPECT_EQ(viaLink, direct);
 	EXPECT_NE(viaLink[1], viaLink[2]);
 }
+
+// --- 5. LeaveParty, EndCutScene: host only ----------------------------------------------------
+
+TEST_F(GUICommandTest, LeavePartyAndEndCutSceneAreHostOnly)
+{
+	Game* game = DeterminismHarness::LoadDemoGame();
+	ASSERT_NE(game, nullptr);
+	DeterminismHarness::Tick(game);
+	Actor* pc1 = game->GetPC(1, false);
+	const ieDword id = pc1->GetGlobalID();
+	std::string reason;
+
+	// a peer may not, in any form
+	const uint64_t before = ComputeStateHash(*game);
+	const std::vector<std::pair<const char*, Command>> refused = {
+		{ "LeaveParty", PC(CommandVerb::LeaveParty, id) },
+		{ "LeaveParty with dialogue", PC(CommandVerb::LeaveParty, id, 2) },
+		{ "EndCutScene", Command(CommandVerb::EndCutScene) },
+		{ "the LeaveParty action", Command::Action(id, "LeaveParty()") },
+	};
+	for (const auto& entry : refused) {
+		EXPECT_FALSE(CheckPeerCommand(*game, Peer(entry.second), &reason)) << entry.first;
+		EXPECT_FALSE(ApplyCommand(*game, Peer(entry.second))) << entry.first;
+		EXPECT_EQ(ComputeStateHash(*game), before) << entry.first;
+	}
+	EXPECT_FALSE(IsPeerAllowedAction("LeaveParty"));
+	{
+		Command batch(CommandVerb::Batch);
+		const std::vector<uint8_t> bytes = SerializeCommands({ PC(CommandVerb::LeaveParty, id) });
+		batch.text.assign(bytes.begin(), bytes.end());
+		EXPECT_FALSE(CheckPeerCommand(*game, Peer(batch), &reason)) << "in a batch";
+	}
+
+	// the host (single player) may: the GUI's commands apply at once
+	core->SetCutSceneMode(true);
+	ASSERT_TRUE(core->InCutSceneMode());
+	game->RunCommand(Command(CommandVerb::EndCutScene));
+	EXPECT_FALSE(core->InCutSceneMode());
+	const int size = game->GetPartySize(false);
+	EXPECT_FALSE(ApplyCommand(*game, PC(CommandVerb::LeaveParty, id, 3))); // no such dialogue mode
+	game->RunCommand(PC(CommandVerb::LeaveParty, id));
+	EXPECT_EQ(game->GetPartySize(false), size - 1);
+	EXPECT_FALSE(pc1->InParty);
+	EXPECT_FALSE(ApplyCommand(*game, PC(CommandVerb::LeaveParty, id))); // not in the party any more
+
+	Fuzz(game, { PC(CommandVerb::LeaveParty, game->GetPC(0, false)->GetGlobalID()), Command(CommandVerb::EndCutScene) }, 82);
+	EXPECT_EQ(game->GetPartySize(false), size - 1);
+}
+
+TEST_F(GUICommandTest, LeavePartyFromAClientSeatIsRefused)
+{
+	ieDword pc1 = 0;
+	const auto setup = [&](Server& server) {
+		pc1 = server.GetGame()->GetPC(1, false)->GetGlobalID();
+	};
+	const Plan plan = [&](unsigned int tick, Server&) -> std::vector<std::pair<uint8_t, std::vector<Command>>> {
+		if (tick == 2) return { { uint8_t(1), { PC(CommandVerb::LeaveParty, pc1), Command(CommandVerb::EndCutScene) } } };
+		return {};
+	};
+	bool checked = false;
+	const auto viaLink = RunSession(setup, plan, true, 4, [&](Server& server, const ClientWorld*) {
+		EXPECT_EQ(server.GetGame()->GetPartySize(false), 2);
+		checked = true;
+	});
+	const auto direct = RunSession(setup, plan, false, 4);
+	EXPECT_TRUE(checked);
+	EXPECT_EQ(viaLink, direct);
+}
 }

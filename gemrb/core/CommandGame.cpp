@@ -2,14 +2,20 @@
 //
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-// The last of the M4 left-overs as commands (fork/CLIENT.md §10): the journal's player notes.
+// The last of the M4 left-overs as commands (fork/CLIENT.md §10): the journal's player notes,
+// leaving the party and ending the cutscene mode (both host only).
 // A note's text travels in the command and becomes game state (Game::AddPlayerNote): its strref
 // is a function of the notes alone, it is hashed and saved with the simulation sidecar, and it
 // reaches the clients with the game detail. Nothing is written to the TLK or its override.
 
+#include "ie_stats.h"
+
 #include "CommandVerbs.h"
 #include "Game.h"
 #include "Interface.h"
+
+#include "GameScript/GameScript.h"
+#include "Scriptable/Actor.h"
 
 namespace GemRB {
 
@@ -64,6 +70,28 @@ namespace CommandDetail {
 		return true;
 	}
 
+	bool ApplyLeaveParty(Game& game, const Command& cmd)
+	{
+		Actor* actor = cmd.actors.size() == 1 ? game.GetActorByGlobalID(cmd.actors[0]) : nullptr;
+		if (!actor || !actor->InParty || cmd.ints[0] < 0 || cmd.ints[0] > 2) return false;
+		if (cmd.ints[0]) {
+			if (cmd.ints[0] == 2) {
+				GameScript::SetLeavePartyDialogFile(actor, nullptr);
+			}
+			if (actor->GetBase(IE_HITPOINTS) > 0) {
+				actor->Stop();
+				actor->AddAction("Dialogue([PC])");
+			}
+		}
+		game.LeaveParty(actor, false);
+		return true;
+	}
+
+	bool ApplyEndCutScene(const Command&)
+	{
+		core->SetCutSceneMode(false);
+		return true;
+	}
 }
 
 }

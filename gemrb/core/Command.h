@@ -205,6 +205,13 @@ enum class CommandVerb : uint8_t {
 	 * is added to section ints[0], or with ints[0] = -1 deleted (host only).
 	 */
 	JournalEntry = 42,
+	/**
+	 * actors[0] leaves the party (GemRB.LeaveParty, the party reform window), first talking
+	 * if ints[0] (2: with its leave-party dialogue file). Host only.
+	 */
+	LeaveParty = 43,
+	/** The cutscene mode ends (GemRB.EndCutSceneMode, the death window). Host only. */
+	EndCutScene = 44,
 
 	Count
 };

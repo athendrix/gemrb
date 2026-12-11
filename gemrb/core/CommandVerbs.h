@@ -53,6 +53,8 @@ namespace CommandDetail {
 	/** JournalEntry from a peer: a valid note, section, chapter and feedback; strrefs are host only. */
 	bool CheckPeerJournalEntry(const Game& game, const Command& cmd, std::string* reason);
 	bool ApplyJournalEntry(Game& game, const Command& cmd);
+	bool ApplyLeaveParty(Game& game, const Command& cmd);
+	bool ApplyEndCutScene(const Command& cmd);
 	/** The GUI's dragged item shows what the local seat holds. */
 	void ShowHeldItem(const Game& game);
 
