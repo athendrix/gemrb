@@ -56,7 +56,7 @@ private:
 	FrameResult UpdatePalette();
 	FrameResult UpdateVideoMode();
 
-	static void Wait(microseconds);
+	void Wait(microseconds);
 };
 
 }

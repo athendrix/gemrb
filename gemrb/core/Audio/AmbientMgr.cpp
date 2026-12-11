@@ -160,6 +160,11 @@ void AmbientMgr::HardStop()
 	}
 }
 
+void AmbientMgr::Pump(tick_t now)
+{
+	if (!player.joinable()) Tick(now);
+}
+
 int AmbientMgr::Play()
 {
 	while (playing) {

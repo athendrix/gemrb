@@ -284,6 +284,18 @@ fallback:
 	gamedata->AddSource(path, "Override", PLUGIN_RESOURCE_CACHEDDIRECTORY, flags);
 }
 
+// the main loop's state between frames (RunFrame)
+struct Interface::FrameLoop {
+	Holder<Font> fps;
+	Region fpsRgn;
+	String fpsstring = u"???.??? fps";
+	tick_t frame = 0;
+	tick_t time = 0;
+	tick_t timebase = 0;
+	tick_t lastGameUpdate = 0;
+	double frames = 0.0;
+};
+
 Interface::Interface(CoreSettings&& cfg)
 	: config(std::move(cfg))
 {
@@ -1079,8 +1091,16 @@ void Interface::DisableMusicPlaylist(size_t SongType)
 	}
 }
 
+
 /** this is the main loop */
 void Interface::Main()
+{
+	StartFrames();
+	while (RunFrame()) {}
+	QuitGame(0);
+}
+
+void Interface::StartFrames()
 {
 	int speed = vars.Get("Mouse Scroll Speed", 10);
 	SetMouseScrollSpeed(speed + 1);
@@ -1100,79 +1120,89 @@ void Interface::Main()
 		SetMouseScrollSpeed(scrollSpeed(config.CapFPS));
 	}
 
-	auto fps = GetTextFont();
+	frameLoop = std::make_unique<FrameLoop>();
+	FrameLoop& loop = *frameLoop;
+	loop.fps = GetTextFont();
 	// TODO: if we ever want to support dynamic resolution changes this will break
-	Region fpsRgn(0, config.Height - 30, 80, 30);
-	String fpsstring = u"???.??? fps";
+	loop.fpsRgn = Region(0, config.Height - 30, 80, 30);
 	// set for printing
-	fpsRgn.x = 5;
-	fpsRgn.y = 0;
+	loop.fpsRgn.x = 5;
+	loop.fpsRgn.y = 0;
 
-	tick_t frame = 0;
+	loop.time = GetMilliseconds();
+	loop.timebase = loop.time;
+}
+
+bool Interface::RunFrame()
+{
+	if (!frameLoop) StartFrames();
+	FrameLoop& loop = *frameLoop;
+
+	// a frame-driven movie takes over the frame as the blocking one takes over the loop
+	if (moviePlayer && movieInProgress) {
+		if (!moviePlayer->Step()) {
+			EndMovie();
+		}
+		return VideoDriver->SwapBuffers(0) == GEM_OK && !(QuitFlag & QF_KILL);
+	}
+
+	for (auto it = timers.begin(); it != timers.end();) {
+		if (it->IsRunning()) {
+			it->Update(loop.time);
+			++it;
+		} else {
+			it = timers.erase(it);
+		}
+	}
+
+	//don't change script when quitting is pending
+	while (QuitFlag && QuitFlag != QF_KILL) {
+		HandleFlags();
+	}
+
+	if (gamectrl) {
+		//eventflags are processed only when there is a game
+		if (EventFlag) {
+			HandleEvents();
+		}
+		HandleGUIBehaviour(gamectrl);
+	}
+
+	if (netPlay) netPlay->Poll(game.get());
+
 	tick_t time = GetMilliseconds();
-	tick_t timebase = time;
-	tick_t lastGameUpdate = 0;
+	loop.time = time;
+	if (presentationClient) {
+		// the server's game into the mirror, the GUI's commands to the server
+		presentationClient->Frame(game.get(), time);
+		if (!presentationClient->Running()) QuitFlag |= QF_KILL;
+	}
 
-	double frames = 0.0;
+	static const tick_t oneTick = 1000 / Time.ticksPerSec;
+	bool doGameStateUpdate = time - loop.lastGameUpdate >= oneTick;
+	if (doGameStateUpdate) {
+		GameLoop();
+		// TODO: find other animations that need to be synchronized
+		// we can create a manager for them and everything can be updated at once
+		GlobalColorCycle.AdvanceTime(time);
+		loop.lastGameUpdate = time;
+	}
 
-	do {
-		for (auto it = timers.begin(); it != timers.end();) {
-			if (it->IsRunning()) {
-				it->Update(time);
-				++it;
-			} else {
-				it = timers.erase(it);
-			}
+	winmgr->DrawWindows();
+	if (config.DrawFPS) {
+		loop.frame++;
+		if (time - loop.timebase > 1000) {
+			loop.frames = (loop.frame * 1000.0 / (time - loop.timebase));
+			loop.timebase = time;
+			loop.frame = 0;
+			loop.fpsstring = fmt::format(u"{:.3f} fps", loop.frames);
 		}
+		auto lock = winmgr->DrawHUD();
+		VideoDriver->DrawRect(loop.fpsRgn, ColorBlack);
+		loop.fps->Print(loop.fpsRgn, String(loop.fpsstring), IE_FONT_ALIGN_MIDDLE | IE_FONT_SINGLE_LINE, { ColorWhite, ColorBlack });
+	}
 
-		//don't change script when quitting is pending
-		while (QuitFlag && QuitFlag != QF_KILL) {
-			HandleFlags();
-		}
-
-		if (gamectrl) {
-			//eventflags are processed only when there is a game
-			if (EventFlag) {
-				HandleEvents();
-			}
-			HandleGUIBehaviour(gamectrl);
-		}
-
-		if (netPlay) netPlay->Poll(game.get());
-
-		time = GetMilliseconds();
-		if (presentationClient) {
-			// the server's game into the mirror, the GUI's commands to the server
-			presentationClient->Frame(game.get(), time);
-			if (!presentationClient->Running()) QuitFlag |= QF_KILL;
-		}
-
-		static const tick_t oneTick = 1000 / Time.ticksPerSec;
-		bool doGameStateUpdate = time - lastGameUpdate >= oneTick;
-		if (doGameStateUpdate) {
-			GameLoop();
-			// TODO: find other animations that need to be synchronized
-			// we can create a manager for them and everything can be updated at once
-			GlobalColorCycle.AdvanceTime(time);
-			lastGameUpdate = time;
-		}
-
-		winmgr->DrawWindows();
-		if (config.DrawFPS) {
-			frame++;
-			if (time - timebase > 1000) {
-				frames = (frame * 1000.0 / (time - timebase));
-				timebase = time;
-				frame = 0;
-				fpsstring = fmt::format(u"{:.3f} fps", frames);
-			}
-			auto lock = winmgr->DrawHUD();
-			VideoDriver->DrawRect(fpsRgn, ColorBlack);
-			fps->Print(fpsRgn, String(fpsstring), IE_FONT_ALIGN_MIDDLE | IE_FONT_SINGLE_LINE, { ColorWhite, ColorBlack });
-		}
-
-	} while (VideoDriver->SwapBuffers(config.CapFPS) == GEM_OK && !(QuitFlag & QF_KILL));
-	QuitGame(0);
+	return VideoDriver->SwapBuffers(config.CapFPS) == GEM_OK && !(QuitFlag & QF_KILL);
 }
 
 void Interface::InitVideo() const
@@ -1241,7 +1271,7 @@ void Interface::InitAudio()
 
 	// the null driver plays nothing, so it needs no threads to feed it (the headless simulation,
 	// and the tests, run without any thread of their own)
-	const bool audioThreads = config.AudioDriverName != "none";
+	const bool audioThreads = config.AudioDriverName != "none" && AudioDriver->Threaded();
 	ambientManager = std::make_unique<AmbientMgr>(audioThreads);
 	audioPlayback = std::make_unique<AudioPlayback>(gamedata->defaultSounds);
 	audioSpatialMonitor = std::make_unique<SpatialMonitor>();
@@ -1438,6 +1468,12 @@ SpatialMonitor& Interface::GetAudioSpatialMonitor()
 MusicLoop& Interface::GetMusicLoop()
 {
 	return *musicLoop;
+}
+
+void Interface::PumpAudio(tick_t now)
+{
+	if (musicLoop) musicLoop->Pump();
+	if (ambientManager) ambientManager->Pump(now);
 }
 
 ieStrRef Interface::UpdateString(ieStrRef strref, const String& text) const
@@ -2201,6 +2237,11 @@ bool Interface::DelSymbol(unsigned int index)
 int Interface::PlayMovie(const ResRef& movieRef)
 {
 	if (IsStar(movieRef)) return -1;
+	if (movieInProgress) {
+		// a frame-driven movie still showing: the new one replaces it
+		if (moviePlayer) moviePlayer->Stop();
+		EndMovie();
+	}
 	ResRef actualMovieRef = movieRef;
 
 	//check whether there is an override for this movie
@@ -2319,15 +2360,30 @@ int Interface::PlayMovie(const ResRef& movieRef)
 	WindowManager::CursorFeedback cur = winmgr->SetCursorFeedback(WindowManager::MOUSE_NONE);
 	winmgr->DrawWindows();
 
+	movieInProgress = std::make_unique<MovieInProgress>(MovieInProgress { movieRef, win, cur, inCutScene, std::move(soundOverride) });
+	if (frameDriven) {
+		// RunFrame() steps it and ends it
+		moviePlayer->Start(win, true);
+		return 0;
+	}
 	moviePlayer->Play(win);
-	win->Close();
-	winmgr->SetCursorFeedback(cur);
+	EndMovie();
+	return 0;
+}
+
+void Interface::EndMovie()
+{
+	if (!movieInProgress) return;
+	const std::unique_ptr<MovieInProgress> movie = std::move(movieInProgress);
+	if (frameDriven && moviePlayer) moviePlayer->Finish();
+	movie->window->Close();
+	winmgr->SetCursorFeedback(WindowManager::CursorFeedback(movie->cursorFeedback));
 	// only reset if it wasn't active before we started or if there's no game yet
-	if (!inCutScene) {
+	if (!movie->inCutScene) {
 		SetCutSceneMode(false);
 	}
-	if (soundOverride) {
-		soundOverride->Stop();
+	if (movie->soundOverride) {
+		movie->soundOverride->Stop();
 	}
 
 	//restarting music
@@ -2336,9 +2392,8 @@ int Interface::PlayMovie(const ResRef& movieRef)
 	ambientManager->Activate();
 
 	// make the movie available in the movies list immediately
-	vars.Set(movieRef, 1);
+	vars.Set(movie->ref, 1);
 	SaveConfig();
-	return 0;
 }
 
 void Interface::SetGame(std::unique_ptr<Game> newGame)

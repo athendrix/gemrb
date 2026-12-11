@@ -31,6 +31,27 @@ BOOL WINAPI DllEntryPoint(HINSTANCE /*hinstDLL*/, DWORD /*fdwReason*/,
 
 namespace GemRB {
 
+static uint64_t presentationClock = 0;
+
+void SetPresentationClock(uint64_t microseconds)
+{
+	presentationClock = microseconds;
+}
+
+uint64_t GetPresentationClock()
+{
+	return presentationClock;
+}
+
+#ifdef __wasi__
+tick_t GetMilliseconds()
+{
+	if (presentationClock) return tick_t(presentationClock / 1000);
+	using namespace std::chrono;
+	return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+}
+#endif
+
 //// Globally used functions
 
 /** Calculates distance between 2 points */

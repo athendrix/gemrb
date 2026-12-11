@@ -92,6 +92,9 @@ public:
 	virtual void SetReverbProperties(const MapReverbProperties&) { /* Goodie feature per backend */ };
 
 	virtual StreamMode GetStreamMode() const = 0;
+	/** false: no threads feed music and ambients; the host calls Interface::PumpAudio() instead
+	 * (the Valhalla client's mixer, which has no threads, fork/CLIENT.md M5). */
+	virtual bool Threaded() const { return true; }
 };
 
 }

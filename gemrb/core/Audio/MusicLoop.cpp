@@ -91,25 +91,35 @@ void MusicLoop::Loop()
 	while (loop) {
 		// Without at least some waiting, the mutex may stay locked
 		std::this_thread::sleep_for(std::chrono::milliseconds(needToPoll ? 30 : 1));
-		std::lock_guard<std::recursive_mutex> l(mutex);
+		Step();
+	}
+}
 
-		if (!currentMusic) {
-			continue;
-		}
+void MusicLoop::Pump()
+{
+	if (!loopThread.joinable()) Step();
+}
 
-		streamHandle->SetVolume(core->GetAudioSettings().GetMusicVolume());
+void MusicLoop::Step()
+{
+	std::lock_guard<std::recursive_mutex> l(mutex);
 
-		if (rampUp) {
-			FillBuffers(8);
-			rampUp = false;
-			continue;
-		}
+	if (!currentMusic) {
+		return;
+	}
 
-		if (streamHandle->HasProcessed() && !FillBuffers(1)) {
-			core->GetMusicMgr()->PlayNext();
-			if (currentMusic) {
-				FillBuffers(1);
-			}
+	streamHandle->SetVolume(core->GetAudioSettings().GetMusicVolume());
+
+	if (rampUp) {
+		FillBuffers(8);
+		rampUp = false;
+		return;
+	}
+
+	if (streamHandle->HasProcessed() && !FillBuffers(1)) {
+		core->GetMusicMgr()->PlayNext();
+		if (currentMusic) {
+			FillBuffers(1);
 		}
 	}
 }
