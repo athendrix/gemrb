@@ -33,6 +33,9 @@ void GameSimulation::SetLocalSeat(uint8_t seat, unsigned int inputDelay)
 	CommandQueue& queue = game.GetCommandQueue();
 	queue.localSeat = seat;
 	queue.inputDelay = inputDelay;
+	// every command goes through the lockstep queue, including the ones the GUI wants an answer
+	// for at once (those get a prediction instead, see CommandQueue::AppliesAtOnce())
+	queue.networked = true;
 }
 
 std::vector<Command> GameSimulation::LocalCommands(uint32_t tick) const
