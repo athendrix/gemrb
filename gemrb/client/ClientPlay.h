@@ -48,6 +48,7 @@ public:
 	/** Wall time between frames once in the game, in microseconds (the whole engine frame). */
 	const std::vector<uint32_t>& FrameTimes() const noexcept { return frameTimes; }
 	const ClientWorld& World() const noexcept { return world; }
+	const ClientPresenter& Presenter() const noexcept { return presenter; }
 
 private:
 	void Script(Game& game, uint32_t tick) const;

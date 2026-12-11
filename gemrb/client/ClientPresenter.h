@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 namespace GemRB {
 
@@ -39,12 +40,21 @@ public:
 	 * party, doors, fog, pause and time. Positions are the latest; Interpolate() moves them.
 	 */
 	void Apply(const ClientWorld& world, Game& game);
+	/**
+	 * Completed details (ClientWorld::TakeChangedDetails()): a party member's CHR becomes its
+	 * mirror (inventory, spellbook, effects, portraits: what the GUI reads), with the server's
+	 * modified stats; the game's detail sets reputation, formation and journal. Details of
+	 * actors that are not mirrored party members are kept by the world and applied when they join.
+	 */
+	void ApplyDetails(const ClientWorld& world, Game& game, const std::vector<uint32_t>& subjects);
 	/** Places the mirror actors at render fraction alpha between the last two views. */
 	void Interpolate(const ClientWorld& world, float alpha);
 	/** Empty if the mirror holds exactly the latest view's records (positions at alpha 1), else what differs. */
 	std::string Check(const ClientWorld& world, const Game& game) const;
 
 	size_t Mirrors() const noexcept { return mirrors.size(); }
+	/** Party members made from their detail. */
+	size_t Imported() const noexcept { return imported.size(); }
 	Actor* Mirror(uint32_t id) const;
 
 private:
@@ -52,9 +62,11 @@ private:
 	void Update(Actor& actor, const Valhalla::ViewActor& record) const;
 	void Remove(Game& game, uint32_t id);
 	void EnterArea(Game& game, const std::string& name);
-	void SyncParty(Game& game, const Valhalla::ViewArea& area);
+	void SyncParty(Game& game, const Valhalla::ViewArea& area, const ClientWorld& world);
+	bool ImportMember(Game& game, uint32_t id, const Valhalla::DetailBlob& blob);
 
-	std::unordered_map<uint32_t, Actor*> mirrors; // owned: removed from maps and party before deletion
+	std::unordered_map<uint32_t, Actor*> mirrors; // the game owns them; removed from maps and party before deletion
+	std::unordered_map<uint32_t, uint32_t> imported; // detail version a mirror was made from
 	Map* map = nullptr;
 	bool localPartyGone = false;
 	uint64_t appliedViews = 0;

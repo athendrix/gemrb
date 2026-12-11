@@ -131,6 +131,11 @@ void ClientPlay::Frame(Game* game, tick_t now)
 		if (!options.script.empty()) Script(*game, world.Latest().tick - firstTick);
 		if (options.ticks && world.Latest().tick - firstTick >= options.ticks) running = false;
 	}
+	// party sheets and the game's detail, as they complete (also between views)
+	if (world.HasView()) {
+		const std::vector<uint32_t> changed = world.TakeChangedDetails();
+		if (!changed.empty()) presenter.ApplyDetails(world, *game, changed);
+	}
 	if (closed()) return;
 	presenter.Interpolate(world, world.Alpha(now, options.tickMs));
 	SendCommands(*game);

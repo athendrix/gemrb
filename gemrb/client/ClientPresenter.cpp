@@ -6,18 +6,22 @@
 
 #include "ie_stats.h"
 
+#include "ActorMgr.h"
 #include "CharAnimations.h"
 #include "Game.h"
 #include "Interface.h"
 #include "Map.h"
+#include "PluginMgr.h"
 #include "TileMap.h"
 
 #include "GUI/GameControl.h"
 #include "Logging/Logging.h"
 #include "Scriptable/Actor.h"
 #include "Scriptable/Door.h"
+#include "Streams/MemoryStream.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
 
@@ -130,6 +134,7 @@ void ClientPresenter::Remove(Game& game, uint32_t id)
 	if (it == mirrors.end()) return;
 	Actor* actor = it->second;
 	mirrors.erase(it);
+	imported.erase(id);
 	game.SelectActor(actor, false, SELECT_QUIET);
 	const int slot = game.InParty(actor);
 	if (slot >= 0) game.DelPC(unsigned(slot), false);
@@ -165,7 +170,7 @@ void ClientPresenter::EnterArea(Game& game, const std::string& name)
 	}
 }
 
-void ClientPresenter::SyncParty(Game& game, const ViewArea& area)
+void ClientPresenter::SyncParty(Game& game, const ViewArea& area, const ClientWorld& world)
 {
 	// the local game's own party (what the GUI's new game made) gives way to the server's
 	if (!localPartyGone) {
@@ -188,12 +193,88 @@ void ClientPresenter::SyncParty(Game& game, const ViewArea& area)
 		Actor* actor = Mirror(record->id);
 		if (!actor || game.InParty(actor) >= 0) continue;
 		game.JoinParty(actor, 0);
+		if (const Valhalla::DetailBlob* blob = world.Detail(record->id)) {
+			ImportMember(game, record->id, *blob);
+			actor = Mirror(record->id);
+		}
 		if (!(record->flags & uint8_t(ActorFlag::Owned))) continue;
 		// the camera starts on the seat's first own party member
 		if (game.selected.empty()) {
 			if (GameControl* gc = core->GetGameControl()) gc->MoveViewportTo(actor->Pos, true);
 		}
 		game.SelectActor(actor, true, SELECT_QUIET);
+	}
+}
+
+bool ClientPresenter::ImportMember(Game& game, uint32_t id, const Valhalla::DetailBlob& blob)
+{
+	Actor* mirror = Mirror(id);
+	if (!mirror || game.InParty(mirror) < 0 || !mirror->GetCurrentArea()) return false;
+	const auto done = imported.find(id);
+	if (done != imported.end() && done->second == blob.version) return true;
+
+	// untrusted bytes: the detail decoder checks the frame, the CRE importer reads through a
+	// bounded memory stream (reads past its end fail) and the result is checked again below
+	Valhalla::ActorDetail detail;
+	if (!Valhalla::DecodeActorDetail(blob.bytes, detail) || detail.chr.empty() || detail.modified.size() > MAX_STATS) return false;
+	auto am = GetImporter<ActorMgr>(IE_CRE_CLASS_ID);
+	if (!am) return false;
+	void* buffer = malloc(detail.chr.size());
+	if (!buffer) return false;
+	memcpy(buffer, detail.chr.data(), detail.chr.size());
+	if (!am->Open(new MemoryStream("detail", buffer, strpos_t(detail.chr.size())))) return false;
+	Actor* fresh = am->GetActor(mirror->InParty);
+	if (!fresh) return false;
+	if (!fresh->GetAnims()) {
+		// no animation for it here: keep the plain mirror
+		delete fresh;
+		return false;
+	}
+
+	fresh->AssignGlobalID(id);
+	for (size_t i = 0; i < detail.modified.size(); ++i) {
+		fresh->Modified[i] = detail.modified[i];
+	}
+	fresh->SetPos(mirror->Pos);
+	fresh->SetOrientation(mirror->GetOrientation(), false);
+	fresh->SetStanceDirect(mirror->GetStance());
+	fresh->SetStanceTicks(mirror->GetStanceTicks());
+	Map* where = mirror->GetCurrentArea();
+	where->RemoveActor(mirror);
+	where->AddActor(fresh, true);
+	game.ReplacePC(mirror, fresh);
+	mirrors[id] = fresh;
+	imported[id] = blob.version;
+	delete mirror;
+	return true;
+}
+
+void ClientPresenter::ApplyDetails(const ClientWorld& world, Game& game, const std::vector<uint32_t>& subjects)
+{
+	for (uint32_t subject : subjects) {
+		const Valhalla::DetailBlob* blob = world.Detail(subject);
+		if (!blob) continue;
+		if (blob->kind == uint8_t(Valhalla::DetailKind::PartyMember)) {
+			ImportMember(game, subject, *blob);
+		} else if (blob->kind == uint8_t(Valhalla::DetailKind::Game) && subject == 0) {
+			Valhalla::GameDetail detail;
+			if (!Valhalla::DecodeGameDetail(blob->bytes, detail)) continue;
+			game.Reputation = ieDword(std::max(0, detail.reputation));
+			game.WhichFormation = detail.formation <= 4 ? detail.formation : 0;
+			std::vector<std::unique_ptr<GAMJournalEntry>> journal;
+			journal.reserve(detail.journal.size());
+			for (const Valhalla::JournalDetail& entry : detail.journal) {
+				auto copy = std::make_unique<GAMJournalEntry>();
+				copy->Text = ieStrRef(entry.strref);
+				copy->GameTime = entry.gameTime;
+				copy->Chapter = entry.chapter;
+				copy->unknown09 = 0;
+				copy->Section = entry.section;
+				copy->Group = entry.group;
+				journal.push_back(std::move(copy));
+			}
+			game.SetJournal(std::move(journal));
+		}
 	}
 }
 
@@ -230,7 +311,7 @@ void ClientPresenter::Apply(const ClientWorld& world, Game& game)
 	for (uint32_t id : gone) {
 		Remove(game, id);
 	}
-	SyncParty(game, area);
+	SyncParty(game, area, world);
 	map->QueueForPresentation(); // what the tick did on the server
 
 	// doors open and close as the server's do (their sounds come as events)

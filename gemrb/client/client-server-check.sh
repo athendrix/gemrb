@@ -31,7 +31,12 @@ while [ ! -s "$work/port" ]; do
 done
 port=$(cat "$work/port")
 
-"$client" --connect "127.0.0.1:$port" --seat 0 --check --script combat --ticks "$ticks" -c "$work/client.cfg"
+status=0
+"$client" --connect "127.0.0.1:$port" --seat 0 --check --script combat --ticks "$ticks" -c "$work/client.cfg" 2> "$work/client.log" || status=$?
+grep 'gemrb-client:' "$work/client.log" || true
+if [ $status -ne 0 ]; then tail -20 "$work/client.log"; exit 1; fi
+# the party's sheets came over the detail channel and became the mirror's party members
+if ! grep -q ', 2 party sheets imported' "$work/client.log"; then echo "the party's details were not imported"; exit 1; fi
 wait $pid
 trap - EXIT
 

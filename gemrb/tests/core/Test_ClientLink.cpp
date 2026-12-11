@@ -12,15 +12,20 @@
 #include "../../client/ClientLink.h"
 #include "../../client/ClientProtocol.h"
 #include "../../client/ClientWorld.h"
+#include "../../core/ActorMgr.h"
 #include "../../core/Command.h"
 #include "../../core/Determinism.h"
 #include "../../core/Game.h"
 #include "../../core/Interface.h"
 #include "../../core/Map.h"
+#include "../../core/PluginMgr.h"
 #include "../../core/Scriptable/Actor.h"
+#include "../../core/Streams/MemoryStream.h"
 #include "../../sim/GoldenScenarios.h"
 #include "../../sim/ValhallaServer.h"
 
+#include <cstdlib>
+#include <cstring>
 #include <gtest/gtest.h>
 #include <random>
 #include <vector>
@@ -308,4 +313,59 @@ TEST_F(ClientLinkTest, FuzzedMessagesDecodeSafely)
 	}
 }
 
+TEST_F(ClientLinkTest, FuzzedPartySheetsImportSafely)
+{
+	// the client imports a party member's CHR from the detail channel (ClientPresenter): the
+	// importer must survive whatever bytes a server sends
+	Server server;
+	Start(server);
+	server.HostTick();
+	Valhalla::DetailAssembler assembler;
+	std::vector<uint8_t> chr;
+	for (const Valhalla::OutEvent& event : server.Events()) {
+		Valhalla::EventData decoded;
+		if (!Valhalla::DecodeEvent(event.bytes.data(), event.bytes.size(), decoded)) continue;
+		Valhalla::DetailBlob blob;
+		if (decoded.type != Valhalla::EventType::Detail || !assembler.Add(decoded, blob)) continue;
+		Valhalla::ActorDetail detail;
+		if (blob.kind == uint8_t(Valhalla::DetailKind::PartyMember) && Valhalla::DecodeActorDetail(blob.bytes, detail)) {
+			chr = detail.chr;
+			break;
+		}
+	}
+	ASSERT_FALSE(chr.empty());
+
+	const auto import = [](const std::vector<uint8_t>& bytes) {
+		auto am = GetImporter<ActorMgr>(IE_CRE_CLASS_ID);
+		if (!am || bytes.empty()) return;
+		void* buffer = malloc(bytes.size());
+		memcpy(buffer, bytes.data(), bytes.size());
+		if (!am->Open(new MemoryStream("fuzz", buffer, strpos_t(bytes.size())))) return;
+		delete am->GetActor(1);
+	};
+	import(chr);
+
+	std::mt19937 rng(77);
+	for (int round = 0; round < 3000; ++round) {
+		std::vector<uint8_t> bytes = chr;
+		switch (rng() % 3) {
+			case 0:
+				bytes.resize(rng() % bytes.size());
+				break;
+			case 1:
+				// counts and offsets live in the headers: hit them more often
+				for (int i = 0; i < 6; ++i) {
+					const size_t at = rng() % 2 ? rng() % std::min<size_t>(bytes.size(), 0x300) : rng() % bytes.size();
+					bytes[at] = uint8_t(rng());
+				}
+				break;
+			default:
+				for (int i = 0; i < 64; ++i) {
+					bytes[rng() % bytes.size()] ^= uint8_t(1u << (rng() % 8));
+				}
+				break;
+		}
+		import(bytes);
+	}
+}
 }

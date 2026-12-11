@@ -91,8 +91,8 @@ int main(int argc, char* argv[])
 		gemrb.Main();
 		const bool failed = play->Failed();
 		if (options.check) {
-			fprintf(stderr, "gemrb-client: %llu views checked%s%s\n", (unsigned long long) play->ViewsChecked(),
-				failed ? ", failed: " : "", failed ? play->Error().c_str() : "");
+			fprintf(stderr, "gemrb-client: %llu views checked, %zu party sheets imported%s%s\n", (unsigned long long) play->ViewsChecked(),
+				play->Presenter().Imported(), failed ? ", failed: " : "", failed ? play->Error().c_str() : "");
 		}
 		if (failed) status = 1;
 		std::vector<uint32_t> times = play->FrameTimes();
