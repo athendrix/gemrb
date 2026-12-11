@@ -407,3 +407,23 @@ Measured before and after in Status. Targets, all equivalent in behaviour:
   - Drawing: the mirror's actors are queued for drawing by `Map::QueueForPresentation()` (the tick's
     `GenerateQueues()` would activate, schedule and delete dead actors), sorted again after interpolation.
     Checked with SDL under Xvfb: the demo area with the party and the rabbit, the actors walking smoothly.
+- **M4, the UI on the client world** (first part done). Single player keeps its direct path: without a
+  `PresentationClient` nothing changes (two Games per process are not safe: `core`, `gamedata` and the global ID
+  counter are process-wide), and the client is a separate process. In the client the GUI windows keep their code
+  and read the mirror, which is client-side data filled from views and details:
+  - portraits, hit points, selection: the mirror party (made from the details' CHR, hit points and state from
+    every view; selection is local, the seat's own members selected at the start);
+  - action bar and radial menu, inventory, spellbook, record screen, level-up: the party member's mirror actor,
+    a complete actor imported from its CHR with the server's modified stats; a command that touches a party member
+    makes the server send its detail again (only when its bytes changed), so the window refreshes from the new
+    sheet; until then, the GUI-synchronous verbs show `PredictCommand()`'s answer, as in a lockstep session;
+  - reputation, formation, journal: the game's detail;
+  - message window, overhead text, sounds and speech: events (`ClientPresenter::PresentEvents`; resource names
+    must be plain 1–8 character names, so a server cannot point the client at a path);
+  - every action: the GUI's own code queues commands (`CommandQueue::networked`), which the client sends.
+  Not yet: dialogue (the DialogOpen/State/Close events are decoded but do not drive the dialogue windows; the GUI
+  needs a client-side `DialogHandler` fed from them), containers and stores (their contents need a detail kind),
+  projectiles and visual effects on the mirror, area animation flags, party members outside the camera's area,
+  and choosing the spatial/voice preset per sound (the events do not carry the channel).
+  The CHR import is hardened against hostile sheets (counts fitted to the file, invalid spell pages skipped, at
+  least the game's inventory slots), found by fuzzing the import (`FuzzedPartySheetsImportSafely`).

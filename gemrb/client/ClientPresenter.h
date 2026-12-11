@@ -47,6 +47,14 @@ public:
 	 * actors that are not mirrored party members are kept by the world and applied when they join.
 	 */
 	void ApplyDetails(const ClientWorld& world, Game& game, const std::vector<uint32_t>& subjects);
+	/**
+	 * Events as the engine presents them: sounds and speech (only plain resource names are
+	 * played), message window lines, overhead text on the mirror actors, refused commands as
+	 * feedback. Dialogue events are not presented yet (fork/CLIENT.md, status).
+	 */
+	void PresentEvents(const std::vector<Valhalla::EventData>& events);
+	/** A resource name a server may make the client open: 1 to 8 of [A-Za-z0-9_#!$@-]. */
+	static bool PlainResRef(const std::string& name);
 	/** Places the mirror actors at render fraction alpha between the last two views. */
 	void Interpolate(const ClientWorld& world, float alpha);
 	/** Empty if the mirror holds exactly the latest view's records (positions at alpha 1), else what differs. */

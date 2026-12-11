@@ -8,17 +8,20 @@
 
 #include "ActorMgr.h"
 #include "CharAnimations.h"
+#include "DisplayMessage.h"
 #include "Game.h"
 #include "Interface.h"
 #include "Map.h"
 #include "PluginMgr.h"
 #include "TileMap.h"
 
+#include "Audio/Playback.h"
 #include "GUI/GameControl.h"
 #include "Logging/Logging.h"
 #include "Scriptable/Actor.h"
 #include "Scriptable/Door.h"
 #include "Streams/MemoryStream.h"
+#include "Strings/StringConversion.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -334,6 +337,55 @@ void ClientPresenter::Apply(const ClientWorld& world, Game& game)
 
 	game.SetPaused(view.flags & uint8_t(Valhalla::ViewFlag::Paused));
 	game.GameTime = view.gameTime;
+}
+
+bool ClientPresenter::PlainResRef(const std::string& name)
+{
+	if (name.empty() || name.size() > 8) return false;
+	return std::all_of(name.begin(), name.end(), [](char c) {
+		return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '#' || c == '!' || c == '$' || c == '@' || c == '-';
+	});
+}
+
+static Color Unpack(uint32_t c)
+{
+	return Color(uint8_t(c), uint8_t(c >> 8), uint8_t(c >> 16), uint8_t(c >> 24));
+}
+
+void ClientPresenter::PresentEvents(const std::vector<Valhalla::EventData>& events)
+{
+	using Valhalla::EventType;
+	for (const Valhalla::EventData& event : events) {
+		switch (event.type) {
+			case EventType::Sound:
+			case EventType::Speech:
+				{
+					// names only: never a path into the client's files
+					if (!PlainResRef(event.resource)) break;
+					const Point where(event.x, event.y);
+					const SFXChannel channel = event.type == EventType::Speech ? SFXChannel::Dialog : SFXChannel::Actions;
+					if (event.spatial) {
+						core->GetAudioPlayback().Play(event.resource, event.type == EventType::Speech ? AudioPreset::SpatialVoice : AudioPreset::Spatial, channel, where);
+					} else {
+						core->GetAudioPlayback().Play(event.resource, AudioPreset::ScreenAction, channel);
+					}
+					break;
+				}
+			case EventType::Text:
+				if (displaymsg && !event.text.empty()) displaymsg->DisplayMarkupString(StringFromUtf8(event.text.c_str()));
+				break;
+			case EventType::OverheadText:
+				if (Actor* actor = Mirror(event.speaker)) {
+					actor->overHead.SetText(StringFromUtf8(event.text.c_str()), true, true, Unpack(event.color));
+				}
+				break;
+			case EventType::CommandRejected:
+				Log(WARNING, "Client", "The server refused a command: {}", event.text);
+				break;
+			default:
+				break;
+		}
+	}
 }
 
 void ClientPresenter::Interpolate(const ClientWorld& world, float alpha)

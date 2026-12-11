@@ -131,6 +131,8 @@ void ClientPlay::Frame(Game* game, tick_t now)
 		if (!options.script.empty()) Script(*game, world.Latest().tick - firstTick);
 		if (options.ticks && world.Latest().tick - firstTick >= options.ticks) running = false;
 	}
+	// sounds, text and overhead text of the ticks the views showed
+	if (world.HasView()) presenter.PresentEvents(world.TakeEvents());
 	// party sheets and the game's detail, as they complete (also between views)
 	if (world.HasView()) {
 		const std::vector<uint32_t> changed = world.TakeChangedDetails();
