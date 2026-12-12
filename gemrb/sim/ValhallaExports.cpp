@@ -235,12 +235,13 @@ extern "C"
 
 		EnableFileSourceStats(config.ioStats);
 		std::string error;
+		// one recognisable line: the server then idles, its ticks do nothing
 		if (!Valhalla::Server::StartEngine(config.settings, config.seed, &error)) {
-			HostLog(error);
+			HostLog("server start failed: " + error);
 			return;
 		}
 		if (!TheServer().Start(config, &error)) {
-			HostLog(error);
+			HostLog("server start failed: " + error);
 			return;
 		}
 		CommandBuffer().assign(TheServer().Config().commandMax, 0);

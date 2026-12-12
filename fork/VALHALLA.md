@@ -299,9 +299,9 @@ behind a new `chitin.key`. Then:
 
 | | result |
 |---|---|
-| native gemrb-sim, golden scenarios | 38/38 checkpoints match; 3 BIFs opened once; 53 of 147 64 KiB chunks read (3.3 of 9.2 MiB); decompressed cache 1.9 of 16 MiB, 130 misses, 0 evictions; peak RSS 33 MiB; ~93 µs per tick (unchanged) |
+| native gemrb-sim (`SIM_ONLY`, static), golden scenarios | 38/38 checkpoints match; 3 BIFs opened once; 49 of 147 64 KiB chunks read (3.1 of 9.2 MiB); decompressed cache 0.8 of 16 MiB, 51 misses, 0 evictions; peak RSS 15 MiB (14 with loose files); ~80 µs per tick (unchanged). The full build (every plugin) reads 53 chunks, 33 MiB RSS |
 | wasm gemrb-sim (wasmtime) | 38/38; 49 of 147 chunks; 26.0 MiB linear memory (25.1 with loose files) |
-| `valhalla run`, the install bound, from a save, 1 seat | the server read 49 of 147 chunks; its game state hashes equal those with the loose demo bound the same way |
+| `valhalla run`, the install bound, from a save, 1 seat | the server read 49 of 147 chunks; its game state hashes equal those with the loose demo bound the same way; the client loads the same save through `ValhallaJoin.py` and mirrors the server (client linear memory 55 MiB) |
 | the same with a 400 MiB filler (a 445 MB ROM, read on demand) | 49 of 6451 chunks read; peak RSS of `valhalla` 595 MiB, as with the 31 MB ROM (608 MiB): the archive is not loaded; same game state hashes |
 | `valhalla check` on the bound ROM | server replay and rollback PASS; 103 µs per server tick, 26 MiB server memory, snapshot 0.2 ms |
 | GemRB start with `GameType = bg2ee` on the extracted BG2:EE 2DA/IDS/CRE/ITM/SPL/EFF (10 492 files in `override/`, an empty KEY and TLK), native and wasm | the engine initialises; it stops, as expected, at the missing `baldur.gam` |

@@ -14,6 +14,7 @@
 
 import GemRB
 import LoadScreen
+from GUIDefines import LOG_ERROR
 
 def Token (Name):
 	return GemRB.GetToken (Name) or ""
@@ -42,7 +43,8 @@ def OnLoad ():
 			Found = Game
 			break
 	if Found is None:
-		print ("ValhallaJoin: no savegame %s in the ROM's saves; showing the start screen" % Wanted)
+		# an error, so the client module's log (errors only) shows it
+		GemRB.Log (LOG_ERROR, "ValhallaJoin", "no savegame %s among the ROM's saves; showing the start screen" % Wanted)
 		GemRB.SetNextScript ("Start")
 		return
 
