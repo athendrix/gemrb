@@ -9700,7 +9700,8 @@ static PyObject* GemRB_GetRumour(PyObject* /*self*/, PyObject* args)
 	int percent;
 	PyObject* rumourRef = nullptr;
 	PARSE_ARGS(args, "iO", &percent, &rumourRef);
-	if (RAND(0, 99) >= percent) {
+	// text only: the cosmetic RNG, never the simulation's (Interface::GetRumour)
+	if (CosmeticRAND(0, 99) >= percent) {
 		return PyLong_FromLong(-1);
 	}
 

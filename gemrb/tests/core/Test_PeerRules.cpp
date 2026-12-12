@@ -974,4 +974,24 @@ TEST_F(PeerRulesTest, ASequencerOfferOpensTheWindowOnTheOwningSeat)
 		}
 	}
 }
+
+// --- 5. Rumours: text, from the cosmetic RNG -----------------------------------------------
+
+// GemRB.GetRumour after a drink or donation: the simulation's RNG, its script state and the
+// state hash stay as they were, so a replay of the commands gives the same game
+TEST_F(PeerRulesTest, RumoursLeaveTheSimulationAlone)
+{
+	Game* game = Load();
+	ASSERT_NE(game, nullptr);
+	const auto rng = game->GetSimRNG().GetState();
+	const uint64_t before = ComputeStateHash(*game);
+	bool some = false;
+	for (int i = 0; i < 50; ++i) {
+		some |= core->GetRumour(ResRef("riddler")) != ieStrRef(-1);
+	}
+	EXPECT_TRUE(some) << "the demo's riddler has states without conditions";
+	EXPECT_EQ(core->GetRumour(ResRef("nosuchdl")), ieStrRef(-1));
+	EXPECT_EQ(game->GetSimRNG().GetState(), rng);
+	EXPECT_EQ(ComputeStateHash(*game), before);
+}
 }

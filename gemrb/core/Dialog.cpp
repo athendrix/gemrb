@@ -36,7 +36,9 @@ int Dialog::FindRandomState(Scriptable* target) const
 {
 	unsigned int max = TopLevelCount;
 	if (!max) return -1;
-	unsigned int pick = RAND(0u, max - 1);
+	// only rumours pick a random state (Interface::GetRumour): text for the GUI, so the
+	// cosmetic RNG (fork/CLIENT.md §11)
+	unsigned int pick = CosmeticRAND(0u, max - 1);
 	for (unsigned int i = pick; i < max; i++) {
 		const Holder<Condition> cond = GetState(i)->condition;
 		if (cond && cond->Evaluate(target)) {

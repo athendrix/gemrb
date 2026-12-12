@@ -55,6 +55,7 @@ class GEM_EXPORT Dialog {
 public:
 	Holder<DialogState> GetState(unsigned int index) const;
 	int FindFirstState(Scriptable* target) const;
+	/** A random top-level state whose condition holds (a rumour); draws from the cosmetic RNG. */
 	int FindRandomState(Scriptable* target) const;
 
 public:

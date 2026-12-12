@@ -3722,22 +3722,27 @@ int Interface::GetMouseScrollSpeed() const
 ieStrRef Interface::GetRumour(const ResRef& dlgref)
 {
 	PluginHolder<DialogMgr> dm = GetImporter<DialogMgr>(IE_DLG_CLASS_ID, gamedata->GetResourceStream(dlgref, IE_DLG_CLASS_ID));
-	Holder<Dialog> dlg = dm->GetDialog();
+	Holder<Dialog> dlg = dm ? dm->GetDialog() : nullptr;
 
-	if (!dlg) {
+	if (!dlg || !game) {
 		Log(ERROR, "Interface", "Cannot load dialog: {}", dlgref);
 		return ieStrRef(-1);
 	}
 	Scriptable* pc = game->GetSelectedPCSingle(false);
 
-	// forcefully rerandomize
-	RandomNumValue = RAND<int>();
+	// a rumour is text the GUI shows (only the state's strref is used, its actions never run):
+	// it draws from the cosmetic RNG, and RandomNum triggers in the states' conditions see a
+	// cosmetic value that is put back afterwards, so the simulation's RNG and script state
+	// stay as they were (fork/CLIENT.md §11)
+	const int savedRandomNum = RandomNumValue;
+	RandomNumValue = CosmeticRAND<int>();
 	ieStrRef ret = ieStrRef(-1);
 
 	int i = dlg->FindRandomState(pc);
 	if (i >= 0) {
 		ret = dlg->GetState(i)->StrRef;
 	}
+	RandomNumValue = savedRandomNum;
 	return ret;
 }
 

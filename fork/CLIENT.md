@@ -567,11 +567,17 @@ Client-local by design (GUI state, never simulation): selection, `GameControlSet
 
 The M4 left-overs (effects and spells from the GUI, `PrepareSpontaneousCast`, `ConsolidateLoot`, bags, the
 journal's own notes, `LeaveParty`, `EndCutSceneMode`, and the store's gold) are commands now (§10). What
-remains direct or partial: `GemRB.GetRumour` draws from the simulation's RNG on the GUI side (a rumour after a
-drink or donation); the death window's `EndCutSceneMode` is host
+remains direct or partial: the death window's `EndCutSceneMode` is host
 only; open bags are not saved (they close on load); the level-up arithmetic is not recomputed on the server
 (the peer rules bound the stats, check level gains against the experience and HLA picks against the levels'
 total, §10). `LearnSpell` from a peer is limited to what the GUI teaches (§10).
+
+Rumours (`GemRB.GetRumour` after a drink or a temple donation, `Interface::GetRumour`) are presentation: only
+the picked state's strref is shown, its actions never run and nothing of it is game state, so the chance roll,
+the state pick (`Dialog::FindRandomState`, used for nothing else) and the `RandomNumValue` the states'
+`RandomNum` conditions read come from the cosmetic RNG, and `RandomNumValue` is put back afterwards: the
+simulation's RNG and the state hash are untouched (before, the GUI drew from the simulation's RNG, so a
+single-player replay of the commands diverged after a drink). Each client picks its own rumour.
 
 What remains of the server-side level-up (task: a level-up command computing what the level gives): the hit
 points (`LUCommon.SetupHP`: `hpclass.2da` dice rolled with the simulation's RNG on the GUI side,
