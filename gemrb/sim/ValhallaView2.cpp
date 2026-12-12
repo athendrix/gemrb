@@ -366,13 +366,23 @@ namespace Valhalla {
 			}
 			// the player's notes, after the journal (only when there are any: older details stay alike)
 			const auto& notes = game.GetPlayerNotes();
-			if (!notes.empty()) {
-				w.U16(uint16_t(notes.size())); // at most Game::MaxPlayerNotes
+			const uint32_t screen = game.OpenTextScreen();
+			if (!notes.empty() || screen) {
+				w.U16(uint16_t(notes.size())); // at most Game::MaxPlayerNotes (0: a text screen follows)
 				for (const auto& note : notes) {
 					w.U32(note.first);
 					w.U16(uint16_t(note.second.size())); // at most MaxJournalNote
 					w.Bytes(note.second.data(), note.second.size());
 				}
+			}
+			// the open text screen, after the notes (fork/CLIENT.md §8a): a client that joins
+			// while it is open still shows it; only while one is open
+			if (screen) {
+				w.U32(screen);
+				w.U32(uint32_t(game.GetGlobal("CHAPTER", 0)));
+				const std::string resource = game.TextScreen.c_str();
+				w.U16(uint16_t(resource.size())); // at most 8
+				w.Bytes(resource.data(), resource.size());
 			}
 		}
 
@@ -517,34 +527,71 @@ namespace Valhalla {
 		}
 	}
 
+	namespace {
+		// a detail as its Detail events (chunks)
+		std::vector<std::vector<uint8_t>> DetailEvents(uint32_t tick, uint32_t subject, uint32_t version, DetailKind kind, const std::vector<uint8_t>& bytes)
+		{
+			std::vector<std::vector<uint8_t>> events;
+			const size_t chunks = std::max<size_t>(1, (bytes.size() + DetailChunkPayload - 1) / DetailChunkPayload);
+			for (size_t c = 0; c < chunks; ++c) {
+				std::vector<uint8_t> event;
+				event.reserve(MaxEventSize);
+				Writer w(event);
+				w.U8(uint8_t(EventType::Detail));
+				w.U8(EventVersion);
+				w.U32(tick);
+				w.U32(subject);
+				w.U32(version);
+				w.U16(uint16_t(c));
+				w.U16(uint16_t(chunks));
+				w.U32(uint32_t(bytes.size()));
+				w.U8(uint8_t(kind));
+				const size_t from = c * DetailChunkPayload;
+				const size_t n = std::min(DetailChunkPayload, bytes.size() - from);
+				w.Bytes(bytes.data() + from, n);
+				events.push_back(std::move(event));
+			}
+			return events;
+		}
+	}
+
 	void Server::SendDetail(uint32_t subject, DetailKind kind, std::vector<uint8_t> bytes, int seat)
 	{
 		SentDetail& sent = sentDetails[subject];
 		if (sent.version != 0 && sent.bytes == bytes) return;
 		if (bytes.size() > MaxDetailSize) return; // never happens for a CHR; refuse rather than cut
 		++sent.version;
-		const size_t chunks = std::max<size_t>(1, (bytes.size() + DetailChunkPayload - 1) / DetailChunkPayload);
-		for (size_t c = 0; c < chunks; ++c) {
-			std::vector<uint8_t> event;
-			event.reserve(MaxEventSize);
-			Writer w(event);
-			w.U8(uint8_t(EventType::Detail));
-			w.U8(EventVersion);
-			w.U32(game->RealTime);
-			w.U32(subject);
-			w.U32(sent.version);
-			w.U16(uint16_t(c));
-			w.U16(uint16_t(chunks));
-			w.U32(uint32_t(bytes.size()));
-			w.U8(uint8_t(kind));
-			const size_t from = c * DetailChunkPayload;
-			const size_t n = std::min(DetailChunkPayload, bytes.size() - from);
-			w.Bytes(bytes.data() + from, n);
+		for (std::vector<uint8_t>& event : DetailEvents(game->RealTime, subject, sent.version, kind, bytes)) {
 			AddEvent(seat, std::move(event));
 			++detailsSent;
 		}
 		detailBytesSent += bytes.size();
 		sent.bytes = std::move(bytes);
+	}
+
+	std::vector<std::vector<uint8_t>> Server::DetailsForJoin(uint8_t seat) const
+	{
+		std::vector<std::vector<uint8_t>> events;
+		if (!game) return events;
+		for (const auto& entry : sentDetails) {
+			const uint32_t subject = entry.first;
+			DetailKind kind;
+			if (subject == 0) {
+				kind = DetailKind::Game;
+			} else if (subject < BagSubjectBase) {
+				kind = DetailKind::PartyMember;
+			} else if (subject == ContainerSubject(seat)) {
+				kind = DetailKind::Container;
+			} else if (subject == StoreSubject(seat) || subject == BagSubject(seat)) {
+				kind = DetailKind::Store;
+			} else {
+				continue; // another seat's
+			}
+			for (std::vector<uint8_t>& event : DetailEvents(game->RealTime, subject, entry.second.version, kind, entry.second.bytes)) {
+				events.push_back(std::move(event));
+			}
+		}
+		return events;
 	}
 
 	void Server::BuildDetails(bool all)

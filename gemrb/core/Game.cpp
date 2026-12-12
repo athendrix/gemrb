@@ -1449,8 +1449,13 @@ void Game::IncrementChapter()
 	}
 }
 
-void Game::StartTextScreen() const
+void Game::StartTextScreen()
 {
+	// the screen holds the game until a player closes it (GameScript::TextScreen paused already;
+	// a rest dream did not)
+	core->SetPause(PauseState::On, PF_QUIET);
+	++textScreenSerial;
+	textScreenOpen = true;
 	core->SetEventFlag(EF_TEXTSCREEN);
 	if (PresentationSink* sink = GetPresentationSink()) {
 		// a headless server has no GUI to show it (nor to unpause when it closes): its clients do
@@ -1458,8 +1463,18 @@ void Game::StartTextScreen() const
 		event.type = PresentationEventType::TextScreen;
 		event.resource = TextScreen.c_str();
 		event.chapter = GetGlobal("CHAPTER", 0);
+		event.serial = textScreenSerial;
 		sink->Emit(event);
 	}
+}
+
+bool Game::DismissTextScreen(uint32_t serial)
+{
+	if (!textScreenOpen || serial != textScreenSerial) return false;
+	// what TextScreen.py's GamePause(0, 3) did (an unpause closes the screen)
+	core->SetPause(PauseState::Off, PF_QUIET | PF_FORCED);
+	textScreenOpen = false;
+	return true;
 }
 
 void Game::SetReputation(ieDword r, ieDword min)

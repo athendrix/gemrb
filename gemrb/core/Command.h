@@ -217,6 +217,12 @@ enum class CommandVerb : uint8_t {
 	LeaveParty = 43,
 	/** The cutscene mode ends (GemRB.EndCutSceneMode, the death window). Host only. */
 	EndCutScene = 44,
+	/**
+	 * The text screen ints[0] (Game::OpenTextScreen(), a server-side serial) is closed and the
+	 * pause it made lifted (TextScreen.py's Done). Only the open one: a late or second Done is a
+	 * no-op, so it cannot lift a pause another player set since. Any seat (co-op: the first Done).
+	 */
+	DismissTextScreen = 45,
 
 	Count
 };

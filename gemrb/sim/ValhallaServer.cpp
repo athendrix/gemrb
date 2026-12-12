@@ -127,6 +127,7 @@ namespace Valhalla {
 				case PresentationEventType::TextScreen:
 					w.U32(event.chapter);
 					w.Text(event.resource, 32, true);
+					w.U32(event.serial); // DismissTextScreen names it
 					break;
 			}
 			return bytes;

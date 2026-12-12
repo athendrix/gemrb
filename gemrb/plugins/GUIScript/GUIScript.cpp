@@ -573,6 +573,54 @@ static PyObject* GemRB_GetString(PyObject* /*self*/, PyObject* args)
 	return PyString_FromStringObj(text);
 }
 
+PyDoc_STRVAR(GemRB_GetTextScreen__doc,
+	     "===== GetTextScreen =====\n\
+\n\
+**Prototype:** GemRB.GetTextScreen ()\n\
+\n\
+**Description:** The serial of the open text screen (chapter text, dream): \n\
+DismissTextScreen closes it by that serial.\n\
+\n\
+**Parameters:** N/A\n\
+\n\
+**Return value:** int, 0 when none is open\n\
+\n\
+**See also:** [DismissTextScreen](DismissTextScreen.md)\n\
+");
+
+static PyObject* GemRB_GetTextScreen(PyObject* /*self*/, PyObject* /*args*/)
+{
+	const Game* game = core->GetGame();
+	return PyLong_FromLong(game ? long(game->OpenTextScreen()) : 0);
+}
+
+PyDoc_STRVAR(GemRB_DismissTextScreen__doc,
+	     "===== DismissTextScreen =====\n\
+\n\
+**Prototype:** GemRB.DismissTextScreen (serial)\n\
+\n\
+**Description:** Closes the text screen serial (GetTextScreen at its start) \n\
+and lifts the pause it made, if it is still the open one: a late or second \n\
+Done does nothing (fork/CLIENT.md 8a). A command.\n\
+\n\
+**Parameters:**\n\
+  * serial - the text screen's serial\n\
+\n\
+**Return value:** N/A\n\
+");
+
+static PyObject* GemRB_DismissTextScreen(PyObject* /*self*/, PyObject* args)
+{
+	int serial = 0;
+	PARSE_ARGS(args, "i", &serial);
+	if (serial > 0 && core->GetGame()) {
+		Command cmd(CommandVerb::DismissTextScreen);
+		cmd.ints[0] = serial;
+		RunPlayerCommand(cmd);
+	}
+	Py_RETURN_NONE;
+}
+
 PyDoc_STRVAR(GemRB_EndCutSceneMode__doc,
 	     "===== EndCutSceneMode =====\n\
 \n\
@@ -12461,6 +12509,7 @@ static PyMethodDef GemRBMethods[] = {
 	METHOD(EndCommandBatch, METH_NOARGS),
 	METHOD(DumpActor, METH_VARARGS),
 	METHOD(EnableCheatKeys, METH_VARARGS),
+	METHOD(DismissTextScreen, METH_VARARGS),
 	METHOD(EndCutSceneMode, METH_NOARGS),
 	METHOD(EnterGame, METH_NOARGS),
 	METHOD(EnterStore, METH_VARARGS),
@@ -12485,6 +12534,7 @@ static PyMethodDef GemRBMethods[] = {
 	METHOD(GameIsBeastKnown, METH_VARARGS),
 	METHOD(GameIsPCSelected, METH_VARARGS),
 	METHOD(GamePause, METH_VARARGS),
+	METHOD(GetTextScreen, METH_NOARGS),
 
 	METHOD(GameSelectPC, METH_VARARGS),
 	METHOD(GameSelectPCSingle, METH_VARARGS),

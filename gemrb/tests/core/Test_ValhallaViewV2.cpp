@@ -270,6 +270,15 @@ TEST_F(ValhallaViewV2Test, DetailsArriveCompleteAndOnlyWhenChanged)
 	EXPECT_EQ(gameDetail.reputation, int32_t(game->Reputation));
 	EXPECT_EQ(gameDetail.journal.size(), game->GetJournalCount());
 
+	// the demo's chapter text screen, open in the first game detail, closes with the server's
+	// unpause on the next tick (its game detail says so: fork/CLIENT.md §8a)
+	EXPECT_NE(gameDetail.textScreen, 0u);
+	server.HostTick();
+	std::vector<Valhalla::DetailBlob> closed = Details(server, assembler);
+	ASSERT_EQ(closed.size(), 1u);
+	ASSERT_TRUE(Valhalla::DecodeGameDetail(closed[0].bytes, gameDetail));
+	EXPECT_EQ(gameDetail.textScreen, 0u);
+
 	// nothing changes while nobody acts: no detail is sent again
 	size_t before = server.DetailsSent();
 	for (int i = 0; i < 20; ++i) {

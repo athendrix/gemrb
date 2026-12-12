@@ -765,6 +765,8 @@ void ClientPresenter::PresentEvents(const std::vector<Valhalla::EventData>& even
 bool ClientPresenter::PresentTextScreen(const ClientWorld& world, Game& game)
 {
 	const ClientWorld::TextScreen& screen = world.LatestTextScreen();
+	// the mirror's open text screen, which TextScreen.py's Done dismisses by its serial
+	game.SetTextScreenState(screen.serial, screen.open);
 	if (screen.count == textScreensShown) return false;
 	textScreensShown = screen.count;
 	// what the GUI's TextScreen.py reads (GemRB.GetGameString(STR_TEXTSCREEN), the CHAPTER

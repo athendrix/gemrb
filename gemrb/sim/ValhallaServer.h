@@ -244,6 +244,12 @@ namespace Valhalla {
 		const std::vector<uint8_t>& View(uint8_t seat) const;
 		/** The events of the last simulation tick, in order. */
 		const std::vector<OutEvent>& Events() const noexcept { return events; }
+		/**
+		 * The current details a seat that connects now needs (the game's, the party's, its own
+		 * container, store and bag), as Detail events: details go out only when they change, so
+		 * a late client would otherwise miss them (the open text screen, fork/CLIENT.md §8a).
+		 */
+		std::vector<std::vector<uint8_t>> DetailsForJoin(uint8_t seat) const;
 		uint64_t StateHash() const noexcept { return hash; }
 		uint32_t SimTicks() const noexcept { return simTicks; }
 		uint64_t HostTicks() const noexcept { return hostTicks; }
@@ -454,7 +460,7 @@ namespace Valhalla {
 		std::vector<uint32_t> choiceRefs; // DialogState: the choices' strrefs
 		uint8_t button = 0; // DialogState: 0 none, 1 continue, 2 end
 		int32_t buttonChoice = -1; // the transition the button picks
-		uint32_t chapter = 0; // TextScreen: the CHAPTER global (resource: the text screen's table)
+		uint32_t chapter = 0; // TextScreen: the CHAPTER global (resource: the text screen's table; serial: its serial)
 		// AreaChange
 		std::string fromArea;
 		std::string toArea;
@@ -530,6 +536,11 @@ namespace Valhalla {
 		// the player's journal notes (CommandVerb::JournalEntry): strref → UTF-8 text; an
 		// optional trailing section, sent only when there are notes
 		std::map<uint32_t, std::string> notes;
+		// the open text screen (an optional trailing section, only while one is open): its
+		// serial (0: none), the CHAPTER global, the table resource (empty: the chapter's)
+		uint32_t textScreen = 0;
+		uint32_t textScreenChapter = 0;
+		std::string textScreenResource;
 	};
 	bool DecodeGameDetail(const std::vector<uint8_t>& bytes, GameDetail& out);
 

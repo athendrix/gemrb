@@ -113,6 +113,14 @@ void LinkServer::Handle(Client& client, const Message& message)
 				client.transport->Send(Encode(ClientNet::Welcome(client.seat, seats, config.viewVersion,
 										 uint8_t(std::min(config.hostTicksPerSimTick, 255u)), config.seed)));
 				SendView(client); // the current state at once, as a key view
+				{
+					// and the details sent before it joined (they go out only when they change)
+					std::vector<std::vector<uint8_t>> details = server.DetailsForJoin(client.seat);
+					for (size_t from = 0; from < details.size(); from += MaxEventsPerMessage) {
+						const size_t to = std::min(details.size(), from + MaxEventsPerMessage);
+						client.transport->Send(Encode(ClientNet::Events(std::vector<std::vector<uint8_t>>(details.begin() + std::ptrdiff_t(from), details.begin() + std::ptrdiff_t(to)))));
+					}
+				}
 				break;
 			}
 		case MessageType::Commands:

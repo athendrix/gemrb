@@ -366,6 +366,12 @@ namespace {
 				return CommandDetail::CheckBag(game, cmd, false, reason);
 			case CommandVerb::JournalEntry:
 				return CommandDetail::CheckPeerJournalEntry(game, cmd, reason);
+			case CommandVerb::DismissTextScreen:
+				// any seat: the open screen's serial or a no-op (fork/CLIENT.md §8a)
+				if (!cmd.actors.empty() || cmd.target || cmd.ints[0] <= 0 || cmd.ints[1] || cmd.ints[2] || cmd.ints[3] || !cmd.text.empty() || !cmd.resref.IsEmpty()) {
+					return Refuse(reason, "text screen serial");
+				}
+				return true;
 			case CommandVerb::LeaveParty:
 			case CommandVerb::EndCutScene:
 				// they change the party and the game flow for every seat (fork/CLIENT.md §10)

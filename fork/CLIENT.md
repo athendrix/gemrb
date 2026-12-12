@@ -361,9 +361,26 @@ emits event 8 (u32 the `CHAPTER` global, the table resource); `ClientWorld::Late
 (a count, so one that arrived while the client was still in its start screens is shown once it enters the game),
 and `ClientPresenter::PresentTextScreen()` sets the mirror's `Game::TextScreen` (a plain name or none) and
 `CHAPTER`, then raises `EF_TEXTSCREEN`: the GUI shows its text screen, and its Done button sends the unpause. The
-pause stays simulation state; only a player's command lifts it. Every seat is shown the screen and each close
-sends an unpause (the first one counts; a later one also lifts a pause another player made since). A client that
-joins after the event is not shown it (events reach a client from its connection on); a player can still unpause.
+pause stays simulation state; only a player's command lifts it.
+
+Text screens have a server-side serial (`Game::StartTextScreen()` pauses, counts the serial and opens it;
+`Game::OpenTextScreen()` is the open one's serial, 0 for none). Event 8 carries the serial after the resource,
+the game detail (kind 2) carries the open screen as an optional trailing section (after the notes section, whose
+count may then be 0: u32 serial, u32 chapter, u16-length table name of at most 8 bytes; only while one is open,
+so the detail's bytes are as before otherwise), the state hash includes the open serial only while one is open
+(the goldens stand) and the sidecar keeps the serial and whether it is open (`TXSC` chunk, only after the first
+screen). `TextScreen.py` reads the serial when it starts (`GemRB.GetTextScreen()`; it no longer sends a pause of
+its own then) and its Done sends `DismissTextScreen` 45 (ints[0] the serial; `GemRB.DismissTextScreen`) instead
+of the general unpause. The server closes the screen and lifts its pause for the **first** Done of any seat
+(co-op: whoever reads faster goes on for everyone); a second seat's Done, a duplicate or a late one names a
+screen that is no longer open and is a no-op, so it cannot lift a pause another player set since. Any unpause
+(`Interface::SetPause(Off)`: a `Pause` command, the server's auto-unpause) also closes the open screen, for the
+same reason. Other seats' windows stay up until their players close them (their Done does nothing).
+`ClientWorld::LatestTextScreen()` takes the screen from event 8 or from the game detail (`serial`, `open`: a
+new serial counts as a new screen), so a client that connects while one is open is shown it: the link server
+sends a joining client the details sent before it joined (`Server::DetailsForJoin()`: the game's, the party's
+and its seat's own) right after its key view. The presenter sets the mirror's open serial, which
+`GemRB.GetTextScreen()` reads.
 ## 9. UI state: where each window reads from
 
 | UI | needs | source |
@@ -431,6 +448,8 @@ Every mutator already produces a `Command` (S3; ARCHITECTURE.md lists them). In 
     by `Interface::GetString`. A peer may add notes only (no strref entries, no deletions);
   - `LeaveParty` 43 and `EndCutScene` 44: commands in single player, refused from every non-host seat (the
     `LeaveParty` script action left the peer action allowlist too);
+  - `DismissTextScreen` 45 (ints[0] the text screen's serial, nothing else): closes that screen and lifts its
+    pause if it is the open one, else a no-op; any seat (§8a);
   - store trades are priced on the server: `StoreItem` modes 5 (buy, sell or identify the selection, steal
     store item ints[0] with the server's roll), 6 (a drink), 7 (a room), and the cures (3) and donations (4)
     are paid by the applier (`CommandDetail::StoreItemPrice`/`StoreCurePrice`, ported from `GUISTORE.py`;

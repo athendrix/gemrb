@@ -238,6 +238,9 @@ public:
 	~Game(void) override;
 
 private:
+	uint32_t textScreenSerial = 0; // text screens started so far (fork/CLIENT.md §8a)
+	bool textScreenOpen = false;
+
 	std::vector<Actor*> PCs;
 	std::vector<Actor*> NPCs;
 	std::vector<Map*> Maps;
@@ -505,8 +508,24 @@ public:
 	/**
 	 * Asks the GUI for its text screen (TextScreen, the chapter's), which the player closes;
 	 * a session server's clients are told with a presentation event (fork/CLIENT.md §8a).
+	 * Pauses the game and opens text screen serial TextScreenSerial(): the first
+	 * DismissTextScreen naming it (or any unpause) closes it and lifts the pause, once.
 	 */
-	void StartTextScreen() const;
+	void StartTextScreen();
+	/** The open text screen's serial, 0 when none is open. */
+	uint32_t OpenTextScreen() const noexcept { return textScreenOpen ? textScreenSerial : 0; }
+	/** The serial of the latest text screen (0: none yet). */
+	uint32_t TextScreenSerial() const noexcept { return textScreenSerial; }
+	/** Closes text screen serial if it is the open one (and lifts the pause); false otherwise. */
+	bool DismissTextScreen(uint32_t serial);
+	/** An unpause closes the open text screen (a later dismissal then lifts no other pause). */
+	void CloseTextScreen() noexcept { textScreenOpen = false; }
+	/** Restores the text screen state (SimulationSave). */
+	void SetTextScreenState(uint32_t serial, bool open) noexcept
+	{
+		textScreenSerial = serial;
+		textScreenOpen = open && serial;
+	}
 	/** Sets party reputation */
 	void SetReputation(ieDword r, ieDword min = 10);
 	/** Sets the gamescreen control status (pane states, dialog textarea size) */

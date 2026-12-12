@@ -718,6 +718,11 @@ namespace {
 			h.Add8(entry->Section);
 			h.Add8(entry->Group);
 		}
+		// the open text screen (only while one is open: older hashes stay valid)
+		if (game.OpenTextScreen()) {
+			h.Add32(0x54585343); // "TXSC"
+			h.Add32(game.OpenTextScreen());
+		}
 		// the player's own notes (only when there are any: older hashes stay valid)
 		if (!game.GetPlayerNotes().empty()) {
 			h.Add32(uint32_t(game.GetPlayerNotes().size()));

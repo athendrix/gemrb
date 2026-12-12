@@ -86,6 +86,8 @@ public:
 	 */
 	struct TextScreen {
 		uint32_t count = 0; // text screens started so far
+		uint32_t serial = 0; // the server's serial (DismissTextScreen names it)
+		bool open = false; // still open on the server (the game detail says when it closed)
 		uint32_t tick = 0;
 		uint32_t chapter = 0;
 		std::string resource; // the text screen's table (empty: the chapter's)
@@ -109,6 +111,8 @@ public:
 	static constexpr size_t MaxDetails = 256;
 
 private:
+	void NoteTextScreen(uint32_t serial, uint32_t tick, uint32_t chapter, const std::string& resource);
+	void NoteGameDetail(const std::vector<uint8_t>& bytes, uint32_t tick);
 	void Index(const Valhalla::ViewData& view, std::unordered_map<uint32_t, std::pair<size_t, size_t>>& index) const;
 
 	Valhalla::ViewData latest;

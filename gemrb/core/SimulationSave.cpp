@@ -273,6 +273,25 @@ namespace SimulationSave {
 			return read;
 		}
 
+		// the text screens (fork/CLIENT.md §8a): the serial and whether it is open, so a Done
+		// after a load still closes it; no chunk before the first text screen
+		void WriteTextScreen(Writer& w, const Game& game)
+		{
+			if (!game.TextScreenSerial()) return;
+			const size_t chunk = w.BeginChunk("TXSC");
+			w.U32(game.TextScreenSerial());
+			w.U32(game.OpenTextScreen() ? 1 : 0);
+			w.EndChunk(chunk);
+		}
+
+		void ReadTextScreen(Reader& r, Game& game)
+		{
+			const uint32_t serial = r.U32();
+			const uint32_t open = r.U32();
+			if (r.Failed() || open > 1) return;
+			game.SetTextScreenState(serial, open != 0);
+		}
+
 		constexpr uint32_t GameFlagPaused = 1;
 		constexpr uint32_t GameFlagCutscene = 2;
 		constexpr uint32_t GameFlagResting = 4;
@@ -652,6 +671,7 @@ namespace SimulationSave {
 		WriteCommands(w, game);
 		WriteHeldItems(w, game);
 		WritePlayerNotes(w, game);
+		WriteTextScreen(w, game);
 
 		FileStream str;
 		const path_t path = PathJoin(folder, FileName);
@@ -751,6 +771,8 @@ namespace SimulationSave {
 					ReadCommands(r2, game, data.data() + V1Size + chunks.Pos());
 				} else if (std::memcmp(tag, "HAND", 4) == 0) {
 					ReadHeldItems(r2, game);
+				} else if (std::memcmp(tag, "TXSC", 4) == 0) {
+					ReadTextScreen(r2, game);
 				}
 				chunks.Skip(chunkSize);
 			}

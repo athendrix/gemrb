@@ -39,6 +39,30 @@ bool ClientWorld::ApplyView(std::vector<uint8_t> bytes, uint64_t nowMs)
 	return true;
 }
 
+void ClientWorld::NoteTextScreen(uint32_t serial, uint32_t tick, uint32_t chapter, const std::string& resource)
+{
+	// a new screen (serials only grow; 0 from an older server: every event is new)
+	if (serial && serial <= textScreen.serial) return;
+	++textScreen.count;
+	textScreen.serial = serial;
+	textScreen.open = serial != 0;
+	textScreen.tick = tick;
+	textScreen.chapter = chapter;
+	textScreen.resource = resource;
+}
+
+void ClientWorld::NoteGameDetail(const std::vector<uint8_t>& bytes, uint32_t tick)
+{
+	Valhalla::GameDetail detail;
+	if (!Valhalla::DecodeGameDetail(bytes, detail)) return;
+	if (detail.textScreen) {
+		// a client that joined after the event still gets the open screen
+		NoteTextScreen(detail.textScreen, tick, detail.textScreenChapter, detail.textScreenResource);
+	} else {
+		textScreen.open = false; // closed on the server (the first Done)
+	}
+}
+
 bool ClientWorld::ApplyEvent(const uint8_t* data, size_t size)
 {
 	Valhalla::EventData event;
@@ -47,6 +71,7 @@ bool ClientWorld::ApplyEvent(const uint8_t* data, size_t size)
 		Valhalla::DetailBlob blob;
 		if (assembler.Add(event, blob)) {
 			const uint32_t subject = blob.subject;
+			if (subject == 0 && blob.kind == uint8_t(Valhalla::DetailKind::Game)) NoteGameDetail(blob.bytes, event.tick);
 			if (details.size() >= MaxDetails && details.find(subject) == details.end()) {
 				details.erase(details.begin()); // a server sending sheets of thousands: keep a bound
 			}
@@ -82,10 +107,7 @@ bool ClientWorld::ApplyEvent(const uint8_t* data, size_t size)
 			dialogue = Dialogue();
 			break;
 		case Valhalla::EventType::TextScreen:
-			++textScreen.count;
-			textScreen.tick = event.tick;
-			textScreen.chapter = event.chapter;
-			textScreen.resource = event.resource;
+			NoteTextScreen(event.serial, event.tick, event.chapter, event.resource);
 			break;
 		default:
 			break;

@@ -334,7 +334,7 @@ namespace Valhalla {
 			case EventType::DialogClose:
 				break;
 			case EventType::TextScreen:
-				if (!r.U32(event.chapter) || !r.Text(event.resource, true)) return false;
+				if (!r.U32(event.chapter) || !r.Text(event.resource, true) || !r.U32(event.serial)) return false;
 				break;
 			case EventType::AreaChange:
 				if (!r.Name8(event.fromArea) || !r.Name8(event.toArea)) return false;
@@ -453,7 +453,7 @@ namespace Valhalla {
 		}
 		if (r.Left() != 0) {
 			uint16_t notes;
-			if (!r.U16(notes) || notes == 0 || notes > Game::MaxPlayerNotes) return false;
+			if (!r.U16(notes) || notes > Game::MaxPlayerNotes) return false;
 			for (uint16_t i = 0; i < notes; ++i) {
 				uint32_t strref;
 				std::string text;
@@ -461,6 +461,13 @@ namespace Valhalla {
 				if (strref < Game::PlayerNoteBase || strref >= Game::PlayerNoteBase + Game::PlayerNoteRange) return false;
 				if (!detail.notes.emplace(strref, std::move(text)).second) return false;
 			}
+			// no notes: the section is there for the text screen after it
+			if (notes == 0 && r.Left() == 0) return false;
+		}
+		if (r.Left() != 0) {
+			// the open text screen (fork/CLIENT.md §8a): a serial, the chapter, a plain table name
+			if (!r.U32(detail.textScreen) || detail.textScreen == 0 || !r.U32(detail.textScreenChapter)) return false;
+			if (!r.Text(detail.textScreenResource) || detail.textScreenResource.size() > 8) return false;
 		}
 		if (r.Left() != 0) return false;
 		out = std::move(detail);

@@ -27,15 +27,28 @@ def FindTextRow (Table):
 			Row = Table.GetRowIndex("BAD_REPUTATION")
 	return
 
+# the open text screen's serial (GemRB.GetTextScreen): the game paused for it, and its Done
+# dismisses this one only, so a late Done lifts no pause a player made since (fork/CLIENT.md 8a)
+Serial = 0
+
+def Resume ():
+	if Serial:
+		GemRB.DismissTextScreen (Serial)
+	else:
+		GemRB.GamePause (0, 3)
+
 def StartTextScreen ():
-	global TextScreen, TextArea, TableName, Row
+	global TextScreen, TextArea, TableName, Row, Serial
+
+	Serial = GemRB.GetTextScreen ()
 
 	# for easier development
 	if GameCheck.IsGemRBDemo () and GemRB.GetVar ("SkipIntroVideos") and not GemRB.GetGameVar ("completed"):
-		GemRB.GamePause (0, 3)
+		Resume ()
 		return
 
-	GemRB.GamePause (1, 3)
+	if not Serial:
+		GemRB.GamePause (1, 3)
 	ToggleAmbients (0)
 
 	ID = -1
@@ -179,7 +192,7 @@ def ReactivateGame():
 	GameWin = GemRB.GetView("GAMEWIN")
 	GameWin.SetDisabled(False)
 	ToggleAmbients (1)
-	GemRB.GamePause (0, 3)
+	Resume ()
 
 	if TableName == "25ecred":
 		GemRB.SetNextScript("QuitGame")

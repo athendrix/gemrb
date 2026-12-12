@@ -4290,6 +4290,9 @@ bool Interface::ApplyDialogChoice(int choice, unsigned int serial, bool guiFollo
 bool Interface::SetPause(PauseState pause, int flags) const
 {
 	GameControl* gc = GetGameControl();
+	// any unpause closes the open text screen: its Done after that lifts no later pause
+	// (fork/CLIENT.md §8a)
+	if (pause == PauseState::Off && game) game->CloseTextScreen();
 
 	//don't allow soft pause in cutscenes and dialog
 	if (!(flags & PF_FORCED) && InCutSceneMode()) gc = nullptr;

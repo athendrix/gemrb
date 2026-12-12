@@ -753,4 +753,167 @@ TEST_F(PeerRulesTest, LevelGainsNeedTheExperience)
 	EXPECT_TRUE(ApplyCommand(*game, host));
 	EXPECT_EQ(pc->GetBase(IE_LEVEL), 9u);
 }
+
+// --- 3. Text screens: dismissed by serial, once -------------------------------------------
+
+namespace {
+	Command Dismiss(uint32_t serial)
+	{
+		Command cmd(CommandVerb::DismissTextScreen);
+		cmd.ints[0] = int32_t(serial);
+		return cmd;
+	}
+
+	Command Pause(bool on, uint8_t seat)
+	{
+		Command cmd(CommandVerb::Pause);
+		cmd.ints[0] = on;
+		cmd.ints[1] = PF_QUIET | PF_FORCED;
+		cmd.seat = seat;
+		return cmd;
+	}
+}
+
+// single player: the screen pauses, its Done lifts that pause once; a late Done lifts nothing
+TEST_F(PeerRulesTest, TextScreenDismissalLiftsItsPauseOnce)
+{
+	Game* game = Load();
+	ASSERT_NE(game, nullptr);
+	// the demo's first script (IncrementChapter) opened the chapter screen: the first serial
+	const uint32_t serial = game->OpenTextScreen();
+	EXPECT_EQ(serial, 1u);
+	EXPECT_TRUE(game->IsPaused());
+	const uint32_t first = serial - 1;
+	// a wrong serial, the old one, or a malformed one from a peer: nothing
+	const uint64_t before = ComputeStateHash(*game);
+	EXPECT_FALSE(ApplyCommand(*game, Peer(Dismiss(serial + 1))));
+	EXPECT_FALSE(ApplyCommand(*game, Peer(Dismiss(first))));
+	std::string reason;
+	Command malformed = Dismiss(serial);
+	malformed.actors.push_back(game->GetPC(0, false)->GetGlobalID());
+	EXPECT_FALSE(CheckPeerCommand(*game, Peer(malformed), &reason));
+	EXPECT_FALSE(CheckPeerCommand(*game, Peer(Dismiss(0)), &reason));
+	EXPECT_TRUE(game->IsPaused());
+	EXPECT_EQ(ComputeStateHash(*game), before);
+
+	// the first Done (any seat: co-op)
+	EXPECT_TRUE(CheckPeerCommand(*game, Peer(Dismiss(serial)), &reason)) << reason;
+	EXPECT_TRUE(ApplyCommand(*game, Peer(Dismiss(serial))));
+	EXPECT_FALSE(game->IsPaused());
+	EXPECT_EQ(game->OpenTextScreen(), 0u);
+	// another player pauses; the second seat's late Done does not lift it
+	ASSERT_TRUE(ApplyCommand(*game, Pause(true, 0)));
+	EXPECT_TRUE(game->IsPaused());
+	const uint64_t paused = ComputeStateHash(*game);
+	EXPECT_FALSE(ApplyCommand(*game, Peer(Dismiss(serial), 2)));
+	EXPECT_TRUE(game->IsPaused());
+	EXPECT_EQ(ComputeStateHash(*game), paused);
+	ASSERT_TRUE(ApplyCommand(*game, Pause(false, 0)));
+
+	// an unpause closes the open screen too: its Done after that lifts no later pause
+	game->StartTextScreen();
+	const uint32_t third = game->OpenTextScreen();
+	ASSERT_TRUE(ApplyCommand(*game, Pause(false, 0)));
+	EXPECT_EQ(game->OpenTextScreen(), 0u);
+	ASSERT_TRUE(ApplyCommand(*game, Pause(true, 0)));
+	EXPECT_FALSE(ApplyCommand(*game, Peer(Dismiss(third))));
+	EXPECT_TRUE(game->IsPaused());
+}
+
+// over the link: the screen reaches both seats (and one that joins later) with its serial; the
+// first seat's Done closes it, the other's later Done and a pause between them are as fed directly
+TEST_F(PeerRulesTest, TextScreenFromClientSeatsMatchesTheDirectFeed)
+{
+	// the demo's chapter screen (its first script, IncrementChapter) opens within the first ticks
+	uint32_t serial = 0;
+	const Plan plan = [&](unsigned int tick, Server& server) -> std::vector<std::pair<uint8_t, std::vector<Command>>> {
+		if (tick == 5) {
+			serial = server.GetGame()->OpenTextScreen();
+			return { { uint8_t(1), { Dismiss(serial) } } };
+		}
+		if (tick == 6) return { { uint8_t(0), { Pause(true, 0) } } };
+		if (tick == 7) return { { uint8_t(0), { Dismiss(serial) } } }; // the late Done
+		return {};
+	};
+	bool shown = false;
+	bool checked = false;
+	const auto viaLink = RunSession(
+		nullptr, plan, true, 9,
+		[&](Server& server, ClientWorld* worlds) {
+			EXPECT_TRUE(server.GetGame()->IsPaused()) << "the late Done lifted the pause seat 0 made";
+			EXPECT_EQ(server.GetGame()->OpenTextScreen(), 0u);
+			for (int seat = 0; seat < 2; ++seat) {
+				EXPECT_EQ(worlds[seat].LatestTextScreen().serial, serial);
+				EXPECT_FALSE(worlds[seat].LatestTextScreen().open);
+				EXPECT_EQ(worlds[seat].LatestTextScreen().count, 1u);
+			}
+			checked = true;
+		},
+		[&](unsigned int tick, Server& server, ClientWorld* worlds) {
+			if (tick == 4 && worlds) {
+				const uint32_t open = server.GetGame()->OpenTextScreen();
+				shown = open && worlds[0].LatestTextScreen().open && worlds[0].LatestTextScreen().serial == open && worlds[1].LatestTextScreen().open;
+			}
+		});
+	const auto direct = RunSession(nullptr, plan, false, 9);
+	EXPECT_NE(serial, 0u);
+	EXPECT_TRUE(shown);
+	EXPECT_TRUE(checked);
+	EXPECT_EQ(viaLink, direct);
+}
+
+// a client that connects while a screen is open gets it from the game detail (no event reached it)
+TEST_F(PeerRulesTest, ALateClientIsShownTheOpenTextScreen)
+{
+	Server server;
+	std::string error;
+	ASSERT_TRUE(server.Start(Config(), &error)) << error;
+	server.HostTick();
+	server.GetGame()->StartTextScreen();
+	const uint32_t serial = server.GetGame()->OpenTextScreen();
+	ASSERT_NE(serial, 0u);
+	LinkServer host(server);
+	for (int i = 0; i < 2; ++i) {
+		host.Poll();
+		server.HostTick();
+		host.Publish();
+	}
+	auto pair = LoopbackTransport::CreatePair();
+	host.AddClient(std::move(pair.first));
+	LinkClient link(std::move(pair.second), 1);
+	ClientWorld world;
+	for (unsigned int tick = 1; tick <= 4; ++tick) {
+		host.Poll();
+		server.HostTick();
+		host.Publish();
+		link.Poll(world, tick * 66);
+	}
+	EXPECT_TRUE(world.LatestTextScreen().open);
+	EXPECT_EQ(world.LatestTextScreen().serial, serial);
+	EXPECT_EQ(world.LatestTextScreen().count, 1u);
+}
+
+TEST_F(PeerRulesTest, FuzzedTextScreenDismissalsAreSafe)
+{
+	Game* game = Load();
+	ASSERT_NE(game, nullptr);
+	game->StartTextScreen();
+	Fuzz(game, { Dismiss(game->OpenTextScreen()), Pause(false, 1), Batch({ Dismiss(1), Dismiss(game->OpenTextScreen()) }) }, 93);
+	// game details with a text screen section, mutated: they decode or not, never past the bytes
+	std::vector<uint8_t> bytes = { 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7, 0, 0, 0, 3, 0, 0, 0, 2, 0, 'a', 'b' };
+	Valhalla::GameDetail detail;
+	ASSERT_TRUE(Valhalla::DecodeGameDetail(bytes, detail));
+	EXPECT_EQ(detail.textScreen, 7u);
+	EXPECT_EQ(detail.textScreenResource, "ab");
+	std::mt19937 rng(94);
+	for (int i = 0; i < 20000; ++i) {
+		std::vector<uint8_t> copy = bytes;
+		copy[rng() % copy.size()] = uint8_t(rng());
+		if (rng() % 2) copy.resize(rng() % (copy.size() + 1));
+		Valhalla::GameDetail out;
+		if (Valhalla::DecodeGameDetail(copy, out)) {
+			EXPECT_LE(out.textScreenResource.size(), 8u);
+		}
+	}
+}
 }
