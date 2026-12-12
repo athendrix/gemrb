@@ -350,6 +350,9 @@ namespace Valhalla {
 			case EventType::EventsDropped:
 				if (!r.U32(event.dropped)) return false;
 				break;
+			case EventType::SequencerOffer:
+				if (!r.U32(event.actor) || !r.U32(event.level) || !r.U32(event.param2) || !r.Name8(event.resource)) return false;
+				break;
 			case EventType::Detail:
 				{
 					if (!r.U32(event.subject) || !r.U32(event.version) || !r.U16(event.chunk) || !r.U16(event.chunks)) return false;

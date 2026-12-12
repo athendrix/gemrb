@@ -325,10 +325,11 @@ points are only cosmetic; a click's map point is the same on any client).
 | 3 text | `displaymsg` into the message window (GemRB markup kept) |
 | 4 overhead text | `Scriptable::overHeadText` on the presentation actor/door/container with that ID (or at the point) |
 | 5 dialogue open, 6 state, 7 close | a client-side dialogue view: the message window shows the state's text and the choices; picking one sends `DialogChoose(serial, index)`; close restores the windows (details below) |
-| 8 text screen | the GUI's own text screen (chapter text, Done); closing it sends the unpause (§8a) |
+| 8 text screen | the GUI's own text screen (chapter text, Done); closing it sends `DismissTextScreen` with the serial (§8a) |
 | 16 area change | load the new camera area (§6) |
 | 17 command rejected | log; the message window in debug builds |
 | 18 events dropped | log |
+| 19 sequencer offer | to the seat owning the actor: u32 actor, u32 highest spell level, u32 count \| target << 16, name8 source spell; the presenter sets `P0` (the mirror's party slot), `P1`, `P2` and the actor's spell cast on it, then raises `EF_SEQUENCER` (`GUIMG.OpenSequencerWindow`); the window's answer is the `ApplyEffect` the server checks against its offer (§10) |
 | 32 detail | reassemble, then import (§5) |
 
 **Dialogue** (M4). The server runs the DLG; the client only shows it. Event 6 (`DialogState`): u32 serial
@@ -450,6 +451,9 @@ Every mutator already produces a `Command` (S3; ARCHITECTURE.md lists them). In 
     `LeaveParty` script action left the peer action allowlist too);
   - `DismissTextScreen` 45 (ints[0] the text screen's serial, nothing else): closes that screen and lifts its
     pause if it is the open one, else a no-op; any seat (§8a);
+  - the sequencer and contingency window: the server announces each new offer (`Game::OfferSequencer`, made
+    by the effect that also raises `EF_SEQUENCER`) after the tick to the seat owning the actor (event 19,
+    `Server::AnnounceSequencerOffers`), once per offer; the client opens its window from it (§8);
   - store trades are priced on the server: `StoreItem` modes 5 (buy, sell or identify the selection, steal
     store item ints[0] with the server's roll), 6 (a drink), 7 (a room), and the cures (3) and donations (4)
     are paid by the applier (`CommandDetail::StoreItemPrice`/`StoreCurePrice`, ported from `GUISTORE.py`;
@@ -564,8 +568,7 @@ Client-local by design (GUI state, never simulation): selection, `GameControlSet
 The M4 left-overs (effects and spells from the GUI, `PrepareSpontaneousCast`, `ConsolidateLoot`, bags, the
 journal's own notes, `LeaveParty`, `EndCutSceneMode`, and the store's gold) are commands now (§10). What
 remains direct or partial: `GemRB.GetRumour` draws from the simulation's RNG on the GUI side (a rumour after a
-drink or donation); the sequencer window opens on the seat's own GUI event, which a client does not get yet
-(the offer is server state, the `EF_SEQUENCER` event is not sent); the death window's `EndCutSceneMode` is host
+drink or donation); the death window's `EndCutSceneMode` is host
 only; open bags are not saved (they close on load); the level-up arithmetic is not recomputed on the server
 (the peer rules bound the stats, check level gains against the experience and HLA picks against the levels'
 total, §10). `LearnSpell` from a peer is limited to what the GUI teaches (§10).

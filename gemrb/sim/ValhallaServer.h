@@ -25,6 +25,7 @@
 #include <cstdint>
 #include <map>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace GemRB {
@@ -115,6 +116,7 @@ namespace Valhalla {
 		AreaChange = 16, // this seat's camera area changed
 		CommandRejected = 17, // input of this seat was refused
 		EventsDropped = 18, // more than MaxEventsPerTick simulation events in a tick
+		SequencerOffer = 19, // an effect offers a seat's party member a sequencer or contingency (EF_SEQUENCER)
 		Detail = 32 // a chunk of a detail (fork/CLIENT.md §5)
 	};
 
@@ -266,6 +268,8 @@ namespace Valhalla {
 		void Emit(const PresentationEvent& event) override;
 		void AssignOwners();
 		void OpenDialogue();
+		void AnnounceSequencerOffers();
+		std::map<ieDword, std::tuple<ResRef, ieDword, ieDword>> announcedOffers; // the offers seats were told of
 		bool CheckOwnership(const Command& cmd, uint8_t seat, std::string* why) const;
 		bool OwnsActorID(ieDword id, uint8_t seat, std::string* why) const;
 		std::vector<Map*> SeatAreas(uint8_t seat) const;
@@ -469,6 +473,10 @@ namespace Valhalla {
 		RejectReason reason = RejectReason::Malformed;
 		// EventsDropped
 		uint32_t dropped = 0;
+		// SequencerOffer: the actor offered, the highest spell level, count | target << 16 (resource: the source spell)
+		uint32_t actor = 0;
+		uint32_t level = 0;
+		uint32_t param2 = 0;
 		// Detail
 		uint32_t subject = 0;
 		uint32_t version = 0;

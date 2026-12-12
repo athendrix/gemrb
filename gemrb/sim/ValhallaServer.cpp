@@ -517,6 +517,7 @@ namespace Valhalla {
 
 		AssignOwners();
 		OpenDialogue();
+		AnnounceSequencerOffers();
 		hash = ComputeStateHash(*game);
 		BuildViews();
 		if (config.details) BuildDetails(false);
@@ -530,6 +531,30 @@ namespace Valhalla {
 		simEvents = 0;
 		droppedEvents = 0;
 		rejections.assign(config.seats, 0);
+	}
+
+	void Server::AnnounceSequencerOffers()
+	{
+		// the GUI event (EF_SEQUENCER) the effect raised is the server's own: the seat owning the
+		// actor is told, so its client opens the sequencer or contingency window (fork/CLIENT.md §10)
+		std::map<ieDword, std::tuple<ResRef, ieDword, ieDword>> offers;
+		for (const auto& entry : game->GetSequencerOffers()) {
+			const auto offer = std::make_tuple(entry.second.source, entry.second.level, entry.second.param2);
+			offers[entry.first] = offer;
+			const auto known = announcedOffers.find(entry.first);
+			if (known != announcedOffers.end() && known->second == offer) continue;
+			const Actor* actor = game->GetActorByGlobalID(entry.first);
+			const int seat = actor ? OwnerOf(actor) : -1;
+			if (seat < 0) continue;
+			std::vector<uint8_t> bytes = EventStart(EventType::SequencerOffer, game->RealTime);
+			Writer w(bytes);
+			w.U32(entry.first);
+			w.U32(entry.second.level);
+			w.U32(entry.second.param2);
+			w.Name8(entry.second.source);
+			AddEvent(seat, std::move(bytes));
+		}
+		announcedOffers = std::move(offers);
 	}
 
 	void Server::OpenDialogue()

@@ -916,4 +916,62 @@ TEST_F(PeerRulesTest, FuzzedTextScreenDismissalsAreSafe)
 		}
 	}
 }
+
+// --- 4. The sequencer window: the offer reaches the seat owning the actor -------------------
+
+TEST_F(PeerRulesTest, ASequencerOfferOpensTheWindowOnTheOwningSeat)
+{
+	ieDword pc1 = 0;
+	const auto setup = [&](Server& server) {
+		pc1 = server.GetGame()->GetPC(1, false)->GetGlobalID();
+	};
+	// the effect (a host command here: a spell's in play) offers seat 1's party member a sequencer
+	const Plan plan = [&](unsigned int tick, Server& server) -> std::vector<std::pair<uint8_t, std::vector<Command>>> {
+		if (tick == 2) {
+			Game* game = server.GetGame();
+			Command create = Fx(pc1, EffectOp::Apply, "Sequencer:Create", 4, 2, "", "SPWI420");
+			create.seat = game->GetCommandQueue().hostSeat;
+			EXPECT_TRUE(ApplyCommand(*game, create));
+			EXPECT_NE(game->GetSequencerOffer(pc1), nullptr);
+		}
+		return {};
+	};
+	unsigned int offers[2] = {};
+	Valhalla::EventData seen;
+	const auto viaLink = RunSession(setup, plan, true, 5, nullptr, [&](unsigned int, Server&, ClientWorld* worlds) {
+		if (!worlds) return;
+		for (int seat = 0; seat < 2; ++seat) {
+			for (const Valhalla::EventData& event : worlds[seat].TakeEvents()) {
+				if (event.type != Valhalla::EventType::SequencerOffer) continue;
+				++offers[seat];
+				seen = event;
+			}
+		}
+	});
+	const auto direct = RunSession(setup, plan, false, 5);
+	EXPECT_EQ(viaLink, direct);
+	EXPECT_EQ(offers[0], 0u) << "another seat's actor";
+	EXPECT_EQ(offers[1], 1u) << "once, while it stands";
+	EXPECT_EQ(seen.actor, pc1);
+	EXPECT_EQ(seen.level, 4u);
+	EXPECT_EQ(seen.param2, 2u | 2u << 16);
+	EXPECT_EQ(seen.resource, "SPWI420");
+
+	// mutated offer events decode or not, safely
+	std::vector<uint8_t> bytes = { uint8_t(Valhalla::EventType::SequencerOffer), Valhalla::EventVersion, 1, 0, 0, 0, 7, 0, 0, 0, 4, 0, 0, 0, 2, 0, 2, 0,
+				       'S', 'P', 'W', 'I', '4', '2', '0', 0 };
+	Valhalla::EventData event;
+	ASSERT_TRUE(Valhalla::DecodeEvent(bytes.data(), bytes.size(), event));
+	EXPECT_EQ(event.actor, 7u);
+	std::mt19937 rng(95);
+	for (int i = 0; i < 20000; ++i) {
+		std::vector<uint8_t> copy = bytes;
+		copy[2 + rng() % (copy.size() - 2)] = uint8_t(rng());
+		if (rng() % 2) copy.resize(rng() % (copy.size() + 1));
+		Valhalla::EventData out;
+		if (Valhalla::DecodeEvent(copy.data(), copy.size(), out)) {
+			EXPECT_LE(out.resource.size(), 8u);
+		}
+	}
+}
 }

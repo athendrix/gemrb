@@ -26,6 +26,7 @@
 #include "Audio/Playback.h"
 #include "GUI/GameControl.h"
 #include "GUI/TextArea.h"
+#include "GameScript/GSUtils.h"
 #include "Logging/Logging.h"
 #include "Scriptable/Actor.h"
 #include "Scriptable/Container.h"
@@ -746,6 +747,20 @@ void ClientPresenter::PresentEvents(const std::vector<Valhalla::EventData>& even
 				break;
 			case EventType::CommandRejected:
 				Log(WARNING, "Client", "The server refused a command: {}", event.text);
+				break;
+			case EventType::SequencerOffer:
+				// what the effect sets for GUIMG.OpenSequencerWindow on the server (P0 the party
+				// slot, the spell cast on the actor), then the window; the answer is an
+				// ApplyEffect command the server checks against its offer
+				if (Actor* actor = Mirror(event.actor)) {
+					if (!actor->InParty || !PlainResRef(event.resource)) break;
+					auto& dict = core->GetDictionary();
+					dict.Set("P0", actor->InParty);
+					dict.Set("P1", event.level);
+					dict.Set("P2", event.param2);
+					actor->objects.LastSpellOnMe = ResolveSpellNumber(ResRef(event.resource));
+					RaiseGUIEvent(EF_SEQUENCER);
+				}
 				break;
 			case EventType::DialogOpen:
 				OpenDialogue(event);
