@@ -563,7 +563,7 @@ namespace CommandDetail {
 			// LUCommon.GetNextLevelFromExp
 			int level = int(columns);
 			for (TableMgr::index_t column = 1; column < columns; ++column) {
-				if (int64_t(xp) < int64_t(table->QueryFieldSigned<int64_t>(row, column))) {
+				if (int64_t(xp) < int64_t(table->QueryFieldSigned<int>(row, column))) {
 					level = int(column);
 					break;
 				}
