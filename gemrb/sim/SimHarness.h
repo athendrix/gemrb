@@ -55,6 +55,8 @@ namespace SimHarness {
 	inline Game* LoadDemoGame()
 	{
 		// get rid of the previous run's game first, so nothing of it is reachable while loading
+		// (its open store too, as Interface::TryLoadGame() closes it)
+		core->CloseCurrentStore();
 		core->SetGame(nullptr);
 		// and of the areas a loaded save left behind, as Interface::LoadGame() does (even with
 		// KeepCache: the harness needs the pristine demo). The cache comes before the game data,

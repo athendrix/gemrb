@@ -441,7 +441,12 @@ Every mutator already produces a `Command` (S3; ARCHITECTURE.md lists them). In 
     subject `BagSubject(seat)` = `0xFFFD0000 | seat`, kind 4) or the inventory's bag window (the bag becomes the
     current store). Opening needs the bag item (`SLOT_BAG` type, its STO exists) in the named inventory slot of
     an actor the seat commands; a store-item command naming a right-hand store must name the seat's own;
-    leaving the store closes the bags beside it. Open bags are not saved (closed on load);
+    leaving the store closes the bags beside it. Open bags are not saved, and closing them on load is
+    correct: an open bag is a window's state over a store (beside the current store, or the inventory's
+    bag window as the current store), and neither the current store nor a GUI window is part of a save;
+    the bag's contents are its STO, which the save keeps, so nothing is lost. A load closes the current
+    store first (`Interface::TryLoadGame`, whose `SaveAllStores` would otherwise free it under
+    `CurrentStore`), the open bags go with the old `Game`, and the clients' store details go empty;
   - `JournalEntry` 42: the player's own note travels as UTF-8 text (strict UTF-8, no controls but tab and
     newline, 1–1024 bytes; at most 1024 notes, 128 KiB) and becomes a game string with a strref in
     `Game::PlayerNoteBase` (0x00E00000) + n, held by `Game`, saved in the sidecar `NOTE` chunk, hashed with the
@@ -570,7 +575,7 @@ Client-local by design (GUI state, never simulation): selection, `GameControlSet
 The M4 left-overs (effects and spells from the GUI, `PrepareSpontaneousCast`, `ConsolidateLoot`, bags, the
 journal's own notes, `LeaveParty`, `EndCutSceneMode`, and the store's gold) are commands now (§10). What
 remains direct or partial: the death window's `EndCutSceneMode` is host
-only; open bags are not saved (they close on load); the level-up arithmetic is not recomputed on the server
+only; open bags are not saved (they close on load, which is correct: §10); the level-up arithmetic is not recomputed on the server
 (the peer rules bound the stats, check level gains against the experience and HLA picks against the levels'
 total, §10). `LearnSpell` from a peer is limited to what the GUI teaches (§10).
 

@@ -2674,6 +2674,10 @@ bool Interface::TryLoadGame(Holder<SaveGame> sg, GAMVersion verOverride)
 
 	// Yes, it uses goto. Other ways seemed too awkward for me.
 
+	// a store (or a bag's window) open in the old game closes first: SaveAllStores frees the
+	// store objects, which would leave CurrentStore dangling (open bags are not saved: they close
+	// with the store, fork/CLIENT.md §10)
+	CloseCurrentStore();
 	gamedata->SaveAllStores();
 	strings->CloseAux();
 	tokens.clear(); //clearing the token dictionary

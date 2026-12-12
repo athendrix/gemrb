@@ -733,6 +733,34 @@ TEST_F(GUICommandTest, BagsInSinglePlayer)
 	EXPECT_EQ(game->GetOpenBag(0), nullptr);
 }
 
+// open bags are not saved: a load closes them (fork/CLIENT.md §10). An open bag is a window's state
+// over a store: beside the current store or as the inventory's bag window, neither of which a save
+// keeps (the current store and GUI windows close on load; Interface::TryLoadGame closes the store
+// first); what is in the bag is its STO, which the save keeps, so closing loses nothing
+TEST_F(GUICommandTest, ALoadClosesOpenBags)
+{
+	Game* game = DeterminismHarness::LoadDemoGame();
+	ASSERT_NE(game, nullptr);
+	DeterminismHarness::Tick(game);
+	WriteBagData();
+	Actor* pc = game->GetPC(0, false);
+	const int slot = GiveBag(pc);
+	ASSERT_GE(slot, 0);
+	game->RunCommand(BagCmd(pc->GetGlobalID(), slot, true));
+	ASSERT_NE(game->GetOpenBag(0), nullptr);
+	ASSERT_NE(core->GetCurrentStore(), nullptr);
+	// the sidecar has nothing of it
+	const path_t folder = PathJoin(testing::TempDir(), "gemrb-guicommands-bags");
+	ASSERT_TRUE(MakeDirectories(folder));
+	ASSERT_TRUE(SimulationSave::Write(folder, *game));
+
+	game = DeterminismHarness::LoadDemoGame();
+	ASSERT_NE(game, nullptr);
+	SimulationSave::ApplyRulesState(folder, *game);
+	EXPECT_TRUE(game->GetOpenBags().empty());
+	EXPECT_EQ(core->GetCurrentStore(), nullptr);
+}
+
 TEST_F(GUICommandTest, PeerBagsAreTheirOwn)
 {
 	Game* game = DeterminismHarness::LoadDemoGame();
