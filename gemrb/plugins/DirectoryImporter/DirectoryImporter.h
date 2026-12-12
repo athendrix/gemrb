@@ -10,6 +10,8 @@
 #include "Strings/CString.h"
 #include "System/VFS.h"
 
+#include <map>
+#include <mutex>
 #include <set>
 
 namespace GemRB {
@@ -19,6 +21,12 @@ class ResourceDesc;
 class DirectoryImporter : public ResourceSource {
 protected:
 	path_t path;
+
+	// ImmutableGameData: the folders looked in, each listed once (a lookup that misses would
+	// otherwise stat the path and list its folder to resolve the case, on every lookup)
+	std::map<path_t, std::set<path_t, CstrLessCI>> listings;
+	std::mutex listingLock;
+	path_t Find(StringView resRef, const path_t& ext);
 
 public:
 	DirectoryImporter() noexcept = default;

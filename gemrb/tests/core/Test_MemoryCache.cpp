@@ -196,9 +196,10 @@ TEST_F(MemoryCacheTest, GoldenScenariosMatch)
 	ASSERT_TRUE(core->GetCache().InMemory());
 	EXPECT_EQ(Run(GoldenScenarios::PartyCommands(), nullptr), GoldenScenarios::PartyGolden());
 	EXPECT_EQ(Run(GoldenScenarios::CombatCommands(), GoldenScenarios::CombatSetup), GoldenScenarios::CombatGolden());
-	// the demo's compressed resources were unpacked into it
-	EXPECT_FALSE(core->GetCache().List().empty());
-	EXPECT_GT(core->GetCache().MemoryUsed(), 0u);
+	// the demo's compressed resources (BAMC) are inflated into private memory streams now, not
+	// into the cache, where a session would keep every texture it ever decompressed
+	EXPECT_TRUE(core->GetCache().List().empty());
+	EXPECT_EQ(core->GetCache().MemoryUsed(), 0u);
 	EXPECT_TRUE(FilesUnder(CacheDirPath()).empty());
 }
 

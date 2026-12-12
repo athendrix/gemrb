@@ -62,6 +62,11 @@ bool FileStream::Open(const path_t& fname)
 	FindLength();
 	originalfile = fname;
 	filename = ExtractFileFromPath(fname);
+	if (size == InvalidPos) {
+		Log(ERROR, "Streams", "{} is too large for a stream here", fname);
+		Close();
+		return false;
+	}
 	return true;
 }
 

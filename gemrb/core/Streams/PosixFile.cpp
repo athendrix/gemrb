@@ -5,6 +5,9 @@
 #include "PosixFile.h"
 
 #include <algorithm>
+#include <cstdint>
+#include <limits>
+#include <sys/types.h>
 
 namespace GemRB {
 
@@ -30,13 +33,17 @@ PosixFile& PosixFile::operator=(PosixFile&& other) noexcept
 	return *this;
 }
 
+// 64-bit offsets (fseeko/ftello: off_t is 64-bit also in wasm32, where long is not). A file too
+// large for this platform's stream positions reports DataStream::InvalidPos (FileStream refuses it).
 strpos_t PosixFile::Length()
 {
-	fseek(file, 0, SEEK_END);
-	strpos_t size = ftell(file);
-	fseek(file, 0, SEEK_SET);
-
-	return size;
+	if (fseeko(file, 0, SEEK_END) != 0) return DataStream::InvalidPos;
+	const off_t size = ftello(file);
+	fseeko(file, 0, SEEK_SET);
+	if (size < 0 || uint64_t(size) > uint64_t(std::numeric_limits<stroff_t>::max())) {
+		return DataStream::InvalidPos;
+	}
+	return strpos_t(size);
 }
 
 bool PosixFile::OpenRO(const path_t& name)
@@ -66,17 +73,17 @@ strret_t PosixFile::Write(const void* ptr, strpos_t length)
 
 bool PosixFile::SeekStart(stroff_t offset)
 {
-	return !fseek(file, offset, SEEK_SET);
+	return !fseeko(file, off_t(offset), SEEK_SET);
 }
 
 bool PosixFile::SeekCurrent(stroff_t offset)
 {
-	return !fseek(file, offset, SEEK_CUR);
+	return !fseeko(file, off_t(offset), SEEK_CUR);
 }
 
 bool PosixFile::SeekEnd(stroff_t offset)
 {
-	return !fseek(file, offset, SEEK_END);
+	return !fseeko(file, off_t(offset), SEEK_END);
 }
 
 }

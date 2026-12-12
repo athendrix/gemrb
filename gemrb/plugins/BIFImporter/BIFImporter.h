@@ -5,48 +5,23 @@
 #ifndef BIFIMPORTER_H
 #define BIFIMPORTER_H
 
+#include "Archive/BIFArchive.h"
 #include "Plugins/IndexedArchive.h"
 #include "Streams/DataStream.h"
 
+#include <memory>
+
 namespace GemRB {
 
-struct FileEntry {
-	ieDword resLocator;
-	ieDword dataOffset;
-	ieDword fileSize;
-	ieWord type;
-	ieWord u1; //Unknown Field, part of type dword in ee
-};
-
-struct TileEntry {
-	ieDword resLocator;
-	ieDword dataOffset;
-	ieDword tilesCount;
-	ieDword tileSize; //named tilesize so it isn't confused
-	ieWord type;
-	ieWord u1; //Unknown Field, part of type dword in ee
-};
-
+// A BIF (plain, BIFC or BIF V1.0) read by position: core/Archive/BIFArchive.h
 class BIFImporter : public IndexedArchive {
 private:
-	std::vector<FileEntry> fentries;
-	std::vector<TileEntry> tentries;
-	ieDword fentcount = 0;
-	ieDword tentcount = 0;
-	DataStream* stream = nullptr;
+	std::unique_ptr<BIFArchive> archive;
 
 public:
 	BIFImporter() noexcept = default;
-	BIFImporter(const BIFImporter&) = delete;
-	~BIFImporter() override;
-	BIFImporter& operator=(const BIFImporter&) = delete;
 	int OpenArchive(const path_t& filename) override;
 	DataStream* GetStream(unsigned long Resource, unsigned long Type) override;
-
-private:
-	static DataStream* DecompressBIF(DataStream* compressed, const path_t& cacheName);
-	static DataStream* DecompressBIFC(DataStream* compressed, const path_t& cacheName);
-	int ReadBIF();
 };
 
 }

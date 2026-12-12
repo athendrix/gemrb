@@ -243,6 +243,7 @@ IF (BUILD_TESTING)
     tests/core/Test_SaveGame.cpp
     tests/core/Test_SimulationSave.cpp
     tests/core/Test_Spellbook.cpp
+    tests/core/Archive/Test_BIFArchive.cpp
     tests/core/Streams/Test_DataStream.cpp
     tests/core/Strings/Test_CString.cpp
     tests/core/Strings/Test_String.cpp
@@ -262,7 +263,8 @@ IF (BUILD_TESTING)
   ENDIF()
 
   target_compile_definitions(Test_gemrb_core PRIVATE _USE_MATH_DEFINES)
-  TARGET_LINK_LIBRARIES(Test_gemrb_core GTest::gtest GTest::gtest_main gemrb_core ${Iconv_LIBRARY})
+  target_include_directories(Test_gemrb_core PRIVATE ${ZLIB_INCLUDE_DIR})
+  TARGET_LINK_LIBRARIES(Test_gemrb_core GTest::gtest GTest::gtest_main gemrb_core ${Iconv_LIBRARY} ${ZLIB_LIBRARY})
   IF (WIN32)
     TARGET_LINK_LIBRARIES(Test_gemrb_core shlwapi)
   ENDIF()

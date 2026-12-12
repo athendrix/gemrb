@@ -81,16 +81,22 @@ stroff_t SlicedStream::Seek(stroff_t newpos, strpos_t type)
 
 DataStream* SliceStream(DataStream* str, strpos_t startpos, strpos_t size, bool preservepos)
 {
+	// offsets and sizes come from files (an ARE's or GAM's embedded creatures): untrusted
+	if (!str || startpos > str->Size() || size > str->Size() - startpos) {
+		Log(ERROR, "Streams", "Slice {}+{} lies outside {} ({} bytes)", startpos, size, str ? str->filename : "nothing", str ? str->Size() : 0);
+		return nullptr;
+	}
 	if (size <= 16384) {
 		// small (or empty) substream, just read it into a buffer instead of expensive file I/O
-		strpos_t oldpos;
-		if (preservepos)
-			oldpos = str->GetPos();
-		str->Seek(startpos, GEM_STREAM_START);
-		char* data = (char*) malloc(size);
-		str->Read(data, size);
+		strpos_t oldpos = str->GetPos();
+		char* data = (char*) malloc(size ? size : 1);
+		const bool ok = data && str->Seek(startpos, GEM_STREAM_START) == 0 && str->Read(data, size) == strret_t(size);
 		if (preservepos)
 			str->Seek(oldpos, GEM_STREAM_START);
+		if (!ok) {
+			free(data);
+			return nullptr;
+		}
 
 		DataStream* mem = new MemoryStream(str->originalfile, data, size);
 		return mem;
