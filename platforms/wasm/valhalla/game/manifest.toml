@@ -1,0 +1,71 @@
+# The engine ROM a game folder is bound to (pack-game-rom.sh, fork/VALHALLA.md "A real game"):
+# GemRB's two modules, its GUI scripts and data, CPython's library, the configs and the save the
+# session starts from. `valhalla bind` puts the game's files under server/game (the server sees
+# only server/, SPEC §19.2; clients see the whole ROM), stored as they are, files over 4 MiB as
+# 64 KiB chunks read on demand (SPEC §3.4).
+[rom]
+id = "org.gemrb.bg5e.engine"
+name = "GemRB (5e co-op) engine"
+version = "0.1.0"
+abi = "0.1"
+license = "GPL-2.0-or-later"
+description = "GemRB as a deterministic session server and each seat's client, for an Infinity Engine game folder"
+
+[engine]
+binder = 1
+id_prefix = "gemrb"
+mount = "server/game"
+# an Infinity Engine game folder: refused early if it is something else
+require = ["chitin.key"]
+# a full BG2:EE install is about 20,000 files and 3 GB, with BIFs of hundreds of MB and movies
+# up to about 1 GB; these leave room for mods and other languages
+max_files = 150000
+max_total_bytes = 34359738368
+max_file_bytes = 4294967296
+overridable = ["players", "memory_mb"]
+
+[engine.max]
+players = 6
+memory_mb = 4096
+
+[requirements]
+# per module: the client keeps the GUI, CPython, its caches (EE's PVRZ textures) and the
+# framebuffer; the server the areas the party visits
+memory_max_mb = 1024
+graphics = "fb2d"
+inputs = ["gamepad"]
+# one rate for the server's ticks and the clients' updates: the simulation's 15 Hz
+tick_hz = 15
+
+[display]
+logical_size = [800, 600]
+scaling = "adaptive"
+aspect_ratios = "any"
+min_size = [800, 600]
+max_size = [1920, 1080]
+min_viewport = [800, 600]
+
+[features]
+max_players = 6
+real_time = false
+
+[session]
+server = "server.wasm"
+client = "client.wasm"
+deterministic = true
+hidden_information = false
+placement = "auto"
+# the server's ValhallaCommandMax and ValhallaViewMax (server/gemrb.cfg)
+command_max = 1024
+view_max = 65536
+
+# client.wasm streams GemRB's mixer onto these, in this order (ValhallaClientExports.cpp)
+[[audio.tracks]]
+id = "sfx"
+name = "Effects"
+kind = "sfx"
+
+[[audio.tracks]]
+id = "music"
+name = "Music"
+kind = "music"

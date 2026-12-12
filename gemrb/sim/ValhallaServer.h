@@ -186,6 +186,8 @@ namespace Valhalla {
 		uint8_t viewVersion = 2;
 		/** Send party members' details as Detail events (fork/CLIENT.md §5). */
 		bool details = true;
+		/** Log what was read from the game's archives (files, reads, 64 KiB chunks) now and then. */
+		bool ioStats = false;
 	};
 
 	/** What Submit() did with one seat's input. */
@@ -220,6 +222,8 @@ namespace Valhalla {
 		 * process. False, with error set, if the engine cannot start.
 		 */
 		static bool StartEngine(InterfaceConfig settings, uint64_t seed, std::string* error);
+		/** core->GlobalScript and the world maps from "SCRIPT,WORLDMAP[,WORLDMAP2]". */
+		static bool ApplyMasterScript(const std::string& list, std::string* error);
 		static void StopEngine();
 
 		/** Loads the game (a fresh demo game) on the running engine; resets this server. */

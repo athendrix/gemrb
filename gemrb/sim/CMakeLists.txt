@@ -82,4 +82,15 @@ IF(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
 			WORKING_DIRECTORY $<TARGET_FILE_DIR:gemrb_core>
 		)
 	ENDFOREACH()
+	# the demo packed into BIFs behind a chitin.key, one over Valhalla's chunking threshold, one
+	# BIFC, one zlib BIF: the golden scenarios on it, natively (platforms/wasm runs it in wasm
+	# and under Valhalla too)
+	FIND_PROGRAM(BASH_PROGRAM bash)
+	FIND_PROGRAM(PYTHON3_PROGRAM python3)
+	IF(BASH_PROGRAM AND PYTHON3_PROGRAM AND NOT WIN32)
+		ADD_TEST(NAME gemrb-sim-large-install
+			COMMAND ${BASH_PROGRAM} ${CMAKE_SOURCE_DIR}/platforms/wasm/large-install/run-large-install-test.sh ${CMAKE_BINARY_DIR}
+		)
+		SET_TESTS_PROPERTIES(gemrb-sim-large-install PROPERTIES ENVIRONMENT "VALHALLA=")
+	ENDIF()
 ENDIF()
