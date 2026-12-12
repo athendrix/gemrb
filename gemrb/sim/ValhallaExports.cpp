@@ -13,7 +13,9 @@
 
 #include "ValhallaExports.h"
 
+#include "Archive/BIFArchive.h"
 #include "Logging/Logging.h"
+#include "Streams/ByteSource.h"
 
 #include <cstdlib>
 #include <cstring>
@@ -68,6 +70,21 @@ std::string Trim(const std::string& s)
 }
 
 // the command buffer for one seat's input (Valhalla's command_max is at most 1024 bytes)
+// ValhallaIOStats: what the archives cost, at host ticks 1, 2, 4, 8..., with the game's state
+// hash (the module's memory differs with how the game's files are stored; the game must not)
+void LogIOStats(const Valhalla::Server& server)
+{
+	static uint64_t ticks = 0;
+	++ticks;
+	if (ticks & (ticks - 1)) return;
+	const FileSourceStats io = GetFileSourceStats();
+	const DecompressedCacheStats cache = GetDecompressedCacheStats();
+	HostLog(fmt::format("io at host tick {}: game state 0x{:016X}; {} archives opened ({} open), {} reads, {} bytes, {} distinct 64 KiB chunks "
+			    "of {} ({:.1f} of {:.1f} MiB); decompressed cache {} KiB, {} misses",
+			    ticks, server.StateHash(), io.opened, io.openNow, io.reads, io.bytesRead, io.chunksTouched, (io.bytesOfFiles + 65535) / 65536,
+			    double(io.chunksTouched) / 16.0, double(io.bytesOfFiles) / (1024.0 * 1024.0), cache.bytes / 1024, cache.misses));
+}
+
 std::vector<uint8_t>& CommandBuffer()
 {
 	static std::vector<uint8_t> buffer;
@@ -104,6 +121,7 @@ namespace Valhalla {
 	{
 		size_t start = 0;
 		unsigned int line = 0;
+		bool demoPartyGiven = false;
 		while (start <= text.size()) {
 			size_t end = text.find('\n', start);
 			if (end == std::string::npos) end = text.size();
@@ -135,6 +153,7 @@ namespace Valhalla {
 			} else if (key == "ValhallaDemoParty") {
 				ok = ParseUnsigned(value, 1, n);
 				config.demoParty = n != 0;
+				demoPartyGiven = true;
 			} else if (key == "ValhallaAutoUnpause") {
 				ok = ParseUnsigned(value, 1, n);
 				config.autoUnpause = n != 0;
@@ -144,6 +163,9 @@ namespace Valhalla {
 			} else if (key == "ValhallaDetails") {
 				ok = ParseUnsigned(value, 1, n);
 				config.details = n != 0;
+			} else if (key == "ValhallaIOStats") {
+				ok = ParseUnsigned(value, 1, n);
+				config.ioStats = n != 0;
 			} else if (key == "ValhallaSeed") {
 				ok = ParseUnsigned(value, ~0ULL, n);
 				config.seed = n;
@@ -151,6 +173,8 @@ namespace Valhalla {
 			} else if (key.empty()) {
 				ok = false;
 			} else {
+				// engine settings, and ValhallaLoadSave/ValhallaMasterScript (Server::StartEngine)
+				if (key == "ValhallaLoadSave" && !demoPartyGiven) config.demoParty = false;
 				config.settings.Set(key, value);
 			}
 			if (!ok) {
@@ -209,13 +233,15 @@ extern "C"
 		const int32_t players = vh_player_count();
 		config.seats = uint8_t(players < 1 ? 1 : (players > Valhalla::MaxSeats ? Valhalla::MaxSeats : players));
 
+		EnableFileSourceStats(config.ioStats);
 		std::string error;
+		// one recognisable line: the server then idles, its ticks do nothing
 		if (!Valhalla::Server::StartEngine(config.settings, config.seed, &error)) {
-			HostLog(error);
+			HostLog("server start failed: " + error);
 			return;
 		}
 		if (!TheServer().Start(config, &error)) {
-			HostLog(error);
+			HostLog("server start failed: " + error);
 			return;
 		}
 		CommandBuffer().assign(TheServer().Config().commandMax, 0);
@@ -236,5 +262,6 @@ extern "C"
 			server.Submit(p, buffer.data(), size_t(n));
 		}
 		if (server.HostTick()) Publish(server);
+		if (server.Config().ioStats) LogIOStats(server);
 	}
 }

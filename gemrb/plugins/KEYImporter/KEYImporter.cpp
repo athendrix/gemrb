@@ -7,9 +7,12 @@
 #include "Interface.h"
 #include "ResourceDesc.h"
 
+#include "Archive/BIFArchive.h"
 #include "Logging/Logging.h"
 #include "Streams/FileStream.h"
 #include "System/FileFilters.h"
+
+#include <memory>
 
 using namespace GemRB;
 
@@ -26,15 +29,16 @@ static path_t AddCBF(path_t file)
 
 static bool PathExists(BIFEntry* entry, const path_t& path)
 {
-	entry->path = PathJoin(path, entry->name);
-	if (FileExists(entry->path)) {
-		return true;
+	for (const path_t& name : { entry->name, AddCBF(entry->name) }) {
+		entry->path = PathJoin(path, name);
+		if (FileExists(entry->path)) {
+			return true;
+		}
+		// the key and the folder may disagree on case (ResolveCase only looks when they do)
+		if (core->config.CaseSensitive && FileExists(ResolveCase(entry->path))) {
+			return true;
+		}
 	}
-	entry->path = PathJoin(path, AddCBF(entry->name));
-	if (FileExists(entry->path)) {
-		return true;
-	}
-
 	return false;
 }
 
@@ -52,6 +56,10 @@ static bool PathExists(BIFEntry* entry, const std::vector<std::string>& pathlist
 static void FindBIF(BIFEntry* entry)
 {
 	entry->cd = 0;
+	if (entry->name.empty()) { // refused by KEYFile::Parse
+		entry->found = false;
+		return;
+	}
 	entry->found = PathExists(entry, core->config.GamePath);
 	if (entry->found) {
 		return;
@@ -84,7 +92,7 @@ bool KEYImporter::Open(const path_t& resfile, std::string desc)
 
 	// NOTE: Interface::Init has already resolved resfile.
 	Log(MESSAGE, "KEYImporter", "Opening {}...", resfile);
-	FileStream* f = FileStream::OpenFile(resfile);
+	std::unique_ptr<FileStream> f { FileStream::OpenFile(resfile) };
 	if (!f) {
 		// Check for backslashes (false escape characters)
 		// this check probably belongs elsewhere (e.g. ResolveFilePath)
@@ -96,86 +104,42 @@ bool KEYImporter::Open(const path_t& resfile, std::string desc)
 		Log(ERROR, "KeyImporter", "It must point to the directory that holds a readable Chitin.key");
 		return false;
 	}
-	Log(MESSAGE, "KEYImporter", "Checking file type...");
-	char Signature[8];
-	f->Read(Signature, 8);
-	if (strncmp(Signature, "KEY V1  ", 8) != 0) {
-		Log(ERROR, "KEYImporter", "File has an Invalid Signature.");
-		delete f;
+	// every count and offset is checked against the file (untrusted input)
+	KEYFile key;
+	std::string error;
+	if (!key.Parse(*f, &error)) {
+		Log(ERROR, "KEYImporter", "{}: {}", resfile, error);
 		return false;
 	}
-	Log(MESSAGE, "KEYImporter", "Reading Resources...");
-	ieDword BifCount, ResCount, BifOffset, ResOffset;
-	f->ReadDword(BifCount);
-	f->ReadDword(ResCount);
-	f->ReadDword(BifOffset);
-	f->ReadDword(ResOffset);
-	Log(MESSAGE, "KEYImporter", "BIF Files Count: {} (Starting at {} Bytes)",
-	    BifCount, BifOffset);
-	Log(MESSAGE, "KEYImporter", "RES Count: {} (Starting at {} Bytes)",
-	    ResCount, ResOffset);
-	f->Seek(BifOffset, GEM_STREAM_START);
+	Log(MESSAGE, "KEYImporter", "BIF Files Count: {}, RES Count: {}", key.bifs.size(), key.resources.size());
 
-	// search for bifs in a safe locale, so the lowercasing can't break it
-	// e.g. tr_TR data/GUIbam.bif lowercases to data/guIbam.bif
-	setlocale(LC_ALL, "C");
-	ieDword BifLen, ASCIIZOffset;
-	ieWord ASCIIZLen;
-	for (unsigned int i = 0; i < BifCount; i++) {
+	biffiles.clear();
+	biffiles.reserve(key.bifs.size());
+	for (KEYBif& bif : key.bifs) {
 		BIFEntry be;
-		f->Seek(BifOffset + (12 * i), GEM_STREAM_START);
-		f->ReadDword(BifLen);
-		f->ReadDword(ASCIIZOffset);
-		f->ReadWord(ASCIIZLen);
-		f->ReadWord(be.BIFLocator);
-		be.name.resize(ASCIIZLen);
-		f->Seek(ASCIIZOffset, GEM_STREAM_START);
-		f->Read(&be.name[0], ASCIIZLen);
-
-		// IWD ToTL: \\data\\zcHMar.bif
-		if (be.name[0] == '\\') {
-			be.name.erase(0, 1);
-			ASCIIZLen -= 1;
-		}
-
-		for (int p = 0; p < ASCIIZLen; p++) {
-			//some MAC versions use : as delimiter
-			if (be.name[p] == '\\' || be.name[p] == ':')
-				be.name[p] = PathDelimiter;
-		}
+		be.name = std::move(bif.name);
+		be.BIFLocator = bif.location;
 		FindBIF(&be);
 		biffiles.push_back(std::move(be));
 	}
-	f->Seek(ResOffset, GEM_STREAM_START);
-	setlocale(LC_ALL, "");
 
-	MapKey key;
-	ieDword ResLocator;
-	ieWord type;
-
-	for (unsigned int i = 0; i < ResCount; i++) {
-		f->ReadResRef(key.ref);
-		f->ReadWord(type);
-		f->ReadDword(ResLocator);
-		key.type = type;
-
-		// seems to be always the last entry?
-		if (!key.ref.IsEmpty())
-			resources.emplace(key, ResLocator);
+	resources.clear();
+	resources.reserve(key.resources.size());
+	for (const KEYResource& res : key.resources) {
+		resources.emplace(MapKey(res.ref, res.type), res.locator);
 	}
 
 	Log(MESSAGE, "KEYImporter", "Resources Loaded...");
-	delete f;
 	return true;
 }
 
-// If we find BIFs with the same name in the given path, use
-// them instead. This allows language-aware overrides.
 void KEYImporter::MergeBifsFromPath(const path_t& path)
 {
 	DirectoryIterator dirIt { path };
 	dirIt.SetFilterPredicate(std::make_shared<ExtFilter>("bif"));
+	if (!dirIt) return;
 
+	std::lock_guard<std::mutex> guard(archiveLock);
 	do {
 		BIFEntry bifEntry;
 		const path_t& name = dirIt.GetName();
@@ -186,16 +150,14 @@ void KEYImporter::MergeBifsFromPath(const path_t& path)
 		auto checkName = fmt::format("data/{}", name);
 		auto lookup =
 			std::find_if(biffiles.begin(), biffiles.end(), [&checkName](const BIFEntry& bif) {
-				// names in biffiles have a trailing NUL
-				auto bifName = bif.name;
-				bifName.resize(checkName.size());
-				return bifName == checkName;
+				return bif.name.size() == checkName.size() && stricmp(bif.name.c_str(), checkName.c_str()) == 0;
 			});
 
 		if (lookup != biffiles.end()) {
 			*lookup = std::move(bifEntry);
 		}
 	} while (++dirIt);
+	openArchives.clear(); // a replaced BIF must be opened anew
 }
 
 bool KEYImporter::HasResource(StringView resname, SClass_ID type)
@@ -206,6 +168,28 @@ bool KEYImporter::HasResource(StringView resname, SClass_ID type)
 bool KEYImporter::HasResource(StringView resname, const ResourceDesc& type)
 {
 	return HasResource(resname, type.GetKeyType());
+}
+
+PluginHolder<IndexedArchive> KEYImporter::OpenBIF(unsigned int bifnum)
+{
+	std::lock_guard<std::mutex> guard(archiveLock);
+	for (auto it = openArchives.begin(); it != openArchives.end(); ++it) {
+		if (it->first == bifnum) {
+			openArchives.splice(openArchives.begin(), openArchives, it);
+			return it->second;
+		}
+	}
+
+	PluginHolder<IndexedArchive> ai = MakePluginHolder<IndexedArchive>(IE_BIF_CLASS_ID);
+	if (!ai || ai->OpenArchive(biffiles[bifnum].path) == GEM_ERROR) {
+		Log(ERROR, "KEYImporter", "Cannot open archive {}", biffiles[bifnum].path);
+		return nullptr;
+	}
+	openArchives.emplace_front(bifnum, ai);
+	if (openArchives.size() > OpenArchiveCount) {
+		openArchives.pop_back(); // streams still open on it keep its file until they close
+	}
+	return ai;
 }
 
 DataStream* KEYImporter::GetStream(const ResRef& resname, ieWord type)
@@ -231,9 +215,8 @@ DataStream* KEYImporter::GetStream(const ResRef& resname, ieWord type)
 		return nullptr;
 	}
 
-	PluginHolder<IndexedArchive> ai = MakePluginHolder<IndexedArchive>(IE_BIF_CLASS_ID);
-	if (ai->OpenArchive(biffiles[bifnum].path) == GEM_ERROR) {
-		Log(ERROR, "KEYImporter", "Cannot open archive {}", biffiles[bifnum].path);
+	PluginHolder<IndexedArchive> ai = OpenBIF(bifnum);
+	if (!ai) {
 		return nullptr;
 	}
 

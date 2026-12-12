@@ -28,6 +28,7 @@
 #include "Audio/MixerOutput.h"
 #include "Input/HostInput.h"
 #include "Logging/Logging.h"
+#include "Strings/StringConversion.h"
 #include "Video/FramebufferHost.h"
 #include "Video/Video.h"
 
@@ -396,6 +397,23 @@ void ReadInput(ClientState& state)
 }
 }
 
+// The tokens ValhallaJoin.py reads: the slot folder, the folder of saves it is in, the master script.
+static void JoinSavedGame(std::string folder, const std::string& master)
+{
+	while (folder.size() > 1 && folder.back() == '/') folder.pop_back();
+	const size_t slash = folder.rfind('/');
+	const std::string slot = slash == std::string::npos ? folder : folder.substr(slash + 1);
+	std::string saveDir;
+	if (slash != std::string::npos && slash > 0) {
+		const size_t up = folder.rfind('/', slash - 1);
+		saveDir = folder.substr(up == std::string::npos ? 0 : up + 1, slash - (up == std::string::npos ? 0 : up + 1));
+	}
+	core->GetTokenDictionary()["ValhallaSave"] = StringFromUtf8(slot.c_str());
+	core->GetTokenDictionary()["ValhallaSaveDir"] = StringFromUtf8(saveDir.c_str());
+	core->GetTokenDictionary()["ValhallaMasterScript"] = StringFromUtf8(master.c_str());
+	core->SetNextScript("ValhallaJoin");
+}
+
 extern "C"
 {
 	VALHALLA_EXPORT(valhalla_init)
@@ -445,6 +463,14 @@ extern "C"
 		setenv("PYTHONDONTWRITEBYTECODE", "1", 1);
 		setenv("PYTHONNOUSERSITE", "1", 1);
 
+		// a game started from a save (fork/VALHALLA.md, "A real game"): the server loads
+		// ValhallaLoadSave, a save folder <SavePath>/<save dir>/<slot>; this client loads the same
+		// one through ValhallaJoin.py instead of showing the start screen
+		std::string joinSave;
+		std::string joinMaster;
+		if (const std::string* save = settings.Get("ValhallaLoadSave")) joinSave = *save;
+		if (const std::string* master = settings.Get("ValhallaMasterScript")) joinMaster = *master;
+
 		FramebufferHost::Set(&state.frame);
 		state.updates = 1;
 		SetPresentationClock(state.updates * state.tickUs);
@@ -455,6 +481,7 @@ extern "C"
 			state.engine.reset();
 			return;
 		}
+		if (!joinSave.empty()) JoinSavedGame(joinSave, joinMaster);
 		auto play = std::make_unique<ValhallaPlay>();
 		// the size the engine settled on (at least the game's minimum, e.g. the demo's 800x600)
 		if (VideoDriver) state.screen = VideoDriver->GetScreenSize();

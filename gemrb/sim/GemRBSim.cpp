@@ -17,7 +17,9 @@
 #include "SimRealGame.h"
 #include "StateHash.h"
 
+#include "Archive/BIFArchive.h"
 #include "Logging/Logging.h"
+#include "Streams/ByteSource.h"
 
 #include <chrono>
 #include <clocale>
@@ -46,6 +48,8 @@ void Usage()
 		   "  --trace              print the hash and per-section hashes after every tick (to find\n"
 		   "                       the first tick and section where two platforms diverge)\n"
 		   "  --verbose            log engine messages, not only errors\n"
+		   "  --io-stats           print what was read from the game's files by position (BIFs):\n"
+		   "                       files, reads, bytes, distinct 64 KiB chunks, decompressed cache\n"
 		   "A real game instead of the golden scenarios:\n"
 		   "  --load SAVEDIR       load the savegame in this folder (e.g. \"save/000000002-Mysave\")\n"
 		   "  --new-game           start from the game's starting state (its default .gam), with\n"
@@ -70,6 +74,18 @@ public:
 	}
 	void Flush() override { fflush(stderr); }
 };
+
+void PrintIOStats()
+{
+	const FileSourceStats io = GetFileSourceStats();
+	const DecompressedCacheStats dc = GetDecompressedCacheStats();
+	fmt::print("io: {} files opened by position ({} still open, at most {} at once), {} reads, {} bytes\n", io.opened, io.openNow,
+		   io.maxOpen, io.reads, io.bytesRead);
+	fmt::print("io: {} distinct 64 KiB chunks read of {} in those files ({:.1f} of {:.1f} MiB)\n", io.chunksTouched,
+		   (io.bytesOfFiles + 65535) / 65536, double(io.chunksTouched) * 65536 / (1 << 20), double(io.bytesOfFiles) / (1 << 20));
+	fmt::print("io: decompressed cache {} of {} KiB held, {} hits, {} misses, {} evictions, {} KiB inflated\n", dc.bytes / 1024,
+		   dc.limit / 1024, dc.hits, dc.misses, dc.evictions, dc.inflatedBytes / 1024);
+}
 
 struct RunResult {
 	std::vector<uint64_t> hashes;
@@ -178,6 +194,7 @@ int main(int argc, char* argv[])
 	std::string scenario = "all";
 	bool sections = false;
 	bool verbose = false;
+	bool ioStats = false;
 	SimRealGame::Options realGame;
 	bool trace = false;
 	for (int i = 1; i < argc; ++i) {
@@ -201,6 +218,8 @@ int main(int argc, char* argv[])
 			trace = true;
 		} else if (arg == "--verbose") {
 			verbose = true;
+		} else if (arg == "--io-stats") {
+			ioStats = true;
 		} else if (!ParseRealGameOption(arg, argc, argv, i, realGame)) {
 			Usage();
 			return 2;
@@ -212,6 +231,7 @@ int main(int argc, char* argv[])
 		return 2;
 	}
 	realGame.sections = sections;
+	if (ioStats) EnableFileSourceStats(true);
 
 	// synchronous: no logging thread
 	ToggleLogging(true, false, true);
@@ -245,6 +265,7 @@ int main(int argc, char* argv[])
 		engine = std::make_unique<Interface>(LoadFromDictionary(std::move(settings)));
 		if (realGame.Wanted()) {
 			const int status = SimRealGame::Run(realGame);
+			if (ioStats) PrintIOStats();
 			core->SetGame(nullptr);
 			VideoDriver.reset();
 			engine.reset();
@@ -279,6 +300,8 @@ int main(int argc, char* argv[])
 		fmt::print(stderr, "engine start failed: {}\n", cie.what());
 		return 1;
 	}
+
+	if (ioStats) PrintIOStats();
 
 #ifdef __wasm__
 	// linear memory only grows, so its final size is the peak

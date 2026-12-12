@@ -11,13 +11,16 @@
 // of everything the server published (equal digests: identical views and events).
 
 #include "Determinism.h"
+#include "Game.h"
 #include "GoldenScenarios.h"
 #include "Interface.h"
+#include "Map.h"
 #include "StateHash.h"
 #include "ValhallaExports.h"
 
 #include <clocale>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fmt/format.h>
 #include <map>
@@ -149,6 +152,9 @@ void Usage()
 		   "  -s, --set KEY=VALUE  a line of the server's server/gemrb.cfg (GamePath, GemRBPath, CachePath...)\n"
 		   "  --scenario NAME      the golden scenario to play through the exports (default: combat)\n"
 		   "  --trace              print a hash of every view and event published\n"
+		   "  --play N             instead: the game the config names (ValhallaLoadSave, else the demo)\n"
+		   "                       for N simulation ticks without commands, checking every view and event\n"
+		   "  --seats N            player seats for --play (default 2)\n"
 		   "Exit status 0: every checkpoint matches the golden hashes and the views and events are valid.\n");
 }
 
@@ -224,11 +230,57 @@ bool CheckOutputs(Game* game, size_t& rejections)
 
 }
 
+// --play: the configured game, left to run; what a session's first minutes do without players
+static int Play(unsigned int ticks, int seats)
+{
+	host.seats = seats;
+	host.config += fmt::format("ValhallaTicksPerSimTick=1\n");
+	host.input.assign(size_t(host.seats), {});
+	host.views.assign(size_t(host.seats), {});
+	host.viewTicks.assign(size_t(host.seats), ~0ULL);
+
+	valhalla_server_init();
+	Valhalla::Server* server = Valhalla::ExportedServer();
+	if (!server) {
+		fmt::print(stderr, "valhalla_server_init failed\n");
+		return 1;
+	}
+	Game* game = server->GetGame();
+	const Map* area = game->GetCurrentArea();
+	fmt::print("play: {} with {} party members, {} seats\n", area ? area->GetScriptRef().c_str() : "-", game->GetPartySize(false), seats);
+	bool ok = true;
+	size_t rejections = 0;
+	for (unsigned int tick = 1; tick <= ticks && ok; ++tick) {
+		for (auto& in : host.input) {
+			in.clear();
+		}
+		host.events.clear();
+		host.eventCalls = 0;
+		valhalla_server_tick();
+		if (!CheckOutputs(game, rejections)) ok = false;
+		++host.hostTick;
+		if (tick % 25 == 0 || tick == ticks) fmt::print("play tick {:5} 0x{:016X}\n", tick, server->StateHash());
+	}
+	for (const std::string& trap : host.traps) {
+		fmt::print(stderr, "Valhalla would trap: {}\n", trap);
+	}
+	ok = ok && host.traps.empty() && rejections == 0;
+	fmt::print("play: {} host ticks; last view {} bytes; output digest 0x{:016X}\n", host.hostTick, host.views[0].size(), host.digest);
+#ifdef __wasm__
+	fmt::print("wasm linear memory: {:.1f} MiB\n", double(__builtin_wasm_memory_size(0)) * 65536 / (1024 * 1024));
+#endif
+	Valhalla::Server::StopEngine();
+	fmt::print("{}\n", ok ? "ok" : "FAILED");
+	return ok ? 0 : 1;
+}
+
 int main(int argc, char* argv[])
 {
 	setlocale(LC_ALL, "C");
 	std::string scenario = "combat";
 	bool quiet = false;
+	long play = -1;
+	long seats = 2;
 	for (int i = 1; i < argc; ++i) {
 		const std::string arg = argv[i];
 		if ((arg == "-s" || arg == "--set") && i + 1 < argc) {
@@ -239,10 +291,21 @@ int main(int argc, char* argv[])
 			quiet = true;
 		} else if (arg == "--trace") {
 			host.trace = true;
+		} else if (arg == "--play" && i + 1 < argc) {
+			play = std::strtol(argv[++i], nullptr, 10);
+		} else if (arg == "--seats" && i + 1 < argc) {
+			seats = std::strtol(argv[++i], nullptr, 10);
 		} else {
 			Usage();
 			return 2;
 		}
+	}
+	if (play >= 0) {
+		if (play > 1000000 || seats < 1 || seats > 6) {
+			Usage();
+			return 2;
+		}
+		return Play(unsigned(play), int(seats));
 	}
 	if (scenario != "party" && scenario != "combat") {
 		Usage();

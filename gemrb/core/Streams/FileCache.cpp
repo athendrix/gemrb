@@ -40,4 +40,20 @@ DataStream* CacheCompressedStream(DataStream* stream, const path_t& filename, in
 	return cache.OpenRead(fname, true);
 }
 
+DataStream* DecompressToMemory(DataStream* stream, const path_t& filename, size_t limit)
+{
+	// a private in-memory directory: its budget bounds a decompression bomb, and the stream
+	// returned keeps its file alive after the directory is gone
+	const path_t fname = ExtractFileFromPath(filename);
+	auto scratch = MakeMemoryCache(limit);
+	std::unique_ptr<DataStream> out { scratch->Create(fname) };
+	if (!out) return nullptr;
+	PluginHolder<Compressor> comp = MakePluginHolder<Compressor>(PLUGIN_COMPRESSION_ZLIB);
+	if (!comp || comp->Decompress(out.get(), stream, 0) != GEM_OK) {
+		Log(ERROR, "FileCache", "Cannot decompress {}.", fname);
+		return nullptr;
+	}
+	out.reset();
+	return scratch->OpenRead(fname);
+}
 }

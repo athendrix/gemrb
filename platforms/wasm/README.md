@@ -90,8 +90,42 @@ chapter screen closed with Done, then a tap to walk:
 `valhalla run demo-rom.hall --frames 280 --hashes h.txt --tap 30:320,260 --tap 130:192,420 --tap 170:240,160 --screenshot walk.png`. For timing the steady render,
 `ValhallaBenchRenders = N` in `client/gemrb.cfg` (`EXTRA_CLIENT_CFG`) runs N engine frames per render.
 
-Sizes and times for the demo are in fork/CLIENT.md (Measurements). A full game needs more than the demo: see
-fork/VALHALLA.md for the ROM limits BG2:EE runs into.
+Sizes and times for the demo are in fork/CLIENT.md (Measurements).
+
+## A real game's ROM (BG2:EE): an engine ROM and the game folder bound to it
+
+A real install is too large to copy into a ROM folder: `pack-game-rom.sh` packs an *engine* ROM (the modules,
+GemRB's data, CPython's library, the configs and one save) and binds the unmodified game folder to it with
+`valhalla bind`, which stores files over 4 MiB as 64 KiB chunks that Valhalla reads on demand (fork/VALHALLA.md,
+"A real game"):
+
+```sh
+VALHALLA=path/to/valhalla PLAYERS=2 platforms/wasm/valhalla/pack-game-rom.sh ../build-wasm ../build-cpython \
+	"path/to/Baldur's Gate II Enhanced Edition" "path/to/save/000000001-Quick-Save" bg2ee-rom
+valhalla run bg2ee-rom/game.hall --players 2 --frames 600 --screenshot shot.png
+```
+
+`MASTER_SCRIPT=BALDUR25,WORLDM25` for a Throne of Bhaal save; `GAME_TYPE` (default `bg2ee`), `NAME`,
+`MEMORY_MB`, `EXTRA_SERVER_CFG`/`EXTRA_CLIENT_CFG` (e.g. `ValhallaIOStats = 1`: the server logs what it read
+from the archives). `PLAYERS` must be the number of people: party members go round-robin over the ROM's
+player slots. `bg2ee-rom/engine.hall` holds the save and `game.hall` the game: keep both private. The
+step-by-step guide for a user is in the mod repository, `docs/testing/valhalla-bg2ee-fedora.md`.
+
+`gemrb-valhalla-smoke --play N` runs whatever game the `-s` settings name (e.g. `ValhallaLoadSave`) through the
+server exports for N ticks without the golden scenarios, checking every view: a quick check of a real save under
+wasmtime before packing a ROM (`--seats N`, default 2; each seat must get a party member).
+
+**The large-install test** (no game needed):
+
+```sh
+VALHALLA=path/to/valhalla CPYTHON=../build-cpython platforms/wasm/large-install/run-large-install-test.sh ../build ../build-wasm
+```
+
+packs the demo into a plain BIF over the chunking threshold, a BIFC and a zlib BIF behind a `chitin.key`
+(`make-bif-install.py`), runs the golden scenarios on it natively and in wasm, then binds it and the loose demo
+to the engine ROM and plays both from a save under `valhalla run`: the game state hashes must agree and the
+server must have read only part of the archives (49 of 147 chunks). Without `VALHALLA` or the wasm build it
+runs the parts it can; ctest runs the native part (`gemrb-sim-large-install`).
 
 ## What the wasm build needs
 
@@ -127,7 +161,7 @@ Re-checked after merging `bg5e` (S3 finish, 5e multiclassing; goldens regenerate
 `0x1F61FA1C1DA9C27C`, combat at `0xD53D58757FF761BE`): native and wasm again print the same 38 hashes, all
 equal to the new table; 25.1 MiB linear memory (times on a busier host: ~390 µs native, ~1.5 ms wasm per tick).
 
-WASI imports used: `args_*`, `environ_*`, `clock_time_get`, `fd_{close,fdstat_get,fdstat_set_flags,prestat_*,read,
+WASI imports used: `args_*`, `environ_*`, `clock_time_get`, `fd_{close,fdstat_get,fdstat_set_flags,filestat_get,pread,prestat_*,read,
 readdir,seek,write}`, `path_{create_directory,filestat_get,open,readlink,remove_directory,rename,unlink_file}`,
 `poll_oneoff`, `proc_exit`. The writes are the cache directory and `gemrb_path.txt` in the game directory.
 

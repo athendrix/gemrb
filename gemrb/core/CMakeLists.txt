@@ -146,6 +146,8 @@ FILE(GLOB gemrb_core_LIB_SRCS
 	Scriptable/Selectable.cpp
 	Scriptable/PCStatStruct.cpp
 	Scriptable/TileObject.cpp
+	Archive/BIFArchive.cpp
+	Streams/ByteSource.cpp
 	Streams/DataStream.cpp
 	Streams/FileCache.cpp
 	Streams/FileStream.cpp
@@ -192,7 +194,7 @@ IF(WIN32)
 	)
 ENDIF()
 
-INCLUDE_DIRECTORIES(${Iconv_INCLUDE_DIR})
+INCLUDE_DIRECTORIES(${Iconv_INCLUDE_DIR} ${ZLIB_INCLUDE_DIR})
 
 if (STATIC_LINK)
 	ADD_LIBRARY(gemrb_core STATIC ${gemrb_core_LIB_SRCS})
@@ -206,6 +208,9 @@ else (STATIC_LINK)
 	  INSTALL(TARGETS gemrb_core LIBRARY DESTINATION ${LIB_DIR})
 	ENDIF(WIN32)
 endif (STATIC_LINK)
+
+# the KEY/BIF readers (Archive/BIFArchive.cpp) inflate compressed BIFs by block
+TARGET_LINK_LIBRARIES(gemrb_core ${ZLIB_LIBRARY})
 
 IF(WIN32)
 	TARGET_LINK_LIBRARIES(gemrb_core shlwapi ws2_32)

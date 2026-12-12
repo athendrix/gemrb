@@ -107,6 +107,16 @@ struct CoreSettings {
 	bool CacheInMemory = false;
 #endif
 	int MemoryCacheLimit = 1024;
+	// fork: the game folders do not change while the game runs (a Valhalla ROM, a read-only
+	// mount), so uncached resource folders (movies, sounds) list each folder once instead of
+	// probing the file system on every lookup; the default under WASI
+#ifdef __wasi__
+	bool ImmutableGameData = true;
+#else
+	bool ImmutableGameData = false;
+#endif
+	// fork: MiB of decompressed BIFC/BIF V1.0 blocks kept (core/Archive/BIFArchive.h)
+	int DecompressedCacheSize = 16;
 	bool MultipleQuickSaves = false;
 	bool UseAsLibrary = false;
 	// once GemRB own format is working well, this might be set to 0

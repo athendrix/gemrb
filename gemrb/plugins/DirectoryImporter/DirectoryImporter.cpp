@@ -4,6 +4,7 @@
 
 #include "DirectoryImporter.h"
 
+#include "Interface.h"
 #include "ResourceDesc.h"
 
 #include "Logging/Logging.h"
@@ -24,34 +25,60 @@ bool DirectoryImporter::Open(const path_t& dir, std::string desc)
 	return true;
 }
 
-static bool FindIn(const path_t& path, StringView resRef, const path_t& type)
+path_t DirectoryImporter::Find(StringView resRef, const path_t& ext)
 {
-	return FileExists(PathJoinExt(path, resRef, type));
-}
+	if (!core->config.ImmutableGameData) {
+		path_t file = PathJoinExt(path, resRef, ext);
+		return FileExists(file) ? file : path_t();
+	}
+	// the name may hold a folder ("sub/name")
+	path_t name(resRef.c_str(), resRef.length());
+	name += '.';
+	name += ext;
+	path_t dir = path;
+	const size_t slash = name.find_last_of(PathDelimiter);
+	if (slash != path_t::npos) {
+		dir = PathJoin(path, name.substr(0, slash)); // with its case resolved
+		name.erase(0, slash + 1);
+	}
 
-static FileStream* SearchIn(const path_t& path, StringView resRef, const path_t& type)
-{
-	return FileStream::OpenFile(PathJoinExt(path, resRef, type));
+	std::lock_guard<std::mutex> guard(listingLock);
+	auto it = listings.find(dir);
+	if (it == listings.end()) {
+		it = listings.emplace(dir, std::set<path_t, CstrLessCI>()).first;
+		DirectoryIterator dirIt(dir);
+		dirIt.SetFlags(DirectoryIterator::Files, true);
+		if (dirIt) {
+			do {
+				it->second.insert(dirIt.GetName());
+			} while (++dirIt);
+		}
+	}
+	const auto found = it->second.find(name);
+	if (found == it->second.end()) return path_t();
+	return PathJoin<false>(dir, *found);
 }
 
 bool DirectoryImporter::HasResource(StringView resname, SClass_ID type)
 {
-	return FindIn(path, resname, TypeExt(type));
+	return !Find(resname, TypeExt(type)).empty();
 }
 
 bool DirectoryImporter::HasResource(StringView resname, const ResourceDesc& type)
 {
-	return FindIn(path, resname, type.GetExt());
+	return !Find(resname, type.GetExt()).empty();
 }
 
 DataStream* DirectoryImporter::GetResource(StringView resname, SClass_ID type)
 {
-	return SearchIn(path, resname, TypeExt(type));
+	const path_t file = Find(resname, TypeExt(type));
+	return file.empty() ? nullptr : FileStream::OpenFile(file);
 }
 
 DataStream* DirectoryImporter::GetResource(StringView resname, const ResourceDesc& type)
 {
-	return SearchIn(path, resname, type.GetExt());
+	const path_t file = Find(resname, type.GetExt());
+	return file.empty() ? nullptr : FileStream::OpenFile(file);
 }
 
 bool CachedDirectoryImporter::Open(const path_t& dir, std::string desc)

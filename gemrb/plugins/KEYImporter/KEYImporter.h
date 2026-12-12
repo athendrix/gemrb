@@ -11,6 +11,8 @@
 #include "Plugins/IndexedArchive.h"
 #include "System/VFS.h"
 
+#include <list>
+#include <mutex>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -24,7 +26,7 @@ struct BIFEntry {
 	ieWord BIFLocator = 0;
 	path_t path;
 	int cd = 0;
-	bool found;
+	bool found = false;
 };
 
 struct MapKey {
@@ -56,20 +58,21 @@ struct MapKeyHash {
 	}
 };
 
-struct KEYCache {
-	KEYCache() { bifnum = 0xffffffff; }
-
-	unsigned int bifnum;
-	PluginHolder<IndexedArchive> plugin;
-};
-
 class KEYImporter : public ResourceSource {
 private:
 	std::vector<BIFEntry> biffiles;
 	std::unordered_map<MapKey, ieDword, MapKeyHash> resources;
 
+	// the BIFs opened last, most recent first: each holds one file descriptor and its entry
+	// tables, so a resource costs no reopening and rereading (a Valhalla module may hold at most
+	// 64 open files, SPEC §19.2)
+	static constexpr size_t OpenArchiveCount = 16;
+	std::list<std::pair<unsigned int, PluginHolder<IndexedArchive>>> openArchives;
+	std::mutex archiveLock;
+
 	/** Gets the stream associated to a RESKey */
 	DataStream* GetStream(const ResRef&, ieWord type);
+	PluginHolder<IndexedArchive> OpenBIF(unsigned int bifnum);
 
 public:
 	bool Open(const path_t& file, std::string desc) override;

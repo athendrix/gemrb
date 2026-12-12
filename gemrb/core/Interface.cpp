@@ -44,6 +44,7 @@
 #include "TileMap.h"
 #include "WorldMapMgr.h"
 
+#include "Archive/BIFArchive.h"
 #include "GUI/EventMgr.h"
 #include "GUI/GUIFactory.h"
 #include "GUI/GUIScriptInterface.h"
@@ -336,6 +337,8 @@ Interface::Interface(CoreSettings&& cfg)
 		cache = MakeDiskCache(config.CachePath);
 		if (!config.KeepCache) cache->Clear(false);
 	}
+
+	SetDecompressedCacheLimit(size_t(config.DecompressedCacheSize) << 20);
 
 	vars = std::move(config.vars);
 	// for simple GUIScript access

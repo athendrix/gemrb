@@ -198,6 +198,13 @@ namespace Valhalla {
 		settings.Set("SkipPlugin", "GUIScript.so,SDLVideo.so,SDLAudio.so,OpenALAudio.so,TTFImporter.so,PNGImporter.so,"
 					   "OGGReader.so,VLCPlayer.so,BIKPlayer.so,MVEPlayer.so,ACMReader.so,WAVReader.so");
 #endif
+		// a real game starts from a savegame folder (fork/VALHALLA.md, "A real game"): there is
+		// no character generation in a session; ValhallaMasterScript is what the start screen
+		// picks (BG2: BALDUR,WORLDMAP; Throne of Bhaal: BALDUR25,WORLDM25)
+		std::string save;
+		std::string master;
+		if (const std::string* value = settings.Get("ValhallaLoadSave")) save = *value;
+		if (const std::string* value = settings.Get("ValhallaMasterScript")) master = *value;
 		try {
 			Engine() = std::make_unique<Interface>(LoadFromDictionary(std::move(settings)));
 		} catch (const CoreInitializationException& cie) {
@@ -205,17 +212,53 @@ namespace Valhalla {
 			Engine().reset();
 			return false;
 		}
-		// a game loaded and a GameControl started, then unpaused (gemrb-sim's main())
-		auto gamStream = gamedata->GetResourceStream("gem-demo", IE_GAM_CLASS_ID);
-		auto gamMgr = GetImporter<SaveGameMgr>(IE_GAM_CLASS_ID, gamStream);
-		if (!gamMgr) {
-			if (error) *error = "cannot load the demo's gem-demo.gam";
-			return false;
+		if (!master.empty() && !ApplyMasterScript(master, error)) return false;
+		if (!save.empty()) {
+			std::string why;
+			Game* game = SimHarness::LoadSaveFolder(save, [&why](const std::string& what) { why = what; });
+			if (!game) {
+				if (error) *error = why;
+				return false;
+			}
+			// the loading screen closes as the session starts: the players start playing
+			game->SetPaused(false);
+		} else {
+			// the demo: a game loaded and a GameControl started, then unpaused (gemrb-sim's main())
+			auto gamStream = gamedata->GetResourceStream("gem-demo", IE_GAM_CLASS_ID);
+			auto gamMgr = GetImporter<SaveGameMgr>(IE_GAM_CLASS_ID, gamStream);
+			if (!gamMgr) {
+				if (error) *error = "cannot load the demo's gem-demo.gam (set ValhallaLoadSave for another game)";
+				return false;
+			}
+			core->SetGame(gamMgr->LoadGame(std::make_unique<Game>(), GAMVersion::GemRB));
 		}
-		core->SetGame(gamMgr->LoadGame(std::make_unique<Game>(), GAMVersion::GemRB));
 		core->StartGameControl();
 		core->SetPause(PauseState::Off, PF_QUIET | PF_FORCED);
 		core->SetDeterministicMode(true, seed);
+		return true;
+	}
+
+	bool Server::ApplyMasterScript(const std::string& list, std::string* error)
+	{
+		// "SCRIPT,WORLDMAP[,WORLDMAP2]", as gemrb-sim's --master-script
+		std::vector<std::string> parts;
+		size_t start = 0;
+		while (start <= list.size()) {
+			size_t comma = list.find(',', start);
+			if (comma == std::string::npos) comma = list.size();
+			std::string part = list.substr(start, comma - start);
+			part.erase(0, part.find_first_not_of(' '));
+			part.erase(part.find_last_not_of(' ') + 1);
+			if (!part.empty()) parts.push_back(part);
+			start = comma + 1;
+		}
+		if (parts.empty() || parts.size() > 3 || std::any_of(parts.begin(), parts.end(), [](const std::string& p) { return p.size() > 8; })) {
+			if (error) *error = "ValhallaMasterScript takes SCRIPT,WORLDMAP[,WORLDMAP2] (resource names)";
+			return false;
+		}
+		core->GlobalScript = ResRef(parts[0]);
+		if (parts.size() > 1) core->WorldMapName[0] = ResRef(parts[1]);
+		core->WorldMapName[1] = parts.size() > 2 ? ResRef(parts[2]) : ResRef();
 		return true;
 	}
 
