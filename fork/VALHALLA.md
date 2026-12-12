@@ -5,7 +5,8 @@ takes seat commands in and produces per-seat views and events; `ValhallaExports.
 server ABI over it, and `gemrb-valhalla-server.wasm` is the module. With the scripted commands sent as seat
 input it reproduces the golden state hashes natively and under wasmtime, and both builds publish byte-identical
 views and events. Not there yet: Valhalla's `/rom` file access (the server reads the game through WASI
-preopens, see Game files), a client module, and starting a real game (the demo game is loaded). Section numbers
+preopens, see Game files), a client module, and starting a real game (the demo game is loaded). Since then: the
+ROM's files through Valhalla's WASI layer, `client.wasm`, and real games from a save (A real game, below). Section numbers
 (§) refer to Valhalla's `docs/SPEC.md`; the wishes are in `baldurs-gate-5e/docs/engine/valhalla-requests.md`.
 
 ## Shape
@@ -58,6 +59,9 @@ everything else is an engine setting (defaults: `GamePath=/rom/game`, `GemRBPath
 | `ValhallaViewVersion` | 2 | view format: 1 (below) or 2 ([CLIENT.md](CLIENT.md) §4) |
 | `ValhallaDetails` | 1 | send party members' sheets as `Detail` events ([CLIENT.md](CLIENT.md) §5) |
 | `ValhallaSeed` | `seed()` | a fixed seed |
+| `ValhallaLoadSave` | (none: the demo) | a savegame slot folder to start from (a real game, below); implies `ValhallaDemoParty = 0` |
+| `ValhallaMasterScript` | (the game's) | `SCRIPT,WORLDMAP[,WORLDMAP2]` as the start screen sets them; BG2: `BALDUR,WORLDMAP`, Throne of Bhaal: `BALDUR25,WORLDM25` |
+| `ValhallaIOStats` | 0 | log the archive reads (files, reads, bytes, distinct 64 KiB chunks) and the game's state hash at host ticks 1, 2, 4, 8, ... |
 
 The native API (`Valhalla::Server`: `StartEngine`, `Start(ServerConfig)`, `Submit(seat, bytes, len)`,
 `HostTick()`, `SimTick()`, `View(seat)`, `Events()`, `StateHash()`) is what the exports call and what the tests
@@ -205,6 +209,110 @@ file table like the SDL layer's save filesystem) so snapshots and rollback cover
 directory would escape them. Saves (multi-file folders) would go the same way and be exported through
 `save_write`; host-owned saves are request #10.
 
+## A real game (BG2:EE)
+
+**Status:** the recipe, the server and client paths and the I/O are built and tested with a synthetic install
+(the demo packed into BIFs, below) and with GemRB's start-up on the real BG2:EE tables; **nothing has run on a
+real BG2:EE install yet** (none is available here). The user guide is
+`baldurs-gate-5e/docs/testing/valhalla-bg2ee-fedora.md`.
+
+### The ROM: an engine with the game folder bound to it
+
+`platforms/wasm/valhalla/pack-game-rom.sh BUILD_DIR CPYTHON_DIR GAME_FOLDER SAVE_FOLDER OUT_DIR` makes
+
+- `engine.hall`: `valhalla pack` of pack-rom.sh's layout without the game (`GAME_DIR=-`), with
+  `valhalla/game/manifest.toml` (an `[engine]` section, SPEC §23.2), `game/server.cfg` and `game/client.cfg`
+  (`GameType = bg2ee`, `CaseSensitive = 1`, `ImmutableGameData = 1`, the client's `SavePath = /server/saves`),
+  the save copied to `server/saves/<save dir>/<slot>` and `ValhallaLoadSave`/`ValhallaMasterScript` appended to
+  both configs;
+- `game.hall`: `valhalla bind engine.hall GAME_FOLDER`: the game folder, unmodified, under `server/game` (the
+  server sees only `server/`, SPEC §19.2; clients see the whole ROM, so both read one copy). Bound files are
+  stored uncompressed, files over 4 MiB as 64 KiB chunks with Merkle hashes (SPEC §3.4); ROMs over 256 MiB are
+  read on demand, so only the chunks GemRB touches are read and verified. A corrupted chunk fails the read.
+
+`[engine]`: `mount = "server/game"`, `require = ["chitin.key"]` (a wrong folder is refused at once),
+`max_files = 150000`, `max_total_bytes` = 32 GiB, `max_file_bytes` = 4 GiB (a BG2:EE install is ~3 GB in
+~20 000 files; the largest are BIFs and movies of a few hundred MB), `overridable = ["players", "memory_mb"]` with
+`[engine.max] players = 6, memory_mb = 4096`; `memory_max_mb = 1024` by default (each module; the demo client
+needs 55 MiB, the server 26 MiB; a real game's areas and EE textures need more: not measured yet).
+`PLAYERS` and `MEMORY_MB` pass `--players`/`--memory-mb` to bind.
+
+**Letter case.** `bind` refuses names that differ only in case (lowercase + NFC), also folders (SPEC §23.5).
+A stock install made on Windows, or by a Windows installer under Wine (the user's GOG copy), cannot contain
+such a pair: Windows treats the two names as one file. For the native Linux and macOS builds it isn't known (the
+extracted files available here can't tell: they come out of the BIFs). A Linux copy that
+mods were installed into (WeiDU writing `override/FOO.ITM` next to `override/foo.itm`) can; pack-game-rom.sh
+lists every such pair before binding. What to tell the user: the engine looks names up case-insensitively, so of
+each pair only one was ever used; keep the newer file (the one the mod installed) and delete the other, then
+bind again. Windows-invalid names, symlinks and special files are refused by bind the same way.
+
+### Starting a session from a save
+
+There is no character generation in a session: the server loads a save.
+
+- **Server:** `Server::StartEngine` reads `ValhallaLoadSave` (a slot folder, e.g.
+  `/server/saves/save/000000001-Quick-Save`) and `ValhallaMasterScript`; it sets `core->GlobalScript` and the
+  world maps as the start screen would, then `SimHarness::LoadSaveFolder` (`SaveGameIterator::OpenFolder`,
+  `Interface::TryLoadGame`, `Interface::EnterGame`), starts the GameControl and unpauses (the loading screen
+  closes as the session starts). Without `ValhallaLoadSave` it loads the demo as before.
+- **Client:** the same keys in `client/gemrb.cfg` make `valhalla_init` set three tokens (`ValhallaSave`,
+  `ValhallaSaveDir`, `ValhallaMasterScript`) and run `GUIScripts/ValhallaJoin.py` instead of `Start.py`:
+  it sets the master script, `oldgame` and `PlayMode` (bg2's `Start2.LoadSingle`) and the `SaveDir` token,
+  finds the slot among `GemRB.GetSaveGames()` (the ROM's `server/saves`), and does what `GUILOAD.LoadGamePress`
+  does: `LoadScreen.StartLoadScreen()`, `GemRB.LoadGame()`, `GemRB.EnterGame()`. The client's GUI is then the
+  game's own (`GUIScripts/bg2` for `bg2ee`), and `ValhallaPlay::GameEntered` makes that game the mirror of the
+  server's. If the slot is missing it logs that and shows the start screen.
+- **Seats and party members:** `Server::AssignOwners()` gives party slot `i` to seat `i mod seats` when the
+  member first appears, where `seats` is Valhalla's `player_count()`: the ROM's `features.max_players`, not the
+  number of people who joined. So a ROM for two people must be bound with `--players 2` (`PLAYERS=2`): player 1
+  gets party positions 1, 3, 5 (position 1 is the protagonist), player 2 positions 2, 4, 6. With the engine's default of 6 seats
+  and two people, four members would belong to absent seats and nobody could command them. A party smaller
+  than the seats leaves the last seats without members (they watch). Ownership never changes during a
+  session (`SetOwner()` has no command yet).
+
+### Resource I/O for a large install
+
+Audited for a ~3 GB, ~20 000-file install read through Valhalla's read-only WASI layer (`romfs`: `path_open`,
+`fd_read`, `fd_pread`, `fd_seek`, `fd_readdir`, `path_filestat_get`; at most 64 open files; a lookup miss or a
+directory listing scans the ROM's table of contents, so they cost O(entries) each). What changed and why:
+
+| before | now |
+|---|---|
+| `BIFImporter` reopened the BIF and re-read its entry table for every resource; a resource over 16 KiB kept its own `FILE*` open (`SlicedStream`), so many open resources could exhaust Valhalla's 64 descriptors | `core/Archive/BIFArchive`: the KEY's BIFs are opened once (`KEYImporter` keeps the 16 most recently used open, LRU) through `ByteSource` (`pread` on one descriptor, shared by every stream of that BIF, 64-bit offsets); resources are windows on it (`SourceStream`), resources up to 16 KiB are read into memory at once |
+| BIFC (`.cbf`) and `BIF V1.0` were decompressed **whole** into the cache directory (`CachePath`, in memory since the cache moved there) before the first read: hundreds of MB of guest memory for a large compressed BIF | BIFC: the block table is built lazily and only the blocks a read touches are inflated. `BIF V1.0` (one zlib stream): checkpoints (zran style: window + bit offset at deflate block boundaries, about every 1 MiB, at most 64) so a read inflates from the nearest checkpoint, in 64 KiB pages. Both go into one LRU cache of decompressed blocks (`DecompressedCacheSize`, default 16 MiB, 1..1024); nothing is written anywhere |
+| BAM/MOS/PVRZ compressed resources (BAMC, MOSC, the EE's PVRZ textures) were decompressed into the cache directory too, which never shrinks: the in-memory cache grew with every texture seen | `DecompressToMemory`: decompressed into a stream that belongs to the resource, freed with it |
+| directories without a cache (`Movies`, `Sounds`, `lang/<lang>/sounds`) did a `stat` (and on a miss a case-insensitive `readdir`) on every lookup, i.e. per sound played; under Valhalla each miss scans the ROM | `ImmutableGameData` (default on under WASI): each such folder is listed once and looked up in memory |
+| `ftell`/`fseek` (`long`, 32 bits in wasm32) | `fseeko`/`ftello`; a file over 2 GiB is refused by `FileStream` with a message instead of misread (BIFs use `ByteSource`, 64-bit) |
+| KEY and BIF counts and offsets trusted (allocation bombs, a resource table outside the file, infinite loops on corrupt BIFC blocks); BIF names with `..` or absolute paths followed | every count capped (KEY: 4096 BIFs, 4 M resources, the file at most 256 MiB; BIF: 1 M files, 64 K tiles), every table and resource checked against the file size, BIFC blocks at most 1 MiB and inflated to exactly their declared size, zlib BIFs capped at the declared size; BIF names leaving the game folder are refused. Fuzz tests: `Test_gemrb_core --gtest_filter='BIFArchive*:KEYFile*'` (20 000 mutated archives and keys each) |
+
+Unchanged on purpose: `dialog.tlk` is read on demand by offset through one `FileStream` (never read whole); `override/` and the KEY are indexed once at start (cached directory sources); saves
+are extracted into the in-memory cache. As far as known a stock BG2:EE ships plain `BIFF` archives only, so the compressed paths are
+for other games and mods.
+
+### Measurements (synthetic install)
+
+`platforms/wasm/large-install/run-large-install-test.sh NATIVE_BUILD [WASM_BUILD]` (ctest
+`gemrb-sim-large-install` runs the native part): `make-bif-install.py` packs the demo's 108 override resources
+into `data/BIG.BIF` (BIFF, 6.4 MiB with random filler, named `data\big.bif` in the KEY so the case differs),
+`data/blocks.cbf` (BIFC, 8 KiB blocks) and `data/zlib.bif` (`BIF V1.0` with 3 MiB of filler before resources)
+behind a new `chitin.key`. Then:
+
+| | result |
+|---|---|
+| native gemrb-sim, golden scenarios | 38/38 checkpoints match; 3 BIFs opened once; 53 of 147 64 KiB chunks read (3.3 of 9.2 MiB); decompressed cache 1.9 of 16 MiB, 130 misses, 0 evictions; peak RSS 33 MiB; ~93 µs per tick (unchanged) |
+| wasm gemrb-sim (wasmtime) | 38/38; 49 of 147 chunks; 26.0 MiB linear memory (25.1 with loose files) |
+| `valhalla run`, the install bound, from a save, 1 seat | the server read 49 of 147 chunks; its game state hashes equal those with the loose demo bound the same way |
+| the same with a 400 MiB filler (a 445 MB ROM, read on demand) | 49 of 6451 chunks read; peak RSS of `valhalla` 595 MiB, as with the 31 MB ROM (608 MiB): the archive is not loaded; same game state hashes |
+| `valhalla check` on the bound ROM | server replay and rollback PASS; 103 µs per server tick, 26 MiB server memory, snapshot 0.2 ms |
+| GemRB start with `GameType = bg2ee` on the extracted BG2:EE 2DA/IDS/CRE/ITM/SPL/EFF (10 492 files in `override/`, an empty KEY and TLK), native and wasm | the engine initialises; it stops, as expected, at the missing `baldur.gam` |
+
+### Not tested without the game
+
+Loading a real BG2:EE save (EE `.gam`/`.sav`, ToB master script), the bg2 GUI scripts in the client
+(`ValhallaJoin.py` → `LoadScreen` → `GUIWORLD` with controller mode), the EE's PVRZ textures, fonts and music in
+the client module, memory use of real areas (whether 1024 MiB per module is enough), read latency of chunks on a
+real disk, and the time to bind 3 GB.
+
 ## Tests and measurements
 
 - `Test_gemrb_core --gtest_filter='Valhalla*'` (11 tests): views list the demo's actors with the right
@@ -251,7 +359,8 @@ cache have to answer. Details: `platforms/wasm/README.md`.
 ## Missing on the Valhalla side
 
 - ~~`/rom` WASI file access~~: done on Valhalla's side (the ROM at `/`, `server/` for servers).
-- **ROM size limits for a real game** (BG2:EE is about 3 GB; the demo ROM is 18 MB).
+- ~~**ROM size limits for a real game**~~: done upstream (bind: 16 GiB/4 GiB per file by default, up to 16 TiB
+  and 200 000 files; chunked entries read on demand; see "A real game" above). The notes from `e4924fa`:
   Checked in `crates/format` at `e4924fa`:
   - `valhalla bind` caps a bound folder at 1 GiB in total (`HARD_MAX_TOTAL_BYTES`; engines default to 256 MiB,
     4096 files and 64 MiB per file) and 60 000 files, and refuses paths that differ only in letter case or NFC
@@ -274,8 +383,10 @@ cache have to answer. Details: `platforms/wasm/README.md`.
 
 ## Missing on the GemRB side
 
-- Starting a real game without the Python GUI (chargen, the start-of-game scripts) and loading saves through an
-  in-memory filesystem; the server loads the demo game (`ValhallaDemoParty`).
+- Starting a **new** real game in a session (chargen, the start-of-game scripts); a session starts from a save
+  (`ValhallaLoadSave`, above) or the demo.
+- Seats follow `player_count()` (the ROM's player slots), not who joined: members of absent seats can't be
+  commanded until ownership can change by command.
 - A cache in guest memory, and dropping pointer-keyed or address-dependent state from anything a snapshot
   restore could disturb (the S4 risks list).
 - ~~The client module~~ (CLIENT.md M5: `client.wasm` with the GUI, video, input, audio); in the view: equipment appearance, visual effects, area animations; deltas.
