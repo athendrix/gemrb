@@ -455,7 +455,9 @@ Every mutator already produces a `Command` (S3; ARCHITECTURE.md lists them). In 
     by the effect that also raises `EF_SEQUENCER`) after the tick to the seat owning the actor (event 19,
     `Server::AnnounceSequencerOffers`), once per offer; the client opens its window from it (§8);
   - store trades are priced on the server: `StoreItem` modes 5 (buy, sell or identify the selection, steal
-    store item ints[0] with the server's roll), 6 (a drink), 7 (a room), and the cures (3) and donations (4)
+    store item ints[0] with the server's roll; a failed theft applies the penalty and closes the store, as
+    `GUISTORE.StealPressed` closed its window: the store detail goes empty and the client's presenter runs
+    `GUISTORE.StoreClosedByServer`, which closes a store window still open), 6 (a drink), 7 (a room), and the cures (3) and donations (4)
     are paid by the applier (`CommandDetail::StoreItemPrice`/`StoreCurePrice`, ported from `GUISTORE.py`;
     `GemRB.StoreTrade`, `GemRB.StoreService`);
 - **peer rules for gold and stats** (`CheckPeerCommand`; the host seat keeps full rights, single player is the

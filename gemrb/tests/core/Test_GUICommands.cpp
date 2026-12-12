@@ -1382,6 +1382,63 @@ TEST_F(GUICommandTest, StoreTradeFromAClientSeatMatchesTheDirectFeed)
 	EXPECT_NE(viaLink[1], viaLink[2]);
 }
 
+// a failed theft throws the thief out: the server closes the store (its detail tells the clients,
+// whose presenter closes the store window: GUISTORE.StoreClosedByServer; fork/CLIENT.md §10)
+TEST_F(GUICommandTest, AFailedTheftClosesTheStore)
+{
+	Game* game = DeterminismHarness::LoadDemoGame();
+	ASSERT_NE(game, nullptr);
+	DeterminismHarness::Tick(game);
+	WriteMartData(StoreType::Store, 1000); // the roll is never below the thief's skill
+	Actor* pc = game->GetPC(0, false);
+	Actor* owner = Stranger(game);
+	ASSERT_NE(owner, nullptr);
+	ASSERT_NE(core->SetCurrentStore(ResRef("tstmart"), owner->GetGlobalID()), nullptr);
+	pc->SetBase(IE_PICKPOCKET, 150);
+	const ieDword reputation = game->Reputation;
+	EXPECT_EQ(game->RunCommand(Trade(pc->GetGlobalID(), 5, 0, int32_t(StoreActionFlags::Steal))), ASI_FAILED);
+	EXPECT_EQ(core->GetCurrentStore(), nullptr);
+	EXPECT_LE(game->Reputation, reputation);
+	// the GUI's LeaveStore after it is a no-op
+	EXPECT_FALSE(ApplyCommand(*game, Command(CommandVerb::LeaveStore)));
+
+	// from a client seat: the store detail closes on the tick of the theft
+	ieDword pc1 = 0;
+	const auto setup = [&](Server& server) {
+		WriteMartData(StoreType::Store, 1000);
+		Actor* thief = server.GetGame()->GetPC(1, false);
+		pc1 = thief->GetGlobalID();
+		thief->SetBase(IE_PICKPOCKET, 150);
+		ASSERT_NE(core->SetCurrentStore(ResRef("tstmart"), 0), nullptr);
+	};
+	const Plan plan = [&](unsigned int tick, Server&) -> std::vector<std::pair<uint8_t, std::vector<Command>>> {
+		if (tick == 3) return { { uint8_t(1), { Trade(pc1, 5, 0, int32_t(StoreActionFlags::Steal)) } } };
+		return {};
+	};
+	bool checked = false;
+	const auto viaLink = RunSession(setup, plan, true, 5, [&](Server& server, const ClientWorld* worlds) {
+		EXPECT_EQ(core->GetCurrentStore(), nullptr);
+		(void) server;
+		bool sawStore = false;
+		for (uint8_t seat = 0; seat < 2; ++seat) {
+			const Valhalla::DetailBlob* blob = worlds[seat].Detail(Valhalla::StoreSubject(seat));
+			if (!blob) continue;
+			sawStore = true;
+			Valhalla::StoreDetail detail;
+			ASSERT_TRUE(Valhalla::DecodeStoreDetail(blob->bytes, detail));
+			EXPECT_TRUE(detail.name.empty()) << "seat " << int(seat) << " still has the store open";
+		}
+		EXPECT_TRUE(sawStore);
+		checked = true;
+	});
+	core->CloseCurrentStore();
+	const auto direct = RunSession(setup, plan, false, 5);
+	core->CloseCurrentStore();
+	EXPECT_TRUE(checked);
+	EXPECT_EQ(viaLink, direct);
+	EXPECT_NE(viaLink[1], viaLink[3]);
+}
+
 TEST_F(GUICommandTest, PeerStatsAreTheGUIsFlowsWithinBounds)
 {
 	Game* game = DeterminismHarness::LoadDemoGame();

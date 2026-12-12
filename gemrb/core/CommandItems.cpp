@@ -858,7 +858,18 @@ namespace CommandDetail {
 		return price;
 	}
 
-	// a failed theft: the owner notices (GemRB.StealFailed)
+	// the thief is thrown out: the store closes (as GUISTORE.StealPressed's CloseStoreWindow did),
+	// so its detail tells every client and their store windows close (fork/CLIENT.md §10)
+	static void CloseStoreAfterTheft(Game& game)
+	{
+		const Store* store = core->GetCurrentStore();
+		if (!store) return;
+		const ResRef name = store->Name;
+		core->CloseCurrentStore();
+		CommandDetail::CloseBags(game, name);
+	}
+
+	// a failed theft: the owner notices (GemRB.StealFailed); store is invalid afterwards
 	static int StealFailed(Game& game, const Store* store, Actor* actor)
 	{
 		Map* map = actor->GetCurrentArea();
@@ -866,6 +877,7 @@ namespace CommandDetail {
 		if (!owner) owner = game.GetActorByGlobalID(store->GetOwnerID());
 		if (!owner) {
 			Log(WARNING, "Command", "No owner found!");
+			CloseStoreAfterTheft(game);
 			return ASI_FAILED;
 		}
 		// apply the reputation penalty
@@ -877,6 +889,7 @@ namespace CommandDetail {
 			owner->AttackedBy(actor);
 		}
 		owner->AddTrigger(TriggerEntry(trigger_stealfailed, actor->GetGlobalID()));
+		CloseStoreAfterTheft(game);
 		return ASI_SUCCESS;
 	}
 

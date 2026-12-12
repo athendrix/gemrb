@@ -685,7 +685,15 @@ void ClientPresenter::ApplyStore(const Valhalla::DetailBlob& blob)
 	};
 	bool closed = false;
 	std::unique_ptr<Store> fresh = DecodeStore(blob, closed);
-	if (closed) release();
+	if (closed) {
+		const bool wasOpen = store != nullptr;
+		release();
+		// the server closed it (a failed theft throws the thief out): the store window closes
+		// too, if the player has not closed it already (GUISTORE.StoreClosedByServer)
+		if (wasOpen) {
+			if (auto gui = core->GetGUIScriptEngine()) gui->RunFunction("GUISTORE", "StoreClosedByServer", false);
+		}
+	}
 	if (!fresh) return;
 	const bool opening = !store || store->Name != fresh->Name;
 	release();

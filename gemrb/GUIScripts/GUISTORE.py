@@ -113,6 +113,7 @@ def CloseStoreWindow ():
 	
 	if StoreWindow:
 		StoreWindow.Close ()
+		StoreWindow = None
 
 	global Bag
 	if Bag:
@@ -140,6 +141,12 @@ def CloseStoreWindow ():
 		GUICommonWindows.SetSelectionChangeHandler( None )
 		GUICommonWindows.CloseTopWindow()
 	return
+
+def StoreClosedByServer ():
+	"""The server closed the store (a failed theft throws the thief out): close the window if it
+	is still open (a client; fork/CLIENT.md 10)."""
+	if StoreWindow:
+		CloseStoreWindow ()
 
 def PositionStoreWinRelativeTo(win):
 	storewin = GemRB.GetView("WIN_STORE")
