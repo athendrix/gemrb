@@ -235,7 +235,18 @@ namespace {
 			case IE_LEVEL:
 			case IE_LEVEL2:
 			case IE_LEVEL3:
-				return InRange(value, 0, 50, reason);
+				{
+					if (!InRange(value, 0, 50, reason)) return false;
+					if (ieDword(value) <= previous) return true;
+					// a gain: only to a level the experience makes due (XP after the batch's earlier parts)
+					ieDword xp = PreviousStat(actor, IE_XP, earlier);
+					if (core->HasFeature(GFFlags::PST_STATE_FLAGS)) {
+						xp = std::max({ xp, PreviousStat(actor, IE_XP_MAGE, earlier), PreviousStat(actor, IE_XP_THIEF, earlier) });
+					}
+					const int due = CommandDetail::LevelDue(actor, xp);
+					if (due >= 0 && value > due) return Refuse(reason, "a level the experience does not give");
+					return true;
+				}
 			case IE_LORE:
 			case IE_LOCKPICKING:
 			case IE_STEALTH:
@@ -447,6 +458,10 @@ namespace {
 			return CommandDetail::CheckPeerLearnSpell(game, part, &parts, index, reason);
 		}
 		const std::vector<Command> before(parts.begin(), parts.begin() + std::ptrdiff_t(index));
+		if (part.verb == CommandVerb::ApplySpell) {
+			if (part.text.size() > MaxPeerText) return Refuse(reason, "text too long");
+			return CommandDetail::CheckPeerApplySpell(game, part, &before, reason, index + 1 < parts.size() ? &parts[index + 1] : nullptr);
+		}
 		return CheckPeer(game, part, &before, reason);
 	}
 }

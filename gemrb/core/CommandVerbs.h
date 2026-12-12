@@ -110,6 +110,11 @@ namespace CommandDetail {
 	std::vector<std::string> ActorClassRows(const Actor* actor);
 	/** The CLASS.IDS name of a class ID (clastext.2da or classes.2da). */
 	std::string ClassRowName(ieDword classID);
+	/**
+	 * The highest level xp makes any class of the actor due (xplevel.2da, LUCommon.GetNextLevelFromExp
+	 * with all the XP: an upper bound for multi-, dual- and 5e classes), or -1 without the table.
+	 */
+	int LevelDue(const Actor* actor, ieDword xp);
 
 	// CommandSpells.cpp (fork/CLIENT.md §10: what a peer may learn)
 	/** The spell a scroll in the actor's inventory slot teaches (GemRB.GetItem's "Spell"), or none. */
@@ -127,7 +132,10 @@ namespace CommandDetail {
 	 * same level-up), or nullptr.
 	 */
 	bool CheckPeerEffect(const Game& game, const Command& cmd, const std::vector<Command>* earlier, std::string* reason);
-	bool CheckPeerApplySpell(const Game& game, const Command& cmd, const std::vector<Command>* earlier, std::string* reason);
+	/** next: the batch's part after cmd; an HLA's spell is followed by its HLA effect (LUHLASelection). */
+	bool CheckPeerApplySpell(const Game& game, const Command& cmd, const std::vector<Command>* earlier, std::string* reason, const Command* next = nullptr);
+	/** Whether next is the HLA effect (ApplyEffect HLA) of ref on the actor: an HLA pick's count. */
+	bool IsHLAPick(const Command* next, const Actor* actor, const ResRef& ref);
 	/** PrepareSpontaneousCast's arguments: a ready memorisation of resref, text known at its level. */
 	bool CheckSpontaneousCast(const Game& game, const Command& cmd, std::string* reason);
 	int ApplyPrepareSpontaneousCast(Game& game, const Command& cmd, bool& applied);

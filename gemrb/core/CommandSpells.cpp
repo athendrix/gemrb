@@ -448,6 +448,14 @@ namespace CommandDetail {
 			return true;
 		}
 
+		// an HLA innate (LUHLASelection: "learn it or memorize another one"), its HLA effect next
+		if (!(cmd.ints[0] & ~(LS_MEMO | LS_LEARN)) && (cmd.ints[0] & LS_MEMO) && IsHLAPick(next, actor, cmd.resref)) {
+			std::vector<Command> before;
+			if (batch) before.assign(batch->begin(), batch->begin() + std::ptrdiff_t(index));
+			std::string why;
+			if (HLAEntitledNow(actor, cmd.resref, &before, &why)) return true;
+		}
+
 		// innates: learnt once (another use is a memorisation), memorised at once
 		const bool known = actor->spellbook.KnowSpell(cmd.resref);
 		if (!(cmd.ints[0] & ~(LS_MEMO | LS_LEARN)) && (cmd.ints[0] & LS_MEMO) && !known) {
@@ -460,10 +468,6 @@ namespace CommandDetail {
 				if (actor->fxqueue.HasEffectWithSource(store, source) || actor->fxqueue.HasEffectWithSource(contingency, source)) return true;
 			}
 			if (ClassAbilityEntitled(actor, cmd.resref, true)) return true;
-			std::vector<Command> before;
-			if (batch) before.assign(batch->begin(), batch->begin() + std::ptrdiff_t(index));
-			std::string why;
-			if (HLAEntitledNow(actor, cmd.resref, &before, &why)) return true;
 		}
 
 		if (cmd.ints[0] == 0 && !core->HasFeature(GFFlags::RULES_3ED)) {

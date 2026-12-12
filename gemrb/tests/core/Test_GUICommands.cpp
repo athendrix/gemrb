@@ -361,7 +361,14 @@ TEST_F(GUICommandTest, PeerEffectsAreTheGUIsOnly)
 	}
 	Command hlaSpell = PC(CommandVerb::ApplySpell, id);
 	hlaSpell.resref = "detect"; // AP_DETECT of the fighter's HLA table
-	EXPECT_TRUE(CheckPeerCommand(*game, Peer(hlaSpell), &reason)) << reason;
+	// with its HLA effect after it, as LUHLASelection sends the pick (the effect counts it)
+	EXPECT_FALSE(CheckPeerCommand(*game, Peer(hlaSpell), &reason)) << "an HLA's spell without its count";
+	{
+		Command pick(CommandVerb::Batch);
+		const std::vector<uint8_t> bytes = SerializeCommands({ hlaSpell, Fx(id, EffectOp::Apply, "HLA", 1, 0, FX_DURATION_INSTANT_PERMANENT_AFTER_BONUSES, "DETECT") });
+		pick.text.assign(bytes.begin(), bytes.end());
+		EXPECT_TRUE(CheckPeerCommand(*game, Peer(pick), &reason)) << reason;
+	}
 
 	const uint64_t before = ComputeStateHash(*game);
 	std::vector<std::pair<const char*, Command>> refused;

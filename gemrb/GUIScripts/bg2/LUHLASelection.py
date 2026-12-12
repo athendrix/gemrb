@@ -125,11 +125,14 @@ def HLADonePress ():
 
 		#save the number of this HLA memorized
 		picks.append ((GemRB.ApplyEffect, (pc, "HLA", HLAAbilities[i][2], 0, HLARef[3:])))
+		if LevelUpPicks is not None:
+			LevelUpPicks.extend (picks)
+			continue
+		# the spell with its HLA count, as one command batch (the server checks them together)
+		GemRB.BeginCommandBatch ()
 		for function, args in picks:
-			if LevelUpPicks is not None:
-				LevelUpPicks.append ((function, args))
-			else:
-				function (*args)
+			function (*args)
+		GemRB.EndCommandBatch ()
 
 	# close the window
 	if HLAWindow:

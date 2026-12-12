@@ -3,11 +3,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 // Peer hardening (fork/CLIENT.md §10): what a client seat may make the server do beyond the M4
-// verbs. LearnSpell only teaches what a GUI flow teaches; the level-up is recomputed on the server
-// (core/LevelUp.h); text screens are dismissed by serial; the sequencer window, the thief's
-// penalty and rumours are server state. For every rule: it works in single player, from a
-// client seat over the link it gives the same game as the same commands fed directly, refused
-// commands leave the state hash unchanged, and fuzzed payloads decode and check safely.
+// verbs. LearnSpell only teaches what a GUI flow teaches; level-up HLA picks stay within the total
+// the levels allow and level gains need the experience; text screens are dismissed by serial; the
+// sequencer window, the thief's penalty and rumours are server state. For every rule: it works in
+// single player, from a client seat over the link it gives the same game as the same commands fed
+// directly, refused commands leave the state hash unchanged, and fuzzed payloads decode and check
+// safely.
 //
 // The demo has no class or spell tables: this suite starts the engine with a mod folder of its
 // own (ModPath, searched before the demo's override) holding small ones.
@@ -138,6 +139,20 @@ public:
 		}
 		skills = std::string("2DA V1.0\n*\n         DRUIDSPELL CLERICSPELL MAGESPELL BOOKTYPE ABILITIES\nUNUSED * * * 0 *\n") +
 			skills.substr(skills.find("ABILITIES\n") + 10);
+		// level n from (n - 1) * 1000 XP, every class
+		std::string xplevel = "2DA V1.0\n0\n ";
+		for (int level = 1; level <= 30; ++level) {
+			xplevel += " " + std::to_string(level);
+		}
+		xplevel += "\n";
+		for (int id = 1; id < int(sizeof(rows) / sizeof(rows[0])); ++id) {
+			xplevel += rows[id];
+			for (int level = 1; level <= 30; ++level) {
+				xplevel += " " + std::to_string((level - 1) * 1000);
+			}
+			xplevel += "\n";
+		}
+		WriteText(folder, "xplevel.2da", xplevel);
 		WriteText(folder, "clskills.2da", skills);
 		WriteText(folder, "clastext.2da", text);
 		WriteText(folder, "xpcap.2da", xpcap);
@@ -171,10 +186,14 @@ public:
 		WriteText(folder, "splsrckn.2da", "2DA V1.0\n0\n   1 2\n1  2 0\n2  3 0\n3  3 1\n");
 		WriteText(folder, "splwizkn.2da", "2DA V1.0\n0\n   1 2\n1  1 0\n");
 		WriteText(folder, "spells.2da", "2DA V1.0\n0\n       1 2\nMAGE   4 1\nPRIEST 2 0\n");
-		WriteText(folder, "luabbr.2da", "2DA V1.0\n*\n        ABBREV\nFIGHTER Tf0\n");
 		WriteText(folder, "lutf0.2da",
 			  "2DA V1.0\n*\n   ABILITY ICON STRREF MIN_LEV MAX_LEVEL NUM_ALLOWED PREREQUISITE EXCLUDED_BY ALIGNMENT_RESTRICT\n"
-			  "1  GA_SPIN903 * * 10 99 1 * * *\n");
+			  "1  GA_SPIN903 * * 10 99 1 * * *\n2  AP_SPIN904 * * 10 99 99 * * *\n");
+		// HLAs from level 10, one per two levels (fighter/mages: their levels together, one per three)
+		WriteText(folder, "lunumab.2da",
+			  "2DA V1.0\n0\n              FIRST_LEVEL RATE\nFIGHTER       10          2\nFIGHTER_MAGE  0           3\n"
+			  "MULTI2FIGHTER 10          3\nMULTI2MAGE    12          3\n");
+		WriteText(folder, "luabbr.2da", "2DA V1.0\n*\n             ABBREV\nFIGHTER      Tf0\nFIGHTER_MAGE Tf0\n");
 		StartEngine({ { "ModPath", folder } });
 		Globals::Get().Init(true);
 		core->SetDeterministicMode(true, Determinism::DefaultSeed);
@@ -228,6 +247,7 @@ protected:
 			{ "spin901.spl", 4, 1, 0 },
 			{ "spin902.spl", 4, 1, 0 },
 			{ "spin903.spl", 4, 1, 0 },
+			{ "spin904.spl", 4, 1, 0 },
 			{ "spwi420d.spl", 4, 1, 0 },
 		};
 		for (const Made& made : spells) {
@@ -287,6 +307,17 @@ protected:
 		if (!CreateItemCore(item, ResRef(name), 1, 0, 0)) return -1;
 		if (pc->inventory.AddSlotItem(item, SLOT_ONLYINVENTORY) != ASI_SUCCESS) return -1;
 		return pc->inventory.FindItem(ResRef(name), 0);
+	}
+
+	static EffectRef& HLARef()
+	{
+		static EffectRef ref = { "HLA", -1 };
+		return ref;
+	}
+
+	static unsigned int HLAs(const Actor* actor)
+	{
+		return actor->fxqueue.CountEffects(HLARef(), ieDword(-1), ieDword(-1));
 	}
 
 	static void MakeClass(Actor* actor, ieDword cls, ieDword level)
@@ -529,7 +560,9 @@ TEST_F(PeerRulesTest, PeerLearnSpellIsWhatTheGUITeaches)
 	EXPECT_FALSE(CheckPeerCommand(*game, Peer(Learn(sid, "SPIN903", LS_MEMO)), &reason)) << "no HLA below level";
 	MakeClass(sorcerer, FIGHTER, 20);
 	EXPECT_TRUE(CheckPeerCommand(*game, Peer(Learn(sid, "SPIN902", LS_MEMO)), &reason)) << reason;
-	EXPECT_TRUE(CheckPeerCommand(*game, Peer(Learn(sid, "SPIN903", LS_MEMO)), &reason)) << reason;
+	// an HLA innate goes with its HLA effect (LUHLASelection), which counts the pick
+	EXPECT_FALSE(CheckPeerCommand(*game, Peer(Learn(sid, "SPIN903", LS_MEMO)), &reason)) << "an HLA without its count";
+	EXPECT_TRUE(CheckPeerCommand(*game, Peer(Batch({ Learn(sid, "SPIN903", LS_MEMO), Fx(sid, EffectOp::Apply, "HLA", 1, 0, "SPIN903") })), &reason)) << reason;
 	// the engine grants the clab's abilities with the level (Actor::ApplyClab); else the GUI's learn
 	if (!sorcerer->spellbook.KnowSpell(ResRef("SPIN901"))) {
 		ASSERT_TRUE(ApplyCommand(*game, Peer(Learn(sid, "SPIN901", LS_MEMO))));
@@ -598,4 +631,126 @@ TEST_F(PeerRulesTest, FuzzedLearnSpellChecksSafely)
 	Fuzz(game, seeds, 91);
 }
 
+
+// --- 2. Level-up: HLAs within the total the levels allow ------------------------------------
+
+// lunumab.2da: a fighter has (level - 9) / 2 HLAs in all; a level-up batch's levels count
+TEST_F(PeerRulesTest, HLAPicksStayWithinTheLevelsAllowance)
+{
+	Game* game = Load();
+	ASSERT_NE(game, nullptr);
+	Actor* pc = game->GetPC(0, false);
+	MakeClass(pc, FIGHTER, 11);
+	const ieDword id = pc->GetGlobalID();
+	const Command hla = Fx(id, EffectOp::Apply, "HLA", 1, 0, "SPIN904");
+	std::string reason;
+
+	// level 11: one
+	EXPECT_TRUE(CheckPeerCommand(*game, Peer(hla), &reason)) << reason;
+	EXPECT_FALSE(CheckPeerCommand(*game, Peer(Batch({ hla, hla })), &reason)) << "two for level 11";
+	ASSERT_TRUE(ApplyCommand(*game, Peer(hla)));
+	const uint64_t before = ComputeStateHash(*game);
+	EXPECT_FALSE(CheckPeerCommand(*game, Peer(hla), &reason)) << "the allowance is used";
+	EXPECT_FALSE(ApplyCommand(*game, Peer(hla)));
+	Command spell = PC(CommandVerb::ApplySpell, id);
+	spell.resref = ResRef("SPIN904");
+	EXPECT_FALSE(ApplyCommand(*game, Peer(Batch({ spell, hla })))) << "the spell with its count";
+	EXPECT_FALSE(ApplyCommand(*game, Peer(spell))) << "the spell without its count";
+	EXPECT_EQ(ComputeStateHash(*game), before);
+
+	// the level-up to 13 gives one more, in the same batch as its levels
+	EXPECT_TRUE(CheckPeerCommand(*game, Peer(Batch({ Stat(id, IE_LEVEL, 13), spell, hla })), &reason)) << reason;
+	EXPECT_FALSE(CheckPeerCommand(*game, Peer(Batch({ Stat(id, IE_LEVEL, 13), hla, hla })), &reason)) << "two for two levels";
+	EXPECT_FALSE(CheckPeerCommand(*game, Peer(Batch({ Stat(id, IE_LEVEL, 12), hla })), &reason)) << "one level";
+	ASSERT_TRUE(ApplyCommand(*game, Peer(Batch({ Stat(id, IE_LEVEL, 13), hla }))));
+	EXPECT_EQ(HLAs(pc), 2u);
+
+	// a fighter/mage 12/12: (3 + 1) / 3; none while the mage is below its first level
+	ASSERT_GE(game->GetPartySize(false), 2);
+	Actor* multi = game->GetPC(1, false);
+	const ieDword mid = multi->GetGlobalID();
+	const Command multiHLA = Fx(mid, EffectOp::Apply, "HLA", 1, 0, "SPIN904");
+	MakeClass(multi, 7, 12); // FIGHTER_MAGE
+	multi->SetBase(IE_LEVEL2, 11);
+	EXPECT_FALSE(CheckPeerCommand(*game, Peer(multiHLA), &reason)) << "the mage below 12";
+	EXPECT_TRUE(CheckPeerCommand(*game, Peer(Batch({ Stat(mid, IE_LEVEL2, 12), multiHLA })), &reason)) << reason;
+	EXPECT_FALSE(CheckPeerCommand(*game, Peer(Batch({ Stat(mid, IE_LEVEL2, 12), multiHLA, multiHLA })), &reason)) << "one for 12/12";
+
+	// the host keeps full rights (the console)
+	Command host = hla;
+	host.seat = game->GetCommandQueue().hostSeat;
+	MakeClass(pc, FIGHTER, 1);
+	EXPECT_TRUE(ApplyCommand(*game, host));
+}
+
+// over the link: the HLA picks a seat sends give the same game as the same commands fed in
+TEST_F(PeerRulesTest, HLAPicksFromAClientSeatMatchTheDirectFeed)
+{
+	ieDword pc1 = 0;
+	const auto setup = [&](Server& server) {
+		Actor* actor = server.GetGame()->GetPC(1, false);
+		pc1 = actor->GetGlobalID();
+		MakeClass(actor, FIGHTER, 11);
+	};
+	const Plan plan = [&](unsigned int tick, Server&) -> std::vector<std::pair<uint8_t, std::vector<Command>>> {
+		const Command hla = Fx(pc1, EffectOp::Apply, "HLA", 1, 0, "SPIN904");
+		if (tick == 2) return { { uint8_t(1), { hla, hla } } };
+		if (tick == 4) return { { uint8_t(1), { Batch({ Stat(pc1, IE_LEVEL, 13), hla, hla }) } } };
+		if (tick == 6) return { { uint8_t(1), { Batch({ Stat(pc1, IE_LEVEL, 13), hla }) } } };
+		return {};
+	};
+	bool checked = false;
+	const auto viaLink = RunSession(setup, plan, true, 8, [&](Server& server, ClientWorld*) {
+		const Actor* actor = server.GetGame()->GetPC(1, false);
+		EXPECT_EQ(HLAs(actor), 2u);
+		EXPECT_EQ(actor->GetBase(IE_LEVEL), 13u);
+		checked = true;
+	});
+	const auto direct = RunSession(setup, plan, false, 8);
+	EXPECT_TRUE(checked);
+	EXPECT_EQ(viaLink, direct);
+}
+
+TEST_F(PeerRulesTest, FuzzedHLAPicksCheckSafely)
+{
+	Game* game = Load();
+	ASSERT_NE(game, nullptr);
+	Actor* pc = game->GetPC(0, false);
+	MakeClass(pc, FIGHTER, 15);
+	const ieDword id = pc->GetGlobalID();
+	Command spell = PC(CommandVerb::ApplySpell, id);
+	spell.resref = ResRef("SPIN904");
+	const Command hla = Fx(id, EffectOp::Apply, "HLA", 1, 0, "SPIN904");
+	Fuzz(game, { hla, Batch({ Stat(id, IE_LEVEL, 17), spell, hla }), Batch({ Learn(id, "SPIN903", LS_MEMO), Fx(id, EffectOp::Apply, "HLA", 1, 0, "SPIN903") }) }, 92);
+}
+
+
+// a level gain from a peer only to a level the experience gives (xplevel.2da)
+TEST_F(PeerRulesTest, LevelGainsNeedTheExperience)
+{
+	Game* game = Load();
+	ASSERT_NE(game, nullptr);
+	Actor* pc = game->GetPC(0, false);
+	MakeClass(pc, FIGHTER, 2);
+	pc->SetBase(IE_XP, 2500);
+	const ieDword id = pc->GetGlobalID();
+	std::string reason;
+	EXPECT_TRUE(CheckPeerCommand(*game, Peer(Stat(id, IE_LEVEL, 3)), &reason)) << reason;
+	EXPECT_TRUE(CheckPeerCommand(*game, Peer(Stat(id, IE_LEVEL, 1)), &reason)) << reason;
+	const uint64_t before = ComputeStateHash(*game);
+	EXPECT_FALSE(ApplyCommand(*game, Peer(Stat(id, IE_LEVEL, 4)))) << "4000 XP needed";
+	EXPECT_FALSE(ApplyCommand(*game, Peer(Batch({ Stat(id, IE_XP, 1500), Stat(id, IE_LEVEL, 3) })))) << "the batch's XP counts";
+	EXPECT_EQ(ComputeStateHash(*game), before);
+	// a fighter/mage: a class's level from all the XP at most
+	MakeClass(pc, 7, 2);
+	pc->SetBase(IE_LEVEL2, 2);
+	pc->SetBase(IE_XP, 2500);
+	EXPECT_TRUE(CheckPeerCommand(*game, Peer(Batch({ Stat(id, IE_LEVEL, 3), Stat(id, IE_LEVEL2, 3) })), &reason)) << reason;
+	EXPECT_FALSE(CheckPeerCommand(*game, Peer(Stat(id, IE_LEVEL2, 4)), &reason));
+	// the host keeps full rights
+	Command host = Stat(id, IE_LEVEL, 9);
+	host.seat = game->GetCommandQueue().hostSeat;
+	EXPECT_TRUE(ApplyCommand(*game, host));
+	EXPECT_EQ(pc->GetBase(IE_LEVEL), 9u);
+}
 }

@@ -452,8 +452,20 @@ Every mutator already produces a `Command` (S3; ARCHITECTURE.md lists them). In 
     (`MemorizableSlotsStat`) 0–255; with 3rd edition rules also the iwd2 skills, unspent skill points, racial
     enemies 2–8, class levels 0–30, resistances 0–100, and `IE_KIT`/`IE_SPECFLAGS` only adding (one kit,
     `SPECF_MONKOFF`/`SPECF_PALADINOFF`). Everything else (ability scores, reputation, gold, intoxication, AC,
-    ...) is refused. These are sanity bounds: the level-up arithmetic (how much HP, THAC0, saves a level gives)
-    is not recomputed on the server;
+    ...) is refused. A level gain (a level stat above its value before) needs the experience: at most the
+    level `xplevel.2da` gives any of the actor's classes for its XP after the batch's earlier parts
+    (`CommandDetail::LevelDue`, `LUCommon.GetNextLevelFromExp` with all the XP, an upper bound for multi-,
+    dual- and 5e classes; no limit without the table). The rest are sanity bounds: the level-up arithmetic
+    (how much HP, THAC0, saves, lore and skill points a level gives) is not recomputed on the server yet;
+  - **HLAs** (`ApplyEffect HLA`, and the HLA's spell): besides the per-ability rules, all the actor's HLA
+    effects and the batch's earlier ones stay below the total its levels allow (`lunumab.2da` as
+    `LevelUp.py` counts: every level of each class from `FIRST_LEVEL`, a multiclass's `MULTI<n><CLASS>` rows
+    with all classes past it, divided by the class's `RATE`; a dual-class as its better class at its highest
+    level; none in a 5e per-class level-up, which offers none; no limit without `lunumab.2da`). The levels
+    are those after the batch's earlier `SetStat`s, so the picks go in the level-up batch (`LevelUpPicks`).
+    An HLA's `ApplySpell` (AP_) or `LearnSpell` `LS_MEMO` (GA_, "learn it or memorize another one") is
+    accepted only with its `HLA` effect as the next part of the batch, which `LUHLASelection` always sends
+    (outside a level-up in a batch of its own), so a spell cannot be taken without its count;
 - **peer rules for spells** (`LearnSpell`, `core/CommandSpells.cpp`, `CommandDetail::CheckPeerLearnSpell`;
   tests in `tests/core/Test_PeerRules.cpp`): a party member the seat commands, no target, a plain resref of a
   spell that exists, flags within `LS_ADDXP|LS_LEARN|LS_STATS|LS_MEMO`, book −1 or a valid type, level −1–8,
@@ -536,7 +548,21 @@ remains direct or partial: `GemRB.GetRumour` draws from the simulation's RNG on 
 drink or donation); the sequencer window opens on the seat's own GUI event, which a client does not get yet
 (the offer is server state, the `EF_SEQUENCER` event is not sent); the death window's `EndCutSceneMode` is host
 only; open bags are not saved (they close on load); the level-up arithmetic is not recomputed on the server
-(the peer rules bound the stats, §10). `LearnSpell` from a peer is limited to what the GUI teaches (§10).
+(the peer rules bound the stats, check level gains against the experience and HLA picks against the levels'
+total, §10). `LearnSpell` from a peer is limited to what the GUI teaches (§10).
+
+What remains of the server-side level-up (task: a level-up command computing what the level gives): the hit
+points (`LUCommon.SetupHP`: `hpclass.2da` dice rolled with the simulation's RNG on the GUI side,
+`hpconbon.2da`, the difficulty's maximum HP, the 5e average and CON paths), THAC0 and saves
+(`SetupThaco`/`SetupSavingThrows`: the class tables at the new levels, the best of a multiclass's), lore
+(`SetupLore`), the thief and bard skill points and proficiency points a level gives
+(`LUSkillsSelection`/`LUProfsSelection` allowances) and the spell slot counts (`SaveNewSpells`) are still
+computed by `LevelUp.py`/`PerClassLevelUp.py` and only bounded on the server. The plan: a `LevelUp` verb
+carrying only the choices (the class for a 5e per-class level, the proficiency and skill points spent, the
+spell and HLA picks), the arithmetic ported into the core next to `Multiclass5e`, and a test feeding the
+Python path and the core path the same characters (single, multi, dual, 5e switches) and comparing every
+stat, as `Tests.py`'s `Test_Multiclass5e` does for the 5e XP rules. The HP roll must then come from the
+server's RNG, which changes the level-up's numbers in networked play only.
 
 ### GameControl and other C++ GUI code
 

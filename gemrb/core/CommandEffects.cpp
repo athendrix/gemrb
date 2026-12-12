@@ -31,6 +31,7 @@
 #include "Scriptable/Container.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 
 namespace GemRB {
@@ -187,6 +188,101 @@ namespace {
 		return count;
 	}
 
+	// the actor's levels 1-3 after the batch's earlier SetStats (a level-up batch sets them first)
+	std::array<int, 3> LevelsAfter(const Actor* actor, const std::vector<Command>* earlier)
+	{
+		static const std::array<unsigned int, 3> stats = { IE_LEVEL, IE_LEVEL2, IE_LEVEL3 };
+		std::array<int, 3> levels {};
+		for (size_t i = 0; i < stats.size(); ++i) {
+			levels[i] = int(actor->GetBase(stats[i]));
+		}
+		if (!earlier) return levels;
+		for (const Command& part : *earlier) {
+			if (part.verb != CommandVerb::SetStat || part.actors.size() != 1 || part.actors[0] != actor->GetGlobalID()) continue;
+			for (size_t i = 0; i < stats.size(); ++i) {
+				if (part.ints[0] == int32_t(stats[i])) levels[i] = part.ints[1];
+			}
+		}
+		return levels;
+	}
+
+	int HighestLevelAfter(const Actor* actor, const std::vector<Command>* earlier)
+	{
+		const std::array<int, 3> levels = LevelsAfter(actor, earlier);
+		return std::max({ levels[0], levels[1], levels[2] });
+	}
+
+	// whether a 5e per-class level is being taken or was: LevelUp.py offers no HLAs then
+	bool PerClassLevels(const Actor* actor, const std::vector<Command>* earlier)
+	{
+		if (actor->CurrentClassLevels5e().Taken().size() > 1) return true;
+		if (!earlier) return false;
+		return std::any_of(earlier->begin(), earlier->end(), [actor](const Command& part) {
+			return part.verb == CommandVerb::TakeClassLevel && part.actors.size() == 1 && part.actors[0] == actor->GetGlobalID();
+		});
+	}
+
+	/**
+	 * The HLAs the actor's levels allow in all (LevelUp.py, lunumab.2da): every level of each class
+	 * from FIRST_LEVEL up (a multiclass's MULTI<n><CLASS> rows, all classes past it), divided by the
+	 * class's RATE. LevelUp.py counts per level-up and rounds down each time, so the sum of what it
+	 * offered never exceeds this. A dual-class counts as its better single class at its highest
+	 * level (an upper bound). -1: no lunumab.2da (no HLAs in the game: the per-pick rules alone).
+	 */
+	int HLAAllowance(const Actor* actor, const std::vector<Command>* earlier)
+	{
+		AutoTable table = Table("lunumab");
+		if (!table) return -1;
+		if (PerClassLevels(actor, earlier)) return 0;
+		const std::vector<std::string> rows = ClassRows(actor);
+		if (rows.empty()) return 0;
+		const std::array<int, 3> levels = LevelsAfter(actor, earlier);
+		const auto field = [&table](const std::string& row, const char* column) {
+			const TableMgr::index_t at = table->GetRowIndex(row);
+			const TableMgr::index_t col = table->GetColumnIndex(StringView(column));
+			if (at == TableMgr::npos || col == TableMgr::npos) return -1;
+			return table->QueryFieldSigned<int>(at, col);
+		};
+		const auto single = [&field](const std::string& row, int level) {
+			const int first = field(row, "FIRST_LEVEL");
+			const int rate = field(row, "RATE");
+			if (first <= 0 || rate <= 0 || level < first) return 0;
+			return (level - first + 1) / rate;
+		};
+		const int highest = std::max({ levels[0], levels[1], levels[2] });
+		if (rows.size() == 1) return single(rows[0], highest);
+		if (actor->IsDualClassed()) {
+			int best = 0;
+			for (size_t i = 1; i < rows.size(); ++i) {
+				best = std::max(best, single(rows[i], highest));
+			}
+			return best;
+		}
+		const int rate = field(rows[0], "RATE");
+		if (rate <= 0) return 0;
+		const size_t parts = rows.size() - 1;
+		int total = 0;
+		for (size_t i = 0; i < parts && i < levels.size(); ++i) {
+			const int first = field("MULTI" + std::to_string(parts) + rows[i + 1], "FIRST_LEVEL");
+			if (first <= 0 || levels[i] < first) return 0;
+			total += levels[i] - first + 1;
+		}
+		return total / rate;
+	}
+
+	// all HLA effects of the actor and the batch's earlier ones
+	unsigned int HLATotal(const Actor* actor, const std::vector<Command>* earlier)
+	{
+		unsigned int count = actor->fxqueue.CountEffects(HLARef(), ieDword(-1), ieDword(-1));
+		if (!earlier) return count;
+		for (const Command& part : *earlier) {
+			EffectText parsed;
+			if (part.verb != CommandVerb::ApplyEffect || part.ints[0] != int32_t(EffectOp::Apply) || part.actors.empty() || part.actors[0] != actor->GetGlobalID()) continue;
+			if (CommandDetail::ParseEffectText(part.text, parsed) && SameName(parsed.opcode, "HLA")) ++count;
+		}
+		return count;
+	}
+
 	// whether ref is an HLA the actor may take now (LUHLASelection.GetHLAs' rules)
 	bool HLAEntitled(const Actor* actor, const ResRef& ref, const std::vector<Command>* earlier, std::string* reason)
 	{
@@ -199,7 +295,7 @@ namespace {
 			const TableMgr::index_t column = kits->GetColumnIndex("ROWNAME");
 			if (column != TableMgr::npos) rows.push_back(kits->QueryField(kit, column));
 		}
-		const int level = int(HighestLevel(actor));
+		const int level = HighestLevelAfter(actor, earlier);
 		const std::string wanted = RefString(ref);
 		for (const std::string& row : rows) {
 			const TableMgr::index_t at = abbreviations->GetRowIndex(row);
@@ -375,7 +471,11 @@ namespace {
 			if (p1 < 0 || p1 > 99 || p2 != 0 || !text.resource2.IsEmpty() || !text.resource3.IsEmpty() || !text.source.IsEmpty() || timing != FX_DURATION_INSTANT_PERMANENT_AFTER_BONUSES) {
 				return Refuse(reason, "HLA parameters");
 			}
-			return HLAEntitled(actor, cmd.resref, earlier, reason);
+			if (!HLAEntitled(actor, cmd.resref, earlier, reason)) return false;
+			// the total the levels allow (LevelUp.py's HLACount summed over the level-ups)
+			const int allowance = HLAAllowance(actor, earlier);
+			if (allowance >= 0 && int(HLATotal(actor, earlier)) >= allowance) return Refuse(reason, "no HLA picks left");
+			return true;
 		}
 		if (SameName(op, "ChangeBardSong")) { // ActionsWindow.SelectBardSong
 			if (p1 != 0 || timing != FX_DURATION_INSTANT_PERMANENT || !text.resource2.IsEmpty() || !text.resource3.IsEmpty() || !text.source.IsEmpty()) {
@@ -448,6 +548,31 @@ namespace CommandDetail {
 		return ::GemRB::ClassRowName(classID);
 	}
 
+	int LevelDue(const Actor* actor, ieDword xp)
+	{
+		AutoTable table = Table("xplevel");
+		if (!table || !table->GetColumnCount()) return -1;
+		const std::vector<std::string> rows = ClassRows(actor);
+		if (rows.empty()) return -1;
+		const TableMgr::index_t columns = table->GetColumnCount();
+		int due = 0;
+		// a multi- or dual-class: its classes' rows (the XP share is at most all of it)
+		for (size_t i = rows.size() > 1 ? 1 : 0; i < rows.size(); ++i) {
+			const TableMgr::index_t row = table->GetRowIndex(rows[i]);
+			if (row == TableMgr::npos) return -1; // a table this rule does not understand
+			// LUCommon.GetNextLevelFromExp
+			int level = int(columns);
+			for (TableMgr::index_t column = 1; column < columns; ++column) {
+				if (int64_t(xp) < int64_t(table->QueryFieldSigned<int64_t>(row, column))) {
+					level = int(column);
+					break;
+				}
+			}
+			due = std::max(due, level);
+		}
+		return due;
+	}
+
 	bool CheckPeerEffect(const Game& game, const Command& cmd, const std::vector<Command>* earlier, std::string* reason)
 	{
 		Actor* actor = cmd.actors.empty() ? nullptr : FindCommandable(game, cmd.actors[0]);
@@ -474,7 +599,15 @@ namespace CommandDetail {
 		return Refuse(reason, "unknown effect operation");
 	}
 
-	bool CheckPeerApplySpell(const Game& game, const Command& cmd, const std::vector<Command>* earlier, std::string* reason)
+	bool IsHLAPick(const Command* next, const Actor* actor, const ResRef& ref)
+	{
+		if (!next || !actor || next->verb != CommandVerb::ApplyEffect || next->ints[0] != int32_t(EffectOp::Apply)) return false;
+		if (next->actors.size() != 1 || next->actors[0] != actor->GetGlobalID() || next->resref != ref) return false;
+		EffectText parsed;
+		return ParseEffectText(next->text, parsed) && SameName(parsed.opcode, "HLA");
+	}
+
+	bool CheckPeerApplySpell(const Game& game, const Command& cmd, const std::vector<Command>* earlier, std::string* reason, const Command* next)
 	{
 		Actor* actor = cmd.actors.empty() ? nullptr : FindCommandable(game, cmd.actors[0]);
 		if (!actor || cmd.resref.IsEmpty() || !PlainResRef(cmd.resref)) return Refuse(reason, "spell not available to the actor");
@@ -483,8 +616,9 @@ namespace CommandDetail {
 		// an innate it has (the action bar), an HLA or class ability it is due, a feat's spell
 		if (actor->spellbook.HaveSpell(cmd.resref, 0) || actor->spellbook.KnowSpell(cmd.resref)) return true;
 		if (ClassAbility(actor, cmd.resref, false) || FeatSpell(actor, cmd.resref)) return true;
+		// an HLA: with its HLA effect next, which counts the pick against the levels' allowance
 		std::string why;
-		if (HLAEntitled(actor, cmd.resref, earlier, &why)) return true;
+		if (IsHLAPick(next, actor, cmd.resref) && HLAEntitled(actor, cmd.resref, earlier, &why)) return true;
 		return Refuse(reason, "spell not available to the actor");
 	}
 
