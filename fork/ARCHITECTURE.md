@@ -305,7 +305,8 @@ Done (branch `s3-finish`):
   Later: `TakeClassLevel` (33, 5e per-class levels, `GemRB.TakeClassLevel5e`, in the level-up `Batch`); the
   client's windows `LeaveContainer` 34, `LeaveStore` 35, `InventoryItem` 36, `PlayerSetting` 37; the M4
   left-overs `ApplyEffect` 38, `PrepareSpontaneousCast` 39, `ConsolidateLoot` 40, `Bag` 41, `JournalEntry` 42,
-  `LeaveParty` 43, `EndCutScene` 44 (CLIENT.md §10).
+  `LeaveParty` 43, `EndCutScene` 44; `DismissTextScreen` 45 (a text screen by its server-side serial, CLIENT.md §8a)
+  (CLIENT.md §10).
 - **Drag state**: the item between drag and drop is simulation state, a per-seat *held item* owned by `Game`
   (hashed in `game/runtime`, saved in the sidecar `HAND` chunk). `PickUpItem` moves it from a slot or the pile at
   the actor's feet into the seat's hand (gold goes to the party at once), `DropItem` places it (swapping puts the
@@ -339,7 +340,9 @@ Done (branch `s3-finish`):
   actor has, items in the slot used. `Script` only RevealArea and allowlisted actions; `SetVariable` only
   `APPEARANCE`, `TutorialLesson`, `partyScriptsActive`, `Specialist`; no `PartyGold` (stores price and pay their
   trades in `StoreItem`); `SetStat` only the level-up/dual-class/record/spellbook stats within bounds (CLIENT.md
-  §10); `ApplyEffect`/`ApplySpell` only the GUI's effects and the spells the actor is entitled to;
+  §10), level gains only to what the XP gives; `ApplyEffect`/`ApplySpell` only the GUI's effects and the spells the
+  actor is entitled to, HLAs within the total the levels allow; `LearnSpell` only what a GUI flow teaches (a scroll
+  scribed and used up, an innate due, a pick within the known-spell tables); `DismissTextScreen` the open serial;
   `LeaveParty`/`EndCutScene` never; `TakeClassLevel` single classes of commandable actors (the level-up rules check the rest when
   applied); `Batch` part by part. The appliers bound-check their own arguments (spell types/levels, slots). Rejections
   are logged with the reason. Tests feed ~25 malicious commands and check nothing changes.
