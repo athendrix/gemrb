@@ -318,7 +318,7 @@ bool IsPeerAllowedAction(const std::string& actionName) noexcept
 namespace {
 
 	bool CheckPeer(const Game& game, const Command& cmd, const std::vector<Command>* earlier, std::string* reason);
-
+	bool CheckBatchPart(const Game& game, const std::vector<Command>& parts, size_t index, std::string* reason);
 }
 
 bool CheckPeerCommand(const Game& game, const Command& cmd, std::string* reason)
@@ -344,6 +344,9 @@ namespace {
 				}
 			case CommandVerb::ApplySpell:
 				return CommandDetail::CheckPeerApplySpell(game, cmd, earlier, reason);
+			case CommandVerb::LearnSpell:
+				// in a batch, CheckBatchPart() sees the whole batch (the scroll that is used, the level gained)
+				return CommandDetail::CheckPeerLearnSpell(game, cmd, nullptr, 0, reason);
 			case CommandVerb::ApplyEffect:
 				return CommandDetail::CheckPeerEffect(game, cmd, earlier, reason);
 			case CommandVerb::PrepareSpontaneousCast:
@@ -418,12 +421,12 @@ namespace {
 					std::vector<uint8_t> bytes(cmd.text.begin(), cmd.text.end());
 					std::vector<Command> parts;
 					if (!DeserializeCommands(bytes, parts)) return Refuse(reason, "malformed batch");
-					for (size_t i = 0; i < parts.size(); ++i) {
-						Command& part = parts[i];
+					for (Command& part : parts) {
 						if (part.verb == CommandVerb::Batch) return Refuse(reason, "nested batch");
 						part.seat = cmd.seat;
-						const std::vector<Command> before(parts.begin(), parts.begin() + std::ptrdiff_t(i));
-						if (!CheckPeer(game, part, &before, reason)) return false;
+					}
+					for (size_t i = 0; i < parts.size(); ++i) {
+						if (!CheckBatchPart(game, parts, i, reason)) return false;
 					}
 					return true;
 				}
@@ -436,5 +439,15 @@ namespace {
 		}
 	}
 
+	bool CheckBatchPart(const Game& game, const std::vector<Command>& parts, size_t index, std::string* reason)
+	{
+		const Command& part = parts[index];
+		if (part.verb == CommandVerb::LearnSpell) {
+			if (part.text.size() > MaxPeerText) return Refuse(reason, "text too long");
+			return CommandDetail::CheckPeerLearnSpell(game, part, &parts, index, reason);
+		}
+		const std::vector<Command> before(parts.begin(), parts.begin() + std::ptrdiff_t(index));
+		return CheckPeer(game, part, &before, reason);
+	}
 }
 }

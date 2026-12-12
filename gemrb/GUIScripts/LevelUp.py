@@ -67,6 +67,11 @@ def OpenLevelUpWindow():
 		PerClassLevelUp.OpenClassPicker (GemRB.GameGetSelectedPCSingle (), OpenLevelUpWindow)
 		return
 
+	# the spell and HLA picks wait for the level-up's command batch (LevelUpDonePress)
+	LUSpellSelection.LevelUpPicks = []
+	if GameCheck.HasTOB():
+		LUHLASelection.LevelUpPicks = []
+
 	LevelUpWindow = GemRB.LoadWindow (3, "GUIREC")
 
 	if GameCheck.IsBG2 () or GameCheck.IsAnyEE ():
@@ -536,6 +541,16 @@ def LevelUpDonePress():
 	# spells
 	SaveNewSpells()
 	PerClassLevelUp.ClearChoice ()
+
+	# the spells chosen and the hlas, in the batch after the levels (the server counts them
+	# against the levels gained)
+	Picks = LUSpellSelection.LevelUpPicks or []
+	LUSpellSelection.LevelUpPicks = None
+	if GameCheck.HasTOB():
+		Picks = Picks + (LUHLASelection.LevelUpPicks or [])
+		LUHLASelection.LevelUpPicks = None
+	for function, args in Picks:
+		function (*args)
 
 	# hlas
 	# level, xp and other stuff by the core?

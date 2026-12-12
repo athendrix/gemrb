@@ -454,6 +454,30 @@ Every mutator already produces a `Command` (S3; ARCHITECTURE.md lists them). In 
     `SPECF_MONKOFF`/`SPECF_PALADINOFF`). Everything else (ability scores, reputation, gold, intoxication, AC,
     ...) is refused. These are sanity bounds: the level-up arithmetic (how much HP, THAC0, saves a level gives)
     is not recomputed on the server;
+- **peer rules for spells** (`LearnSpell`, `core/CommandSpells.cpp`, `CommandDetail::CheckPeerLearnSpell`;
+  tests in `tests/core/Test_PeerRules.cpp`): a party member the seat commands, no target, a plain resref of a
+  spell that exists, flags within `LS_ADDXP|LS_LEARN|LS_STATS|LS_MEMO`, book −1 or a valid type, level −1–8,
+  and one of what a GUI flow teaches:
+  - **scribing** a scroll: the `LearnSpell` part of a batch whose next part is `InventoryItem` mode 1 removing
+    one of the scroll (`Spellbook.LearnFromScroll` sends both in `BeginCommandBatch`/`EndCommandBatch`), the
+    slot's item a scroll whose second header teaches that wizard spell (`Spell:Learn`,
+    `CommandDetail::ScrollSpell`, as `GemRB.GetItem`'s `Spell`) and an actor whose class scribes (a
+    `MAGESPELL` class that is not a sorcerer-style book), so a retry costs a scroll;
+  - **innates** (`LS_MEMO`, not yet known): a sequencer's or contingency's stored spell (`<source>D`, the actor
+    carries the `Sequencer:Store`/`CastSpellOnCondition` effect of that source), a class or kit ability at the
+    actor's level (`GA_` and plain entries of its clab), an HLA it is due (`lu<abbr>.2da`, as `ApplySpell`);
+  - **picks** (flags 0; not with 3rd edition rules): a wizard or priest spell of the actor's class list (`spells.2da`
+    count, `hidespl.2da`), its school and alignment usable, of a level the class casts. A memorising priest
+    learns its whole list up to a level it has slots for (the batch's slot `SetStat`s counted). A chooser
+    (sorcerer-style books, 5e prepared priests by `5eclass.2da`/`BookType`) picks within the known-spell table
+    (`5eclass.2da` `KNOWN` with the 5e mod, else `MXSPLSRC`→`SPLSRCKN`, `MXSPLBRD`→`SPLBRDKN`, `SPLSHMKN`,
+    `SPLWIZKN`): outside a level-up up to the table at its current level (chargen-like picks), inside a
+    level-up batch (a level `SetStat` or `TakeClassLevel5e` earlier in it) the new spells the levels gained
+    add, the batch's earlier picks counted. `LUSpellSelection` and `LUHLASelection` therefore defer their
+    learns into the level-up batch (`LevelUpPicks`, sent by `LevelUp.LevelUpDonePress`). A dual-classed wizard
+    at its first new level picks as from `SPLWIZKN` level 1.
+  Anything else (a spell outside the lists, a spell of a level not yet due, another seat's actor, known
+  spells again) is refused; the host seat keeps full rights (the console);
 - verbs that apply locally without a game (chargen) are not available in a client (a "join with this
   character" command is future work, as for lockstep).
 
@@ -512,7 +536,7 @@ remains direct or partial: `GemRB.GetRumour` draws from the simulation's RNG on 
 drink or donation); the sequencer window opens on the seat's own GUI event, which a client does not get yet
 (the offer is server state, the `EF_SEQUENCER` event is not sent); the death window's `EndCutSceneMode` is host
 only; open bags are not saved (they close on load); the level-up arithmetic is not recomputed on the server
-(the peer rules bound the stats, §10); `LearnSpell` from a peer still takes any spell resref.
+(the peer rules bound the stats, §10). `LearnSpell` from a peer is limited to what the GUI teaches (§10).
 
 ### GameControl and other C++ GUI code
 

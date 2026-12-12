@@ -240,7 +240,8 @@ namespace {
 
 	// --- class abilities: the ABILITIES tables of clskills.2da and kitlist.2da -------------
 
-	bool ClassAbility(const Actor* actor, const ResRef& ref, bool anyLevel)
+	// prefix "AP_" (applied) or "GA_" (gained: learnt as an innate; SPIN entries count as GA_)
+	bool ClassAbility(const Actor* actor, const ResRef& ref, bool anyLevel, const char* prefix = "AP_")
 	{
 		std::vector<std::string> tables;
 		if (AutoTable skills = Table("clskills")) {
@@ -256,7 +257,8 @@ namespace {
 			const TableMgr::index_t column = kits->GetColumnIndex("ABILITIES");
 			if (column != TableMgr::npos) tables.push_back(kits->QueryField(kit, column));
 		}
-		const std::string wanted = "AP_" + RefString(ref);
+		const std::string wanted = prefix + RefString(ref);
+		const bool spin = SameName(prefix, "GA_") && ref.length() > 4 && SameName(RefString(ref).substr(0, 4), "SPIN");
 		const TableMgr::index_t level = anyLevel ? TableMgr::npos : TableMgr::index_t(HighestLevel(actor));
 		for (const std::string& name : tables) {
 			if (!PlainResRef(name)) continue;
@@ -265,7 +267,8 @@ namespace {
 			for (TableMgr::index_t row = 0; row < table->GetRowCount(); ++row) {
 				const TableMgr::index_t columns = std::min(table->GetColumnCount(row), level);
 				for (TableMgr::index_t col = 0; col < columns; ++col) {
-					if (SameName(table->QueryField(row, col), wanted)) return true;
+					const std::string& entry = table->QueryField(row, col);
+					if (SameName(entry, wanted) || (spin && SameName(entry, RefString(ref)))) return true;
 				}
 			}
 		}
@@ -424,6 +427,26 @@ namespace {
 }
 
 namespace CommandDetail {
+
+	bool ClassAbilityEntitled(const Actor* actor, const ResRef& ref, bool gained)
+	{
+		return ClassAbility(actor, ref, false, gained ? "GA_" : "AP_");
+	}
+
+	bool HLAEntitledNow(const Actor* actor, const ResRef& ref, const std::vector<Command>* earlier, std::string* reason)
+	{
+		return HLAEntitled(actor, ref, earlier, reason);
+	}
+
+	std::vector<std::string> ActorClassRows(const Actor* actor)
+	{
+		return ClassRows(actor);
+	}
+
+	std::string ClassRowName(ieDword classID)
+	{
+		return ::GemRB::ClassRowName(classID);
+	}
 
 	bool CheckPeerEffect(const Game& game, const Command& cmd, const std::vector<Command>* earlier, std::string* reason)
 	{

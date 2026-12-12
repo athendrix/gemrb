@@ -102,6 +102,24 @@ namespace CommandDetail {
 	GEM_EXPORT bool ParseEffectText(const std::string& text, EffectText& out);
 	GEM_EXPORT std::string MakeEffectText(const std::string& opcode, const ResRef& resource2, const ResRef& resource3, const ResRef& source);
 	int ApplyEffectCommand(Game& game, const Command& cmd, bool& applied);
+	/** A class ability of the actor's clab tables at its level: applied ("AP_") or gained ("GA_", SPIN entries). */
+	bool ClassAbilityEntitled(const Actor* actor, const ResRef& ref, bool gained);
+	/** An HLA the actor may take now (its lu<abbr>.2da tables; earlier: the batch's parts before). */
+	bool HLAEntitledNow(const Actor* actor, const ResRef& ref, const std::vector<Command>* earlier, std::string* reason);
+	/** The actor's class row (CLASS.IDS name) and, for a multiclass, its parts. */
+	std::vector<std::string> ActorClassRows(const Actor* actor);
+	/** The CLASS.IDS name of a class ID (clastext.2da or classes.2da). */
+	std::string ClassRowName(ieDword classID);
+
+	// CommandSpells.cpp (fork/CLIENT.md §10: what a peer may learn)
+	/** The spell a scroll in the actor's inventory slot teaches (GemRB.GetItem's "Spell"), or none. */
+	GEM_EXPORT ResRef ScrollSpell(const Actor* actor, int slot);
+	/**
+	 * LearnSpell from a peer: a scroll it scribes (batch: the next part destroys it), a stored
+	 * sequencer's innate, a class ability or HLA, or a level-up pick within the known tables.
+	 * batch: the batch holding cmd at index, or nullptr for a lone command.
+	 */
+	bool CheckPeerLearnSpell(const Game& game, const Command& cmd, const std::vector<Command>* batch, size_t index, std::string* reason);
 	/**
 	 * The peer rules of the GUI's effects (ApplyEffect) and of the spells the GUI applies
 	 * (ApplySpell: innates the actor has, HLAs and class abilities it is entitled to).

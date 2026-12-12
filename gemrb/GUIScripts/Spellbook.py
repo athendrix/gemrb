@@ -917,10 +917,14 @@ def LearnFromScroll (pc, slot):
 	bookType = -1
 	if GameCheck.IsIWD2 () and GemRB.GetPlayerStat (pc, IE_LEVELMAGE):
 		bookType = IE_IWD2_SPELL_WIZARD
+	# scribing and using up the scroll are one command (a peer may only learn a scroll it uses,
+	# fork/CLIENT.md §10)
+	GemRB.BeginCommandBatch ()
 	ret = GemRB.LearnSpell (pc, spell_ref, LS_STATS | LS_ADDXP, bookType)
 
 	# destroy the scroll, just one in case of a stack
 	GemRB.RemoveItem (pc, slot, 1)
+	GemRB.EndCommandBatch ()
 
 	# bg2 tutorial needs this
 	if slot_item["ItemResRef"] == "ttscrl01":

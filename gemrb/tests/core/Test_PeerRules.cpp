@@ -1,0 +1,601 @@
+// SPDX-FileCopyrightText: 2026 Contributors to the GemRB project <https://gemrb.org>
+//
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+// Peer hardening (fork/CLIENT.md §10): what a client seat may make the server do beyond the M4
+// verbs. LearnSpell only teaches what a GUI flow teaches; the level-up is recomputed on the server
+// (core/LevelUp.h); text screens are dismissed by serial; the sequencer window, the thief's
+// penalty and rumours are server state. For every rule: it works in single player, from a
+// client seat over the link it gives the same game as the same commands fed directly, refused
+// commands leave the state hash unchanged, and fuzzed payloads decode and check safely.
+//
+// The demo has no class or spell tables: this suite starts the engine with a mod folder of its
+// own (ModPath, searched before the demo's override) holding small ones.
+
+#include "DeterminismHarness.h"
+#include "LiveGameFixture.h"
+
+#include "../../client/ClientLink.h"
+#include "../../client/ClientProtocol.h"
+#include "../../client/ClientWorld.h"
+#include "../../core/Command.h"
+#include "../../core/CommandVerbs.h"
+#include "../../core/Determinism.h"
+#include "../../core/EffectQueue.h"
+#include "../../core/Game.h"
+#include "../../core/GameScript/GSUtils.h"
+#include "../../core/Interface.h"
+#include "../../core/Inventory.h"
+#include "../../core/Map.h"
+#include "../../core/Scriptable/Actor.h"
+#include "../../core/Spellbook.h"
+#include "../../core/StateHash.h"
+#include "../../core/Streams/FileStream.h"
+#include "../../core/System/VFS.h"
+#include "../../includes/ie_stats.h"
+#include "../../sim/ValhallaServer.h"
+
+#include <cstdio>
+#include <cstring>
+#include <functional>
+#include <gtest/gtest.h>
+#include <random>
+#include <string>
+#include <vector>
+
+namespace GemRB {
+
+using Valhalla::Server;
+using Valhalla::ServerConfig;
+
+namespace {
+
+	void WriteText(const path_t& folder, const char* name, const std::string& text)
+	{
+		FileStream out;
+		ASSERT_TRUE(out.Create(PathJoin(folder, name)));
+		ASSERT_EQ(out.Write(text.data(), text.size()), static_cast<strret_t>(text.size()));
+	}
+
+	Command PC(CommandVerb verb, ieDword id, int32_t i0 = 0, int32_t i1 = 0, int32_t i2 = 0, int32_t i3 = 0)
+	{
+		Command cmd(verb);
+		cmd.actors.push_back(id);
+		cmd.ints = { i0, i1, i2, i3 };
+		return cmd;
+	}
+
+	Command Peer(Command cmd, uint8_t seat = 1)
+	{
+		cmd.seat = seat;
+		return cmd;
+	}
+
+	Command Learn(ieDword id, const char* spell, int32_t flags = 0, int32_t book = -1, int32_t level = -1)
+	{
+		Command cmd = PC(CommandVerb::LearnSpell, id, flags, book, level);
+		cmd.resref = ResRef(spell);
+		return cmd;
+	}
+
+	Command Stat(ieDword id, unsigned int stat, int32_t value)
+	{
+		return PC(CommandVerb::SetStat, id, int32_t(stat), value);
+	}
+
+	Command Batch(const std::vector<Command>& parts)
+	{
+		Command batch(CommandVerb::Batch);
+		const std::vector<uint8_t> bytes = SerializeCommands(parts);
+		batch.text.assign(bytes.begin(), bytes.end());
+		if (!parts.empty()) batch.actors = parts[0].actors;
+		return batch;
+	}
+
+	Command Fx(ieDword id, EffectOp op, const std::string& opcode, int32_t p1, int32_t p2, const char* res1 = "", const char* source = "")
+	{
+		Command cmd = PC(CommandVerb::ApplyEffect, id, int32_t(op), p1, p2, FX_DURATION_INSTANT_PERMANENT_AFTER_BONUSES);
+		cmd.resref = ResRef(res1);
+		cmd.text = CommandDetail::MakeEffectText(opcode, ResRef(), ResRef(), ResRef(source));
+		return cmd;
+	}
+
+	constexpr ieDword MAGE = 1;
+	constexpr ieDword FIGHTER = 2;
+	constexpr ieDword CLERIC = 3;
+	constexpr ieDword SORCERER = 19;
+}
+
+class PeerRulesTest : public LiveGameTest {
+public:
+	static path_t ModFolder()
+	{
+		return PathJoin(testing::TempDir(), "gemrb-peerrules");
+	}
+
+	static void SetUpTestSuite()
+	{
+		const path_t folder = ModFolder();
+		ASSERT_TRUE(MakeDirectories(folder));
+		// the class tables as the engine reads them (Actor: rows in class ID order, classes.2da with
+		// what a class is made of, xpcap and clswpbon), BG2's classes with a few spell columns
+		std::string skills = "2DA V1.0\n*\n         DRUIDSPELL CLERICSPELL MAGESPELL BOOKTYPE ABILITIES\n";
+		const char* const rows[] = { "UNUSED", "MAGE", "FIGHTER", "CLERIC", "THIEF", "BARD", "PALADIN", "FIGHTER_MAGE", "FIGHTER_CLERIC",
+					     "FIGHTER_THIEF", "FIGHTER_MAGE_THIEF", "DRUID", "RANGER", "MAGE_THIEF", "CLERIC_MAGE", "CLERIC_THIEF",
+					     "FIGHTER_DRUID", "FIGHTER_MAGE_CLERIC", "CLERIC_RANGER", "SORCERER", "MONK" };
+		std::string text = "2DA V1.0\n*\n CLASSID\n";
+		std::string xpcap = "2DA V1.0\n0\n VALUE\n";
+		std::string bonus = "2DA V1.0\n0\n ZERO_SKILL_THAC0\n";
+		for (int id = 1; id < int(sizeof(rows) / sizeof(rows[0])); ++id) {
+			const std::string row = rows[id];
+			const char* spells = row == "MAGE" ? "*          *           MXSPLWIZ  1" : row == "CLERIC" ? "*          MXSPLPRS    *         1" :
+				row == "SORCERER"                                                                   ? "*          *           MXSPLSRC  2" :
+														      "*          *           *         0";
+			skills += row + " " + spells + (row == "FIGHTER" ? " CLABTF\n" : " *\n");
+			text += row + " " + std::to_string(id) + "\n";
+			xpcap += row + " -1\n";
+			bonus += row + " 0\n";
+		}
+		skills = std::string("2DA V1.0\n*\n         DRUIDSPELL CLERICSPELL MAGESPELL BOOKTYPE ABILITIES\nUNUSED * * * 0 *\n") +
+			skills.substr(skills.find("ABILITIES\n") + 10);
+		WriteText(folder, "clskills.2da", skills);
+		WriteText(folder, "clastext.2da", text);
+		WriteText(folder, "xpcap.2da", xpcap);
+		WriteText(folder, "clswpbon.2da", bonus);
+		WriteText(folder, "classes.2da",
+			  "2DA V1.0\n*\n                     SAVE       MULTI   MC_WAS_ID  CONBONLVL\n"
+			  "FIGHTER              SAVEWAR    0       0x0008     9\n"
+			  "RANGER               SAVEWAR    0       0x0100     9\n"
+			  "PALADIN              SAVEWAR    0       -1         9\n"
+			  "CLERIC               SAVEPRS    0       0x0020     9\n"
+			  "DRUID                SAVEPRS    0       0x0080     9\n"
+			  "MAGE                 SAVEWIZ    0       0x0010     10\n"
+			  "THIEF                SAVEROG    0       0x0040     10\n"
+			  "BARD                 SAVEROG    0       -1         10\n"
+			  "FIGHTER_THIEF        *          10      -1         9\n"
+			  "FIGHTER_CLERIC       *          6       -1         9\n"
+			  "FIGHTER_MAGE         *          3       -1         9\n"
+			  "MAGE_THIEF           *          9       -1         10\n"
+			  "CLERIC_MAGE          *          5       -1         9\n"
+			  "CLERIC_THIEF         *          12      -1         9\n"
+			  "FIGHTER_DRUID        *          1026    -1         9\n"
+			  "CLERIC_RANGER        *          2052    -1         9\n"
+			  "FIGHTER_MAGE_THIEF   *          11      -1         9\n"
+			  "FIGHTER_MAGE_CLERIC  *          7       -1         9\n"
+			  "SORCERER             SAVEWIZ    0       -1         10\n"
+			  "MONK                 SAVEMONK   0       -1         9\n");
+		WriteText(folder, "effects.ids",
+			  "0xc Damage\n0x93 Spell:Learn\n0xe8 CastSpellOnCondition\n0xe9 Proficiency\n0x100 Sequencer:Store\n0x101 Sequencer:Create\n0x139 HLA\n");
+		WriteText(folder, "clabtf.2da", "2DA V1.0\n****\n          1          2\nABILITY1  GA_SPIN901 ****\nABILITY2  ****       SPIN902\n");
+		// the sorcerer's spells to choose: 2 first-level spells at level 1, 3 at 2, a second-level one at 3
+		WriteText(folder, "splsrckn.2da", "2DA V1.0\n0\n   1 2\n1  2 0\n2  3 0\n3  3 1\n");
+		WriteText(folder, "splwizkn.2da", "2DA V1.0\n0\n   1 2\n1  1 0\n");
+		WriteText(folder, "spells.2da", "2DA V1.0\n0\n       1 2\nMAGE   4 1\nPRIEST 2 0\n");
+		WriteText(folder, "luabbr.2da", "2DA V1.0\n*\n        ABBREV\nFIGHTER Tf0\n");
+		WriteText(folder, "lutf0.2da",
+			  "2DA V1.0\n*\n   ABILITY ICON STRREF MIN_LEV MAX_LEVEL NUM_ALLOWED PREREQUISITE EXCLUDED_BY ALIGNMENT_RESTRICT\n"
+			  "1  GA_SPIN903 * * 10 99 1 * * *\n");
+		StartEngine({ { "ModPath", folder } });
+		Globals::Get().Init(true);
+		core->SetDeterministicMode(true, Determinism::DefaultSeed);
+	}
+
+	static void TearDownTestSuite()
+	{
+		core->SetDeterministicMode(false, Determinism::DefaultSeed);
+		LiveGameTest::TearDownTestSuite();
+	}
+
+protected:
+	static void WriteCached(const char* name, const std::vector<char>& bytes)
+	{
+		std::unique_ptr<DataStream> out { core->GetCache().Create(name) };
+		ASSERT_TRUE(out);
+		out->Write(bytes.data(), bytes.size());
+	}
+
+	static std::vector<char> ReadResource(const char* name, SClass_ID type)
+	{
+		DataStream* in = gamedata->GetResourceStream(StringView(name), type);
+		EXPECT_NE(in, nullptr);
+		if (!in) return {};
+		std::vector<char> bytes(in->Size());
+		in->Read(bytes.data(), bytes.size());
+		delete in;
+		return bytes;
+	}
+
+	// test spells from detect.spl: wizard SPWI101-104 and 201, priest SPPR101 (any) and 102
+	// (druids only), innates SPIN901-903 and the sequencer's SPWI420D; a scroll of SPWI201
+	static void WriteData()
+	{
+		const std::vector<char> detect = ReadResource("detect", IE_SPL_CLASS_ID);
+		ASSERT_FALSE(detect.empty());
+		struct Made {
+			const char* name;
+			int type;
+			int level;
+			int priestType;
+		};
+		const Made spells[] = {
+			{ "spwi101.spl", 1, 1, 0 },
+			{ "spwi102.spl", 1, 1, 0 },
+			{ "spwi103.spl", 1, 1, 0 },
+			{ "spwi104.spl", 1, 1, 0 },
+			{ "spwi201.spl", 1, 2, 0 },
+			{ "sppr101.spl", 2, 1, 0 },
+			{ "sppr102.spl", 2, 1, 0x4000 },
+			{ "spin901.spl", 4, 1, 0 },
+			{ "spin902.spl", 4, 1, 0 },
+			{ "spin903.spl", 4, 1, 0 },
+			{ "spwi420d.spl", 4, 1, 0 },
+		};
+		for (const Made& made : spells) {
+			std::vector<char> copy = detect;
+			copy[0x1c] = char(made.type);
+			copy[0x1d] = 0;
+			copy[0x1e] = 0; // no exclusions
+			copy[0x1f] = 0;
+			copy[0x20] = char(made.priestType & 0xff);
+			copy[0x21] = char(made.priestType >> 8);
+			copy[0x34] = char(made.level);
+			WriteCached(made.name, copy);
+		}
+
+		// a scroll (itemtype.2da SCROLL) whose second header teaches SPWI201 (opcode 147)
+		std::vector<char> scroll = ReadResource("ruby", IE_ITM_CLASS_ID);
+		ASSERT_EQ(scroll.size(), 0x72u);
+		scroll[0x1c] = 11;
+		scroll[0x1d] = 0;
+		auto put16 = [](std::vector<char>& b, size_t at, unsigned v) {
+			b[at] = char(v & 0xff);
+			b[at + 1] = char(v >> 8);
+		};
+		auto put32 = [&](std::vector<char>& b, size_t at, unsigned v) {
+			put16(b, at, v & 0xffff);
+			put16(b, at + 2, v >> 16);
+		};
+		put32(scroll, 0x64, 0x72); // extended headers
+		put16(scroll, 0x68, 2);
+		put32(scroll, 0x6a, 0x72 + 2 * 56); // features
+		put16(scroll, 0x6e, 0);
+		put16(scroll, 0x70, 0);
+		for (unsigned h = 0; h < 2; ++h) {
+			std::vector<char> header(56, 0);
+			header[0] = 3; // magical
+			header[0xc] = 1; // self
+			put16(header, 0x1e, 1);
+			put16(header, 0x20, h);
+			scroll.insert(scroll.end(), header.begin(), header.end());
+		}
+		for (unsigned f = 0; f < 2; ++f) {
+			std::vector<char> feature(48, 0);
+			put16(feature, 0, f == 0 ? 0xc : 0x93);
+			feature[2] = 1;
+			feature[0xc] = 1;
+			feature[0x12] = 100;
+			const char* spell = f == 0 ? "" : "SPWI201";
+			memcpy(feature.data() + 0x14, spell, strlen(spell));
+			scroll.insert(scroll.end(), feature.begin(), feature.end());
+		}
+		WriteCached("tstscrl.itm", scroll);
+	}
+
+	static int GiveItem(Actor* pc, const char* name)
+	{
+		auto* item = new CREItem();
+		if (!CreateItemCore(item, ResRef(name), 1, 0, 0)) return -1;
+		if (pc->inventory.AddSlotItem(item, SLOT_ONLYINVENTORY) != ASI_SUCCESS) return -1;
+		return pc->inventory.FindItem(ResRef(name), 0);
+	}
+
+	static void MakeClass(Actor* actor, ieDword cls, ieDword level)
+	{
+		actor->SetBase(IE_CLASS, cls);
+		actor->SetBase(IE_LEVEL, level);
+		actor->SetBase(IE_LEVEL2, 0);
+		actor->SetBase(IE_LEVEL3, 0);
+		actor->SetBase(IE_XP, 99999999);
+	}
+
+	static Game* Load()
+	{
+		Game* game = DeterminismHarness::LoadDemoGame();
+		if (!game) return nullptr;
+		DeterminismHarness::Tick(game);
+		WriteData();
+		return game;
+	}
+
+	static Actor* Stranger(const Game* game)
+	{
+		for (Actor* actor : game->GetCurrentArea()->GetAllActors()) {
+			if (!actor->InParty) return actor;
+		}
+		return nullptr;
+	}
+
+	/** Mutates serialised seeds (as seat 1) and checks and applies whatever still decodes. */
+	static void Fuzz(Game* game, const std::vector<Command>& seeds, unsigned int seed)
+	{
+		std::mt19937 rng(seed);
+		size_t decoded = 0;
+		for (int i = 0; i < 6000; ++i) {
+			std::vector<uint8_t> bytes = SerializeCommands({ Peer(seeds[size_t(i) % seeds.size()]) });
+			const int edits = 1 + int(rng() % 4);
+			for (int e = 0; e < edits; ++e) {
+				switch (rng() % 3) {
+					case 0:
+						bytes[rng() % bytes.size()] = uint8_t(rng());
+						break;
+					case 1:
+						bytes.insert(bytes.begin() + std::ptrdiff_t(rng() % bytes.size()), uint8_t(rng()));
+						break;
+					default:
+						if (bytes.size() > 2) bytes.erase(bytes.begin() + std::ptrdiff_t(rng() % bytes.size()));
+						break;
+				}
+			}
+			std::vector<Command> cmds;
+			if (!DeserializeCommands(bytes, cmds)) continue;
+			++decoded;
+			for (Command& cmd : cmds) {
+				cmd.seat = 1;
+				std::string reason;
+				CheckPeerCommand(*game, cmd, &reason);
+				ApplyCommand(*game, cmd);
+			}
+		}
+		EXPECT_GT(decoded, 100u);
+	}
+
+	static ServerConfig Config()
+	{
+		ServerConfig config;
+		config.seats = 2;
+		config.hostTicksPerSimTick = 1;
+		config.autoUnpause = false;
+		return config;
+	}
+
+	/**
+	 * Runs a two-seat server for ticks; plan(tick, server) gives (seat, commands) to send that
+	 * tick, through the link if link, else straight to Server::Submit(); setup(server) runs
+	 * after the start; done(server, worlds) at the end (worlds only with the link). Returns the
+	 * state hash after every tick.
+	 */
+	using Plan = std::function<std::vector<std::pair<uint8_t, std::vector<Command>>>(unsigned int, Server&)>;
+	static std::vector<uint64_t> RunSession(const std::function<void(Server&)>& setup, const Plan& plan, bool link, unsigned int ticks,
+						const std::function<void(Server&, ClientWorld*)>& done = nullptr,
+						const std::function<void(unsigned int, Server&, ClientWorld*)>& afterTick = nullptr)
+	{
+		std::vector<uint64_t> hashes;
+		Server server;
+		std::string error;
+		EXPECT_TRUE(server.Start(Config(), &error)) << error;
+		if (!server.Started()) return hashes;
+		WriteData();
+		if (setup) setup(server);
+		LinkServer host(server);
+		std::vector<std::unique_ptr<LinkClient>> links;
+		ClientWorld worlds[2];
+		if (link) {
+			for (uint8_t seat = 0; seat < 2; ++seat) {
+				auto pair = LoopbackTransport::CreatePair();
+				host.AddClient(std::move(pair.first));
+				links.emplace_back(new LinkClient(std::move(pair.second), seat));
+			}
+			host.Poll();
+			for (uint8_t seat = 0; seat < 2; ++seat) {
+				links[seat]->Poll(worlds[seat], 0);
+			}
+		}
+		for (unsigned int tick = 1; tick <= ticks; ++tick) {
+			for (const auto& entry : plan(tick, server)) {
+				const std::vector<uint8_t> bytes = SerializeCommands(entry.second);
+				if (link) {
+					EXPECT_TRUE(links[entry.first]->SendCommands(bytes));
+				} else {
+					server.Submit(entry.first, bytes.data(), bytes.size());
+				}
+			}
+			if (link) host.Poll();
+			server.HostTick();
+			if (link) {
+				host.Publish();
+				for (uint8_t seat = 0; seat < 2; ++seat) {
+					links[seat]->Poll(worlds[seat], tick * 66);
+				}
+			}
+			if (afterTick) afterTick(tick, server, link ? worlds : nullptr);
+			if (link) {
+				for (uint8_t seat = 0; seat < 2; ++seat) worlds[seat].TakeEvents();
+			}
+			hashes.push_back(server.StateHash());
+		}
+		if (done) done(server, link ? worlds : nullptr);
+		return hashes;
+	}
+};
+
+// --- 1. LearnSpell --------------------------------------------------------------------------
+
+// single player (the host seat): any spell, as the console can; scribing a scroll uses it up
+TEST_F(PeerRulesTest, LearnSpellInSinglePlayer)
+{
+	Game* game = Load();
+	ASSERT_NE(game, nullptr);
+	Actor* pc = game->GetPC(0, false);
+	MakeClass(pc, MAGE, 5);
+	const ieDword id = pc->GetGlobalID();
+
+	EXPECT_EQ(game->RunCommand(Learn(id, "SPWI104")), LSR_OK);
+	EXPECT_TRUE(pc->spellbook.KnowSpell(ResRef("SPWI104")));
+
+	const int slot = GiveItem(pc, "tstscrl");
+	ASSERT_GE(slot, 0);
+	EXPECT_EQ(CommandDetail::ScrollSpell(pc, slot), ResRef("SPWI201"));
+	EXPECT_EQ(CommandDetail::ScrollSpell(pc, slot + 1), ResRef());
+	Command scribe = Batch({ Learn(id, "SPWI201", LS_ADDXP), PC(CommandVerb::InventoryItem, id, slot, 1, 0, 1) });
+	scribe.seat = game->GetCommandQueue().hostSeat;
+	ASSERT_TRUE(ApplyCommand(*game, scribe));
+	EXPECT_TRUE(pc->spellbook.KnowSpell(ResRef("SPWI201")));
+	EXPECT_EQ(pc->inventory.GetSlotItem(unsigned(slot)), nullptr);
+}
+
+// what a peer may learn, and what it may not
+TEST_F(PeerRulesTest, PeerLearnSpellIsWhatTheGUITeaches)
+{
+	Game* game = Load();
+	ASSERT_NE(game, nullptr);
+	ASSERT_GE(game->GetPartySize(false), 2);
+	Actor* sorcerer = game->GetPC(0, false);
+	Actor* mage = game->GetPC(1, false);
+	MakeClass(sorcerer, SORCERER, 1);
+	MakeClass(mage, MAGE, 5);
+	const ieDword sid = sorcerer->GetGlobalID();
+	const ieDword mid = mage->GetGlobalID();
+	const int scroll = GiveItem(mage, "tstscrl");
+	ASSERT_GE(scroll, 0);
+	const int sorcererScroll = GiveItem(sorcerer, "tstscrl");
+	ASSERT_GE(sorcererScroll, 0);
+	const Actor* stranger = Stranger(game);
+	ASSERT_NE(stranger, nullptr);
+	std::string reason;
+
+	const uint64_t before = ComputeStateHash(*game);
+	std::vector<std::pair<const char*, Command>> refused;
+	refused.emplace_back("any spell", Learn(mid, "SPWI104"));
+	refused.emplace_back("a scroll not used up", Learn(mid, "SPWI201", LS_STATS | LS_ADDXP));
+	refused.emplace_back("a scroll of another spell", Batch({ Learn(mid, "SPWI104", LS_STATS), PC(CommandVerb::InventoryItem, mid, scroll, 1, 0, 1) }));
+	refused.emplace_back("a scroll in no slot", Batch({ Learn(mid, "SPWI201", LS_STATS), PC(CommandVerb::InventoryItem, mid, scroll + 1, 1, 0, 1) }));
+	refused.emplace_back("the stack used up", Batch({ Learn(mid, "SPWI201", LS_STATS), PC(CommandVerb::InventoryItem, mid, scroll, 0, 0, 1) }));
+	refused.emplace_back("a scroll memorised", Batch({ Learn(mid, "SPWI201", LS_MEMO), PC(CommandVerb::InventoryItem, mid, scroll, 1, 0, 1) }));
+	refused.emplace_back("a sorcerer's scroll", Batch({ Learn(sid, "SPWI201", LS_STATS), PC(CommandVerb::InventoryItem, sid, sorcererScroll, 1, 0, 1) }));
+	refused.emplace_back("a mage's level-up pick", Learn(mid, "SPWI101"));
+	refused.emplace_back("a pick of a level not given", Learn(sid, "SPWI201"));
+	refused.emplace_back("a pick not in the lists", Learn(sid, "detect"));
+	refused.emplace_back("a pick with flags", Learn(sid, "SPWI101", LS_MEMO));
+	refused.emplace_back("a priest spell for a sorcerer", Learn(sid, "SPPR101"));
+	refused.emplace_back("an innate not due", Learn(sid, "SPIN901", LS_MEMO));
+	refused.emplace_back("a sequencer not stored", Learn(mid, "SPWI420D", LS_MEMO));
+	refused.emplace_back("someone else", Learn(stranger->GetGlobalID(), "SPWI101"));
+	refused.emplace_back("a path", Learn(sid, "../x"));
+	refused.emplace_back("bad book", Learn(sid, "SPWI101", 0, 9));
+	refused.emplace_back("bad flags", Learn(sid, "SPWI101", 0x100));
+	refused.emplace_back("no actor", Command(CommandVerb::LearnSpell));
+	{
+		Command three = Learn(sid, "SPWI101");
+		three.ints[3] = 7;
+		refused.emplace_back("a fourth argument", three);
+	}
+	for (const auto& entry : refused) {
+		EXPECT_FALSE(CheckPeerCommand(*game, Peer(entry.second), &reason)) << entry.first;
+		EXPECT_FALSE(ApplyCommand(*game, Peer(entry.second))) << entry.first;
+		EXPECT_EQ(ComputeStateHash(*game), before) << entry.first;
+	}
+
+	// scribing: learnt and the scroll used, in one batch
+	EXPECT_TRUE(ApplyCommand(*game, Peer(Batch({ Learn(mid, "SPWI201", LS_ADDXP), PC(CommandVerb::InventoryItem, mid, scroll, 1, 0, 1) }))));
+	EXPECT_TRUE(mage->spellbook.KnowSpell(ResRef("SPWI201")));
+	EXPECT_EQ(mage->inventory.GetSlotItem(unsigned(scroll)), nullptr);
+
+	// a sorcerer of level 1 chooses two first-level spells, no more (the known table)
+	EXPECT_TRUE(ApplyCommand(*game, Peer(Learn(sid, "SPWI101"))));
+	EXPECT_TRUE(ApplyCommand(*game, Peer(Learn(sid, "SPWI102"))));
+	EXPECT_FALSE(CheckPeerCommand(*game, Peer(Learn(sid, "SPWI103")), &reason)) << "the table is full";
+	EXPECT_FALSE(CheckPeerCommand(*game, Peer(Learn(sid, "SPWI101")), &reason)) << "known";
+	// its level-up to 2 gives one more, to 3 another first-level one and a second-level one
+	EXPECT_TRUE(CheckPeerCommand(*game, Peer(Batch({ Stat(sid, IE_LEVEL, 2), Learn(sid, "SPWI103") })), &reason)) << reason;
+	EXPECT_FALSE(CheckPeerCommand(*game, Peer(Batch({ Stat(sid, IE_LEVEL, 2), Learn(sid, "SPWI103"), Learn(sid, "SPWI104") })), &reason)) << "two picks for one";
+	EXPECT_FALSE(CheckPeerCommand(*game, Peer(Batch({ Stat(sid, IE_LEVEL, 2), Learn(sid, "SPWI201") })), &reason)) << "no second level yet";
+	EXPECT_TRUE(CheckPeerCommand(*game, Peer(Batch({ Stat(sid, IE_LEVEL, 3), Learn(sid, "SPWI103"), Learn(sid, "SPWI201") })), &reason)) << reason;
+	EXPECT_FALSE(CheckPeerCommand(*game, Peer(Batch({ Learn(sid, "SPWI103"), Learn(sid, "SPWI104") })), &reason)) << "no level-up";
+	ASSERT_TRUE(ApplyCommand(*game, Peer(Batch({ Stat(sid, IE_LEVEL, 2), Learn(sid, "SPWI103") }))));
+	EXPECT_TRUE(sorcerer->spellbook.KnowSpell(ResRef("SPWI103")));
+
+	// a memorising priest learns its list up to the level it has slots for, not the druids' spells
+	MakeClass(sorcerer, CLERIC, 1);
+	sorcerer->spellbook.SetMemorizableSpellsCount(0, IE_SPELL_TYPE_PRIEST, 0, false);
+	EXPECT_FALSE(CheckPeerCommand(*game, Peer(Learn(sid, "SPPR101")), &reason)) << "no slots";
+	Command slots = Stat(sid, CommandDetail::MemorizableSlotsStat | IE_SPELL_TYPE_PRIEST << 4 | 0, 1);
+	EXPECT_TRUE(CheckPeerCommand(*game, Peer(Batch({ slots, Learn(sid, "SPPR101") })), &reason)) << reason;
+	EXPECT_FALSE(CheckPeerCommand(*game, Peer(Batch({ slots, Learn(sid, "SPPR102") })), &reason)) << "a druid spell";
+
+	// innates: a class ability at its level (GA_ and SPIN entries), an HLA, a stored sequencer's
+	MakeClass(sorcerer, FIGHTER, 1);
+	EXPECT_TRUE(CheckPeerCommand(*game, Peer(Learn(sid, "SPIN901", LS_MEMO)), &reason)) << reason;
+	EXPECT_FALSE(CheckPeerCommand(*game, Peer(Learn(sid, "SPIN902", LS_MEMO)), &reason)) << "level 2's";
+	EXPECT_FALSE(CheckPeerCommand(*game, Peer(Learn(sid, "SPIN903", LS_MEMO)), &reason)) << "no HLA below level";
+	MakeClass(sorcerer, FIGHTER, 20);
+	EXPECT_TRUE(CheckPeerCommand(*game, Peer(Learn(sid, "SPIN902", LS_MEMO)), &reason)) << reason;
+	EXPECT_TRUE(CheckPeerCommand(*game, Peer(Learn(sid, "SPIN903", LS_MEMO)), &reason)) << reason;
+	// the engine grants the clab's abilities with the level (Actor::ApplyClab); else the GUI's learn
+	if (!sorcerer->spellbook.KnowSpell(ResRef("SPIN901"))) {
+		ASSERT_TRUE(ApplyCommand(*game, Peer(Learn(sid, "SPIN901", LS_MEMO))));
+	}
+	ASSERT_TRUE(sorcerer->spellbook.KnowSpell(ResRef("SPIN901")));
+	EXPECT_FALSE(CheckPeerCommand(*game, Peer(Learn(sid, "SPIN901", LS_MEMO)), &reason)) << "known: another use is a memorisation";
+	Command store = Fx(mid, EffectOp::Apply, "Sequencer:Store", 0, 0, "SPWI101", "SPWI420");
+	store.seat = game->GetCommandQueue().hostSeat;
+	ASSERT_TRUE(ApplyCommand(*game, store));
+	EXPECT_TRUE(CheckPeerCommand(*game, Peer(Learn(mid, "SPWI420D", LS_MEMO)), &reason)) << reason;
+	EXPECT_FALSE(CheckPeerCommand(*game, Peer(Learn(mid, "SPWI420D", LS_ADDXP)), &reason)) << "flags";
+}
+
+// from a client seat over the link: the same game as the same commands fed straight in
+TEST_F(PeerRulesTest, LearnSpellFromAClientSeatMatchesTheDirectFeed)
+{
+	ieDword pc1 = 0;
+	ieDword pc0 = 0;
+	const auto setup = [&](Server& server) {
+		Game* game = server.GetGame();
+		pc0 = game->GetPC(0, false)->GetGlobalID();
+		pc1 = game->GetPC(1, false)->GetGlobalID();
+		MakeClass(game->GetPC(1, false), SORCERER, 1);
+		MakeClass(game->GetPC(0, false), SORCERER, 1);
+	};
+	const Plan plan = [&](unsigned int tick, Server&) -> std::vector<std::pair<uint8_t, std::vector<Command>>> {
+		if (tick == 2) return { { uint8_t(1), { Learn(pc1, "SPWI101"), Learn(pc1, "SPWI102"), Learn(pc1, "SPWI103") } } };
+		if (tick == 4) return { { uint8_t(1), { Learn(pc0, "SPWI101"), Learn(pc1, "SPWI104", LS_MEMO) } } };
+		if (tick == 6) return { { uint8_t(1), { Batch({ Stat(pc1, IE_LEVEL, 2), Learn(pc1, "SPWI104") }) } } };
+		return {};
+	};
+	bool checked = false;
+	const auto viaLink = RunSession(setup, plan, true, 8, [&](Server& server, ClientWorld*) {
+		const Game* game = server.GetGame();
+		const Actor* actor = game->GetPC(1, false);
+		EXPECT_TRUE(actor->spellbook.KnowSpell(ResRef("SPWI101")));
+		EXPECT_TRUE(actor->spellbook.KnowSpell(ResRef("SPWI102")));
+		EXPECT_FALSE(actor->spellbook.KnowSpell(ResRef("SPWI103"))); // over the table
+		EXPECT_TRUE(actor->spellbook.KnowSpell(ResRef("SPWI104"))); // the level-up's
+		EXPECT_FALSE(game->GetPC(0, false)->spellbook.KnowSpell(ResRef("SPWI101"))); // another seat's
+		checked = true;
+	});
+	const auto direct = RunSession(setup, plan, false, 8);
+	EXPECT_TRUE(checked);
+	ASSERT_EQ(viaLink.size(), 8u);
+	EXPECT_EQ(viaLink, direct);
+	EXPECT_NE(viaLink[0], viaLink[2]);
+}
+
+// fuzzed LearnSpell payloads and scroll batches: they decode or not, and checking and applying them never breaks
+TEST_F(PeerRulesTest, FuzzedLearnSpellChecksSafely)
+{
+	Game* game = Load();
+	ASSERT_NE(game, nullptr);
+	Actor* pc = game->GetPC(0, false);
+	MakeClass(pc, SORCERER, 3);
+	const ieDword id = pc->GetGlobalID();
+	const int scroll = GiveItem(pc, "tstscrl");
+	ASSERT_GE(scroll, 0);
+	const std::vector<Command> seeds = {
+		Learn(id, "SPWI101"),
+		Learn(id, "SPIN901", LS_MEMO),
+		Batch({ Learn(id, "SPWI201", LS_ADDXP), PC(CommandVerb::InventoryItem, id, scroll, 1, 0, 1) }),
+		Batch({ Stat(id, IE_LEVEL, 4), Learn(id, "SPWI102"), Learn(id, "SPWI201") }),
+	};
+	Fuzz(game, seeds, 91);
+}
+
+}

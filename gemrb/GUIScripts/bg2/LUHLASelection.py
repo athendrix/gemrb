@@ -23,6 +23,10 @@ NumClasses = 0		# << number of classes
 Classes = []		# << classes (ids)
 Level = []		# << levels for each class
 
+# the picks are applied inside the level-up's command batch when it is done (LevelUp.py sets a
+# list), so the server counts them against the levels gained; None applies them at once
+LevelUpPicks = None
+
 # setup our scroll index
 GemRB.SetVar("HLATopIndex", 0)
 
@@ -112,14 +116,20 @@ def HLADonePress ():
 			HLALevel = 0
 
 		# do we need to apply or learn it?
+		picks = []
 		if HLARef[:2] == "AP":
-			GemRB.ApplySpell(pc, HLARef[3:])
+			picks.append ((GemRB.ApplySpell, (pc, HLARef[3:])))
 		elif HLARef[:2] == "GA":
 			# learn it or memorize another one
-			Spellbook.LearnSpell (pc, HLARef[3:], HLAType, HLALevel, 1, LS_MEMO)
+			picks.append ((Spellbook.LearnSpell, (pc, HLARef[3:], HLAType, HLALevel, 1, LS_MEMO)))
 
 		#save the number of this HLA memorized
-		GemRB.ApplyEffect(pc, "HLA", HLAAbilities[i][2], 0, HLARef[3:])
+		picks.append ((GemRB.ApplyEffect, (pc, "HLA", HLAAbilities[i][2], 0, HLARef[3:])))
+		for function, args in picks:
+			if LevelUpPicks is not None:
+				LevelUpPicks.append ((function, args))
+			else:
+				function (*args)
 
 	# close the window
 	if HLAWindow:

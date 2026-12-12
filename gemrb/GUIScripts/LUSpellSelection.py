@@ -48,6 +48,11 @@ NewScrollBarID = 1000
 # sorcerer types always need just the learning step
 # arcane types need learning and memorization, but only during chargen
 # divine types need just the memorization step, but only during chargen
+# the level-up's picks (LevelUp.py sets a list): learnt inside its command batch when the level-up
+# is done, so the server checks them against the levels gained (fork/CLIENT.md §10); None learns
+# them at once (character generation, dual-classing)
+LevelUpPicks = None
+
 def OpenSpellsWindow (actor, table, level, diff, kit=0, gen=0, recommend=True, booktype=0, priestmask=None):
 	"""Opens the spells selection window. It handles spell learning,
 	memorization or both, depending on class and game specifics.
@@ -361,7 +366,10 @@ def SpellsDonePress ():
 		sbt = SpellBookType if IWD2 else -1
 		for i in range (len (Spells[SpellLevel])):
 			if SpellBook[i]: # we need to learn this spell
-				GemRB.LearnSpell (pc, Spells[SpellLevel][i][0], 0, sbt)
+				if LevelUpPicks is not None and not chargen:
+					LevelUpPicks.append ((GemRB.LearnSpell, (pc, Spells[SpellLevel][i][0], 0, sbt)))
+				else:
+					GemRB.LearnSpell (pc, Spells[SpellLevel][i][0], 0, sbt)
 
 		# check to see if we need to update again
 		for i in range (SpellLevel+1, 9):
