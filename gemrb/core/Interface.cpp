@@ -564,7 +564,8 @@ Interface::Interface(CoreSettings&& cfg)
 	LoadPalette<16>(Palette16, palettes16);
 	LoadPalette<32>(Palette32, palettes32);
 	LoadPalette<256>(Palette256, palettes256);
-	Log(MESSAGE, "Core", "Palettes loaded.");
+	// a gradient past the last row of its image draws as the first one (GetPalette16)
+	Log(MESSAGE, "Core", "Palettes loaded: {} gradients of 16 colours ({}), {} of 32 ({}), {} of 256 ({}).", palettes16.size(), Palette16, palettes32.size(), Palette32, palettes256.size(), Palette256);
 
 	Log(MESSAGE, "Core", "Initializing stock sounds...");
 	if (!gamedata->ReadResRefTable(ResRef("defsound"), gamedata->defaultSounds)) {
@@ -1105,6 +1106,21 @@ void Interface::Main()
 	QuitGame(0);
 }
 
+bool Interface::ResizeScreen(Size size)
+{
+	if (!VideoDriver || !winmgr || !winmgr->OpenWindows().empty()) return false;
+	size.w = std::max(size.w, minScreenSize.w);
+	size.h = std::max(size.h, minScreenSize.h);
+	if (size == VideoDriver->GetScreenSize()) return true;
+	if (!VideoDriver->ResizeDisplay(size)) return false;
+	winmgr->SetScreenSize(size);
+	config.Width = size.w;
+	config.Height = size.h;
+	audioSettings.SetScreenSize(size);
+	Log(MESSAGE, "Core", "Resolution changed to {}x{}", size.w, size.h);
+	return true;
+}
+
 void Interface::StartFrames()
 {
 	int speed = vars.Get("Mouse Scroll Speed", 10);
@@ -1120,9 +1136,11 @@ void Interface::StartFrames()
 		int refreshRate = VideoDriver->GetDisplayRefreshRate();
 		if (refreshRate > 0) {
 			SetMouseScrollSpeed(scrollSpeed(refreshRate));
+			scrollFrameRate = refreshRate;
 		}
 	} else if (config.CapFPS >= 30) {
 		SetMouseScrollSpeed(scrollSpeed(config.CapFPS));
+		scrollFrameRate = config.CapFPS;
 	}
 
 	frameLoop = std::make_unique<FrameLoop>();
@@ -1747,8 +1765,9 @@ void Interface::LoadGemRBINI()
 	vars.Set("MaxFXOpcode", maxOpcode);
 
 	// fix the resolution default if needed
-	config.Width = std::max(config.Width, ini->GetKeyAsInt("resources", "MinWidth", 800));
-	config.Height = std::max(config.Height, ini->GetKeyAsInt("resources", "MinHeight", 600));
+	minScreenSize = Size(ini->GetKeyAsInt("resources", "MinWidth", 800), ini->GetKeyAsInt("resources", "MinHeight", 600));
+	config.Width = std::max(config.Width, minScreenSize.w);
+	config.Height = std::max(config.Height, minScreenSize.h);
 }
 
 /** Load the encoding table selected in gemrb.cfg */

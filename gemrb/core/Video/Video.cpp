@@ -64,6 +64,22 @@ int Video::CreateDisplay(const Size& s, int bits, bool fs, const char* title, bo
 	return ret;
 }
 
+bool Video::ResizeDisplay(const Size& s)
+{
+	if (s.IsInvalid() || s == screenSize) return s == screenSize;
+	const Size old = screenSize;
+	screenSize = s;
+	if (!ResizeDriverDisplay()) {
+		screenSize = old;
+		return false;
+	}
+	// whatever was being drawn was for the old size
+	drawingBuffers.clear();
+	drawingBuffer = nullptr;
+	SetScreenClip(nullptr);
+	return true;
+}
+
 Region Video::ClippedDrawingRect(const Region& target, const Region* clip) const
 {
 	// clip to both screen and the target buffer

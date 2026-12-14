@@ -23,6 +23,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fmt/format.h>
+#include <fstream>
 #include <map>
 #include <string>
 #include <vector>
@@ -155,6 +156,7 @@ void Usage()
 		   "  --play N             instead: the game the config names (ValhallaLoadSave, else the demo)\n"
 		   "                       for N simulation ticks without commands, checking every view and event\n"
 		   "  --seats N            player seats for --play (default 2)\n"
+		   "  --dump-views FILE    with --play: write seat 0's view and events after every tick\n"
 		   "Exit status 0: every checkpoint matches the golden hashes and the views and events are valid.\n");
 }
 
@@ -231,8 +233,19 @@ bool CheckOutputs(Game* game, size_t& rejections)
 }
 
 // --play: the configured game, left to run; what a session's first minutes do without players
-static int Play(unsigned int ticks, int seats)
+static int Play(unsigned int ticks, int seats, const std::string& dumpFile)
 {
+	// --dump-views: seat 0's view and events after every tick, gemrb-server's format (GVD1), for
+	// the client's own drivers (gemrb-valhalla-client-host, gemrb-valhalla-client-smoke)
+	std::ofstream dump;
+	if (!dumpFile.empty()) {
+		dump.open(dumpFile, std::ios::binary);
+		dump.write("GVD1", 4);
+	}
+	const auto put32 = [&dump](uint32_t v) {
+		const char b[4] = { char(v), char(v >> 8), char(v >> 16), char(v >> 24) };
+		dump.write(b, 4);
+	};
 	host.seats = seats;
 	host.config += fmt::format("ValhallaTicksPerSimTick=1\n");
 	host.input.assign(size_t(host.seats), {});
@@ -258,6 +271,21 @@ static int Play(unsigned int ticks, int seats)
 		host.eventCalls = 0;
 		valhalla_server_tick();
 		if (!CheckOutputs(game, rejections)) ok = false;
+		if (dump.is_open()) {
+			put32(uint32_t(server->SimTicks()));
+			put32(uint32_t(host.views[0].size()));
+			dump.write(reinterpret_cast<const char*>(host.views[0].data()), std::streamsize(host.views[0].size()));
+			uint32_t mine = 0;
+			for (const auto& event : host.events) {
+				if (event.first < 0 || event.first == 0) ++mine;
+			}
+			put32(mine);
+			for (const auto& event : host.events) {
+				if (event.first >= 0 && event.first != 0) continue;
+				put32(uint32_t(event.second.size()));
+				dump.write(reinterpret_cast<const char*>(event.second.data()), std::streamsize(event.second.size()));
+			}
+		}
 		++host.hostTick;
 		if (tick % 25 == 0 || tick == ticks) fmt::print("play tick {:5} 0x{:016X}\n", tick, server->StateHash());
 	}
@@ -281,6 +309,7 @@ int main(int argc, char* argv[])
 	bool quiet = false;
 	long play = -1;
 	long seats = 2;
+	std::string dumpFile;
 	for (int i = 1; i < argc; ++i) {
 		const std::string arg = argv[i];
 		if ((arg == "-s" || arg == "--set") && i + 1 < argc) {
@@ -295,6 +324,8 @@ int main(int argc, char* argv[])
 			play = std::strtol(argv[++i], nullptr, 10);
 		} else if (arg == "--seats" && i + 1 < argc) {
 			seats = std::strtol(argv[++i], nullptr, 10);
+		} else if (arg == "--dump-views" && i + 1 < argc) {
+			dumpFile = argv[++i];
 		} else {
 			Usage();
 			return 2;
@@ -305,7 +336,7 @@ int main(int argc, char* argv[])
 			Usage();
 			return 2;
 		}
-		return Play(unsigned(play), int(seats));
+		return Play(unsigned(play), int(seats), dumpFile);
 	}
 	if (scenario != "party" && scenario != "combat") {
 		Usage();

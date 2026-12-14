@@ -5,7 +5,7 @@
 # the client side of the presentation split (fork/CLIENT.md)
 # gemrb_client_link: the link protocol, the client world (no engine objects, only the view
 # decoders) and the link's server end; tests link it
-ADD_LIBRARY(gemrb_client_link STATIC ClientProtocol.cpp ClientWorld.cpp ClientLink.cpp)
+ADD_LIBRARY(gemrb_client_link STATIC ClientProtocol.cpp ClientWorld.cpp ClientLink.cpp ValhallaDisplay.cpp)
 target_compile_definitions(gemrb_client_link PRIVATE _USE_MATH_DEFINES)
 TARGET_INCLUDE_DIRECTORIES(gemrb_client_link PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 TARGET_LINK_LIBRARIES(gemrb_client_link gemrb_valhalla)
@@ -68,6 +68,23 @@ ENDIF() # NOT SIM_ONLY
 ADD_EXECUTABLE(gemrb-valhalla-client-smoke ValhallaClientSmoke.cpp ValhallaClient.cpp ClientPresenter.cpp)
 link_client_target(gemrb-valhalla-client-smoke)
 TARGET_INCLUDE_DIRECTORIES(gemrb-valhalla-client-smoke PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../sim)
+
+IF(NOT SIM_ONLY AND NOT CMAKE_SYSTEM_NAME STREQUAL "WASI" AND UNIX)
+	# client.wasm's exports built natively under a scripted host (display size, pointer, frames):
+	# the display checks below, and the module's frame profiled natively
+	ADD_EXECUTABLE(gemrb-valhalla-client-host ValhallaClientHost.cpp ValhallaClientExports.cpp ClientPresenter.cpp)
+	link_client_target(gemrb-valhalla-client-host)
+	TARGET_INCLUDE_DIRECTORIES(gemrb-valhalla-client-host PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../sim)
+	IF(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
+		ADD_TEST(NAME gemrb-valhalla-client-display
+			COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/display-check.sh $<TARGET_FILE:gemrb-sim> $<TARGET_FILE:gemrb-valhalla-smoke>
+				$<TARGET_FILE:gemrb-valhalla-client-host>
+				${CMAKE_BINARY_DIR}/tester.cfg ${CMAKE_SOURCE_DIR}/platforms/wasm/valhalla/manifest.toml
+				${CMAKE_CURRENT_BINARY_DIR}/check-display
+			WORKING_DIRECTORY $<TARGET_FILE_DIR:gemrb_core>
+		)
+	ENDIF()
+ENDIF()
 
 IF(CMAKE_SYSTEM_NAME STREQUAL "WASI" AND VALHALLA_CLIENT)
 	# client.wasm: GemRB with its GUI; no main, the Valhalla client imports stay undefined (wasm

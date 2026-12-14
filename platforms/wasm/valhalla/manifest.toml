@@ -13,7 +13,10 @@ description = "GemRB's demo game, co-op: a deterministic server and GemRB as eac
 # server needs about 25 MiB for the demo. A full game needs more (see platforms/wasm/README.md).
 memory_max_mb = 256
 graphics = "fb2d"
-inputs = ["gamepad"]
+# the mouse, the keyboard and touch as themselves (SPEC §7.3, §7.3a: "keyboard" gives the client the
+# physical keys instead of keys-as-pad, "touch" hides a touch front end's on-screen pad); the pad
+# stays (controller mode, fork/CONTROLLER.md)
+inputs = ["gamepad", "pointer", "keyboard", "touch"]
 # one rate for the server's ticks and the clients' updates: the simulation's 15 Hz
 # (server: ValhallaTicksPerSimTick = 1); clients draw at the display's rate in between
 tick_hz = 15

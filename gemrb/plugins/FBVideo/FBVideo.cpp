@@ -433,6 +433,13 @@ private:
 		return scratch ? GEM_OK : GEM_ERROR;
 	}
 
+	bool ResizeDriverDisplay() override
+	{
+		if (screenSize.w <= 0 || screenSize.h <= 0 || screenSize.w > 8192 || screenSize.h > 8192) return false;
+		scratch = CreateBuffer(Region(Point(), screenSize), BufferFormat::DISPLAY_ALPHA);
+		return scratch != nullptr;
+	}
+
 	FBBuffer& Current() const
 	{
 		assert(drawingBuffer);

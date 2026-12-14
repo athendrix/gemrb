@@ -451,7 +451,15 @@ void GameControl::WillDraw(const Region& /*drawFrame*/, const Region& /*clip*/)
 		vpVector.reset();
 	}
 
-	if (!vpVector.IsZero() && MoveViewportTo(viewport.origin + vpVector, false)) {
+	// a jump to the star when centring on it; otherwise as far as the time since the last frame goes
+	const bool centring = screenFlags.Test(ScreenFlags::AlwaysCenter) && update_scripts;
+	Point step = centring ? vpVector : TimedScrollStep();
+	if (!vpVector.IsZero() && !step.IsZero()) {
+		scrollMoved = MoveViewportTo(viewport.origin + step, false);
+	} else if (vpVector.IsZero()) {
+		scrollMoved = false;
+	}
+	if (!vpVector.IsZero() && scrollMoved) {
 		if ((Flags() & IgnoreEvents) == 0 && !scrollKeysActive && core->GetMouseScrollSpeed() && !screenFlags.Test(ScreenFlags::AlwaysCenter)) {
 			orient_t orient = GetOrient(Point(), vpVector);
 			// set these cursors on game window so they are universal
@@ -1734,6 +1742,25 @@ bool GameControl::OnGlobalMouseMove(const Event& e)
 	}
 
 	return true;
+}
+
+Point GameControl::TimedScrollStep()
+{
+	const tick_t now = GetMilliseconds();
+	// at most a tenth of a second at once: a stalled frame does not throw the view across the map
+	const tick_t elapsed = lastScrollTime ? std::min<tick_t>(now - lastScrollTime, 100) : 0;
+	lastScrollTime = now;
+	if (vpVector.IsZero()) {
+		scrollRemainderX = scrollRemainderY = 0;
+		return Point();
+	}
+	const float_t frames = float_t(elapsed) * float_t(std::max(core->GetScrollFrameRate(), 1)) / 1000;
+	scrollRemainderX += float_t(vpVector.x) * frames;
+	scrollRemainderY += float_t(vpVector.y) * frames;
+	const Point step { int(scrollRemainderX), int(scrollRemainderY) };
+	scrollRemainderX -= float_t(step.x);
+	scrollRemainderY -= float_t(step.y);
+	return step;
 }
 
 void GameControl::MoveViewportUnlockedTo(Point p, bool center)

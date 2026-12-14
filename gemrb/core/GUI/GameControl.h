@@ -66,6 +66,13 @@ private:
 	int lastCursor = 0;
 	Point vpVector;
 	int numScrollCursor = 0;
+	// edge and key scrolling move by vpVector per frame at the scroll frame rate, i.e. by time
+	// (Interface::GetScrollFrameRate), so a faster or slower display scrolls equally far
+	tick_t lastScrollTime = 0;
+	float_t scrollRemainderX = 0;
+	float_t scrollRemainderY = 0;
+	bool scrollMoved = false;
+	Point TimedScrollStep();
 	EnumBitset<ScreenFlags> screenFlags { ScreenFlags::CenterOnActor };
 	// Scroll direction bits: LEFT=1, RIGHT=2, UP=4, DOWN=8
 	// Pairs: LEFT<->RIGHT (bits 0,1) and UP<->DOWN (bits 2,3)

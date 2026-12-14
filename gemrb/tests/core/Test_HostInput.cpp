@@ -5,6 +5,8 @@
 // HostInputMapper (fork/CLIENT.md, M5): device states in, the GUI's events out, as the SDL
 // drivers make them; and the framebuffer driver's pixel helpers (plugins/FBVideo/Blitter.h).
 
+#include "Palette.h"
+
 #include "../../plugins/FBVideo/Blitter.h"
 #include "GUI/EventMgr.h"
 #include "Input/HostInput.h"
@@ -347,4 +349,76 @@ TEST(FBBlitter, HalfTransparentPalettedMatchesGeneric)
 	}
 }
 
+// the SDL drivers' ShadePalette (plugins/SDLVideo/SDLSurfaceSprite2D.cpp), transcribed: the
+// reference the framebuffer driver's colour tables are checked against
+static void ReferenceShade(const Palette& pal, BlitFlags flags, const Color& tint, Color* out)
+{
+	for (size_t i = 0; i < 256; ++i) {
+		Color c = pal.GetColorAt(i);
+		if (flags & BlitFlags::COLOR_MOD) ShaderTint(tint, c);
+		if (flags & BlitFlags::ALPHA_MOD) c.a = tint.a;
+		if (flags & BlitFlags::GREY) {
+			ShaderGreyscale(c);
+		} else if (flags & BlitFlags::SEPIA) {
+			ShaderSepia(c);
+		}
+		out[i] = c;
+	}
+}
+
+TEST(FBBlitter, ShadedPaletteMatchesTheSDLDriver)
+{
+	// an actor's palette: key 0, the shadow at half alpha, gradients, a few EE alpha entries
+	Palette::Colors colors;
+	uint32_t seed = 7;
+	for (size_t i = 0; i < colors.size(); ++i) {
+		seed = seed * 1103515245 + 12345;
+		colors[i] = Color(uint8_t(seed >> 8), uint8_t(seed >> 16), uint8_t(seed >> 24), i % 37 == 5 ? uint8_t(seed) | 1 : 255);
+	}
+	colors[0] = Color(0, 255, 0, 255);
+	colors[1] = Color(0, 0, 0, 128);
+	const Palette pal(colors.cbegin(), colors.cend());
+	const Color tints[] = { Color(255, 255, 255, 255), Color(128, 96, 200, 255), Color(255, 255, 255, 96), Color(30, 60, 90, 160) };
+	const BlitFlags shades[] = { BlitFlags::NONE, BlitFlags::COLOR_MOD, BlitFlags::COLOR_MOD | BlitFlags::ALPHA_MOD, BlitFlags::GREY,
+				     BlitFlags::SEPIA | BlitFlags::COLOR_MOD, BlitFlags::GREY | BlitFlags::SEPIA | BlitFlags::ALPHA_MOD };
+	// a 16x16 sprite of every index over a striped background, blended as the game blits actors
+	uint8_t sprite[256];
+	for (int i = 0; i < 256; ++i) {
+		sprite[i] = uint8_t(i);
+	}
+	for (const Color& tint : tints) {
+		for (BlitFlags shade : shades) {
+			uint32_t lut[256];
+			BuildColors(pal, shade, tint, 0, lut);
+			Color ref[256];
+			ReferenceShade(pal, shade, tint, ref);
+			EXPECT_EQ(lut[0], 0u);
+			for (int i = 1; i < 256; ++i) {
+				EXPECT_EQ(lut[i], Pack(ref[i])) << i << " flags " << uint32_t(shade);
+			}
+
+			SpriteSource src;
+			src.pixels8 = sprite;
+			src.lut = lut;
+			src.pitch = 16;
+			src.w = 16;
+			src.h = 16;
+			src.rect = Region(0, 0, 16, 16);
+			BlitState st;
+			st.flags = BlitFlags::BLENDED | shade;
+			std::vector<uint32_t> frame(256);
+			for (size_t i = 0; i < frame.size(); ++i) {
+				frame[i] = i & 16 ? 0xFF102030 : 0xFFC0B0A0;
+			}
+			const std::vector<uint32_t> background = frame;
+			const Region all(0, 0, 16, 16);
+			Blit(Surface { frame.data(), 16, 16, 16 }, all, all, src, st, tint);
+			for (int i = 0; i < 256; ++i) {
+				// SDL: the key untouched, everything else blended with its alpha
+				const uint32_t want = i == 0 ? background[i] : BlendOver(Pack(ref[i]), background[i], ref[i].a);
+				EXPECT_EQ(frame[size_t(i)], want) << i << " flags " << uint32_t(shade);
+			}
+		}
+	}
+}
 }

@@ -1,0 +1,400 @@
+// SPDX-FileCopyrightText: 2026 Contributors to the GemRB project <https://gemrb.org>
+//
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+// gemrb-valhalla-client-host (fork/CLIENT.md, M5): client.wasm's own exports
+// (ValhallaClientExports.cpp: valhalla_init, valhalla_update, valhalla_render) built natively and
+// driven by a scripted Valhalla host, so the module's display, pointer and frame handling can be
+// tested and profiled without wasm:
+//
+// - the host's files are a ROM folder (--rom: manifest.toml, client/gemrb.cfg), its views and
+//   events a recorded session (--views, gemrb-server --dump-views);
+// - init sees the manifest's logical_size, as Valhalla's hosts give it (the window's size comes
+//   with the first render); renders see --display, which can change (--resize-at);
+// - the seat's pointer is scripted in safe-area units (--pointer), as the host measures it on the
+//   presented frame (Valhalla's touch::map_point);
+// - it reports what a test checks: the presented frame's size, where the GUI sees the mouse, the
+//   open windows' frames against the screen, the game's viewport over time.
+
+#include "Interface.h"
+#include "ValhallaDisplay.h"
+#include "ValhallaServer.h"
+
+#include "GUI/EventMgr.h"
+#include "GUI/GUIScriptInterface.h"
+#include "GUI/GameControl.h"
+#include "GUI/Window.h"
+#include "GUI/WindowManager.h"
+#include "Video/Video.h"
+
+#include <algorithm>
+#include <chrono>
+#include <clocale>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <deque>
+#include <fstream>
+#include <iterator>
+#include <string>
+#include <unistd.h>
+#include <vector>
+
+using namespace GemRB;
+
+extern "C"
+{
+	void valhalla_init(void);
+	void valhalla_update(void);
+	void valhalla_render(void);
+}
+
+namespace {
+
+struct Record {
+	uint32_t tick = 0;
+	std::vector<uint8_t> view;
+	std::vector<std::vector<uint8_t>> events;
+};
+
+struct PointerAt {
+	unsigned long update = 0;
+	double x = 0;
+	double y = 0;
+	uint8_t buttons = 0;
+};
+
+struct ResizeAt {
+	unsigned long render = 0;
+	Size size;
+};
+
+struct Host {
+	std::string rom;
+	std::vector<Record> records;
+	size_t current = 0; // the record whose view is the latest
+	std::deque<std::vector<uint8_t>> events;
+	Size display; // what display_size gives now
+	std::vector<uint32_t> frame;
+	Size presented;
+	unsigned long presents = 0;
+	bool hasPointer = false;
+	PointerAt pointer;
+	unsigned long commands = 0;
+};
+
+Host host;
+
+bool ReadDump(const std::string& path, std::vector<Record>& records)
+{
+	std::ifstream in(path, std::ios::binary);
+	const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+	size_t at = 0;
+	const auto u32 = [&](uint32_t& v) {
+		if (bytes.size() - at < 4) return false;
+		v = uint32_t(bytes[at]) | uint32_t(bytes[at + 1]) << 8 | uint32_t(bytes[at + 2]) << 16 | uint32_t(bytes[at + 3]) << 24;
+		at += 4;
+		return true;
+	};
+	const auto take = [&](uint32_t n, size_t limit, std::vector<uint8_t>& out) {
+		if (n > limit || bytes.size() - at < n) return false;
+		out.assign(bytes.begin() + std::ptrdiff_t(at), bytes.begin() + std::ptrdiff_t(at + n));
+		at += n;
+		return true;
+	};
+	if (bytes.size() < 4 || std::string(bytes.begin(), bytes.begin() + 4) != "GVD1") return false;
+	at = 4;
+	while (at < bytes.size()) {
+		Record record;
+		uint32_t size = 0;
+		uint32_t count = 0;
+		if (!u32(record.tick) || !u32(size) || !take(size, Valhalla::MaxViewSize, record.view) || !u32(count) || count > 4096) return false;
+		record.events.resize(count);
+		for (auto& event : record.events) {
+			if (!u32(size) || !take(size, Valhalla::MaxEventSize, event)) return false;
+		}
+		records.push_back(std::move(record));
+	}
+	return true;
+}
+
+bool ReadAsset(const char* path, size_t length, std::vector<char>& out)
+{
+	const std::string name(path, length);
+	if (name.empty() || name.find("..") != std::string::npos || name[0] == '/') return false;
+	std::ifstream in(host.rom + "/" + name, std::ios::binary);
+	if (!in) return false;
+	out.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+	return true;
+}
+
+bool ParseSize(const std::string& s, Size& out)
+{
+	int w = 0;
+	int h = 0;
+	if (sscanf(s.c_str(), "%dx%d", &w, &h) != 2 || w <= 0 || h <= 0 || w > 8192 || h > 8192) return false;
+	out = Size(w, h);
+	return true;
+}
+
+void WritePPM(const std::string& path)
+{
+	FILE* f = fopen(path.c_str(), "wb");
+	if (!f) return;
+	fprintf(f, "P6\n%d %d\n255\n", host.presented.w, host.presented.h);
+	for (uint32_t px : host.frame) {
+		const unsigned char rgb[3] = { uint8_t(px), uint8_t(px >> 8), uint8_t(px >> 16) };
+		fwrite(rgb, 1, 3, f);
+	}
+	fclose(f);
+}
+
+void Put16(uint8_t* at, int v)
+{
+	at[0] = uint8_t(v);
+	at[1] = uint8_t(v >> 8);
+}
+
+}
+
+// the client's imports (Valhalla guest/sdk-c/valhalla.h), as a host gives them; declared by
+// ValhallaClientExports.cpp, which uses them
+#pragma GCC diagnostic ignored "-Wmissing-declarations"
+extern "C"
+{
+	void vh_log(const char* text, size_t length)
+	{
+		fprintf(stderr, "[rom] %.*s\n", int(length), text);
+	}
+	int32_t vh_asset_size(const char* path, size_t length)
+	{
+		std::vector<char> data;
+		return ReadAsset(path, length, data) ? int32_t(data.size()) : -1;
+	}
+	int32_t vh_asset_read(const char* path, size_t length, void* dst, size_t cap)
+	{
+		std::vector<char> data;
+		if (!ReadAsset(path, length, data)) return -1;
+		memcpy(dst, data.data(), std::min(cap, data.size()));
+		return int32_t(data.size());
+	}
+	int32_t vh_session_player(void)
+	{
+		return 0;
+	}
+	void vh_command_send(const void*, size_t)
+	{
+		++host.commands;
+	}
+	int32_t vh_view_read(void* dst, size_t cap)
+	{
+		if (host.records.empty()) return 0;
+		const std::vector<uint8_t>& view = host.records[host.current].view;
+		memcpy(dst, view.data(), std::min(cap, view.size()));
+		return int32_t(view.size());
+	}
+	int64_t vh_view_tick(void)
+	{
+		return host.records.empty() ? -1 : int64_t(host.records[host.current].tick);
+	}
+	int32_t vh_event_recv(void* dst, size_t cap)
+	{
+		if (host.events.empty()) return 0;
+		const std::vector<uint8_t> event = std::move(host.events.front());
+		host.events.pop_front();
+		memcpy(dst, event.data(), std::min(cap, event.size()));
+		return int32_t(event.size());
+	}
+	int32_t vh_display_size(uint32_t* w, uint32_t* h)
+	{
+		*w = uint32_t(host.display.w);
+		*h = uint32_t(host.display.h);
+		return 1;
+	}
+	void vh_fb_present(const void* rgba, uint32_t w, uint32_t h)
+	{
+		host.presented = Size(int(w), int(h));
+		host.frame.assign(static_cast<const uint32_t*>(rgba), static_cast<const uint32_t*>(rgba) + size_t(w) * h);
+		++host.presents;
+	}
+	void vh_scratch(const void*, size_t) {}
+	int32_t vh_input_raw(int32_t, void*)
+	{
+		return 0;
+	}
+	int32_t vh_pointer_raw(int32_t player, void* out16)
+	{
+		if (player != 0 || !host.hasPointer) return 0;
+		uint8_t* out = static_cast<uint8_t*>(out16);
+		memset(out, 0, 16);
+		const double fx = std::floor(host.pointer.x);
+		const double fy = std::floor(host.pointer.y);
+		Put16(out, int(fx));
+		Put16(out + 2, int(fy));
+		out[8] = host.pointer.buttons;
+		out[10] = 1; // over the frame
+		out[11] = uint8_t(std::floor((host.pointer.x - fx) * 256));
+		out[12] = uint8_t(std::floor((host.pointer.y - fy) * 256));
+		return 1;
+	}
+	int32_t vh_keys_raw(int32_t, void*)
+	{
+		return 0;
+	}
+	int32_t vh_touches_raw(void*, int32_t)
+	{
+		return 0;
+	}
+	int32_t vh_audio_stream_track(int32_t, const int16_t*, uint32_t frames)
+	{
+		return int32_t(frames);
+	}
+}
+
+int main(int argc, char* argv[])
+{
+	setlocale(LC_ALL, "C");
+	std::string viewsFile;
+	std::string shot;
+	Size display(1280, 720);
+	std::vector<ResizeAt> resizes;
+	std::vector<PointerAt> pointers;
+	std::vector<unsigned long> viewportAt;
+	unsigned long rendersPerUpdate = 4;
+	unsigned long updates = 0;
+	bool reportWindows = false;
+	bool bench = false;
+	for (int i = 1; i < argc; ++i) {
+		const std::string arg = argv[i];
+		const bool hasValue = i + 1 < argc;
+		bool ok = true;
+		if (arg == "--rom" && hasValue) {
+			host.rom = argv[++i];
+		} else if (arg == "--views" && hasValue) {
+			viewsFile = argv[++i];
+		} else if (arg == "--display" && hasValue) {
+			ok = ParseSize(argv[++i], display);
+		} else if (arg == "--resize-at" && hasValue) {
+			ResizeAt r;
+			const std::string v = argv[++i];
+			const size_t colon = v.find(':');
+			ok = colon != std::string::npos && ParseSize(v.substr(colon + 1), r.size);
+			r.render = std::strtoul(v.c_str(), nullptr, 10);
+			resizes.push_back(r);
+		} else if (arg == "--pointer" && hasValue) {
+			// U:X,Y[,BUTTONS]: from update U on, in safe-area units (fractions allowed)
+			PointerAt p;
+			unsigned int buttons = 0;
+			const int n = sscanf(argv[++i], "%lu:%lf,%lf,%u", &p.update, &p.x, &p.y, &buttons);
+			ok = n >= 3;
+			p.buttons = uint8_t(buttons);
+			pointers.push_back(p);
+		} else if (arg == "--viewport-at" && hasValue) {
+			viewportAt.push_back(std::strtoul(argv[++i], nullptr, 10));
+		} else if (arg == "--renders-per-update" && hasValue) {
+			rendersPerUpdate = std::strtoul(argv[++i], nullptr, 10);
+		} else if (arg == "--updates" && hasValue) {
+			updates = std::strtoul(argv[++i], nullptr, 10);
+		} else if (arg == "--report-windows") {
+			reportWindows = true;
+		} else if (arg == "--bench") {
+			bench = true;
+		} else if (arg == "--shot" && hasValue) {
+			shot = argv[++i];
+		} else {
+			ok = false;
+		}
+		if (!ok) {
+			fprintf(stderr, "usage: gemrb-valhalla-client-host --rom DIR --views FILE [--display WxH] [--resize-at R:WxH]\n"
+					"  [--pointer U:X,Y[,BUTTONS]]... [--viewport-at U]... [--renders-per-update N] [--updates N]\n"
+					"  [--report-windows] [--bench] [--shot FILE.ppm]\n");
+			return 2;
+		}
+	}
+	if (host.rom.empty() || viewsFile.empty() || rendersPerUpdate < 1 || rendersPerUpdate > 100) return 2;
+	if (!ReadDump(viewsFile, host.records) || host.records.empty()) {
+		fprintf(stderr, "gemrb-valhalla-client-host: cannot read %s\n", viewsFile.c_str());
+		return 1;
+	}
+	if (!updates) updates = host.records.size();
+
+	// init sees logical_size (Valhalla's hosts set the window's size before the first render)
+	std::vector<char> manifest;
+	ReadAsset("manifest.toml", 13, manifest);
+	const Valhalla::DisplaySpec spec = Valhalla::ParseManifestDisplay(std::string(manifest.begin(), manifest.end()));
+	host.display = spec.logical;
+	valhalla_init();
+	if (!core) {
+		fprintf(stderr, "gemrb-valhalla-client-host: the engine did not start\n");
+		return 1;
+	}
+	host.display = display;
+
+	unsigned long renders = 0;
+	std::vector<double> renderMs;
+	int status = 0;
+	for (unsigned long u = 1; u <= updates; ++u) {
+		if (u - 1 < host.records.size()) {
+			host.current = u - 1;
+			for (const auto& event : host.records[host.current].events) {
+				host.events.push_back(event);
+			}
+		}
+		for (const PointerAt& p : pointers) {
+			if (p.update == u) {
+				host.pointer = p;
+				host.hasPointer = true;
+			}
+		}
+		valhalla_update();
+		for (unsigned long r = 0; r < rendersPerUpdate; ++r) {
+			for (const ResizeAt& resize : resizes) {
+				if (resize.render == renders) host.display = resize.size;
+			}
+			const auto start = std::chrono::steady_clock::now();
+			valhalla_render();
+			renderMs.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+			++renders;
+		}
+		for (unsigned long at : viewportAt) {
+			const GameControl* gc = core->GetGameControl();
+			if (at == u && gc) printf("viewport %lu %d %d\n", u, gc->Viewport().x, gc->Viewport().y);
+		}
+	}
+
+	const Size screen = VideoDriver ? VideoDriver->GetScreenSize() : Size();
+	printf("display %dx%d screen %dx%d presented %dx%d (%lu frames)\n", host.display.w, host.display.h, screen.w, screen.h,
+	       host.presented.w, host.presented.h, host.presents);
+	const Point mouse = EventMgr::MousePos();
+	printf("mouse %d %d\n", mouse.x, mouse.y);
+	if (reportWindows && core->GetWindowManager()) {
+		const Region whole(Point(), screen);
+		for (const Window* win : core->GetWindowManager()->OpenWindows()) {
+			const Region& f = win->Frame();
+			if (!win->IsVisible()) {
+				printf("window (hidden) at %d,%d %dx%d\n", f.x, f.y, f.w, f.h);
+				continue;
+			}
+			const auto* ref = win->GetScriptingRef();
+			const bool inside = whole.RectInside(f);
+			printf("window %s %lu at %d,%d %dx%d %s\n", ref ? ref->ScriptingGroup().c_str() : "-", ref ? (unsigned long) ref->Id : 0ul,
+			       f.x, f.y, f.w, f.h, inside ? "inside" : "OUTSIDE");
+			if (!inside) status = 3;
+		}
+	}
+	if (bench && !renderMs.empty()) {
+		// the steady frame: the second half of the renders (the game's start is in the first)
+		std::vector<double> late(renderMs.begin() + std::ptrdiff_t(renderMs.size() / 2), renderMs.end());
+		std::sort(late.begin(), late.end());
+		double sum = 0;
+		for (double v : late) {
+			sum += v;
+		}
+		printf("render: mean %.3f ms, median %.3f ms, p95 %.3f ms (%zu late renders of %zu)\n", sum / double(late.size()),
+		       late[late.size() / 2], late[late.size() * 95 / 100], late.size(), renderMs.size());
+	}
+	if (!shot.empty()) WritePPM(shot);
+	fflush(stdout);
+	// as when Valhalla drops the module: no teardown
+	_exit(status);
+}

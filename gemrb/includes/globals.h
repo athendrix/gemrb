@@ -167,15 +167,9 @@ using tick_t = unsigned long; // milliseconds
 GEM_EXPORT void SetPresentationClock(uint64_t microseconds);
 GEM_EXPORT uint64_t GetPresentationClock();
 
-#ifdef __wasi__
+/** The presentation clock if one is set, else the steady clock (milliseconds). Natively too:
+ * the client module's exports also run under a native scripted host (gemrb-valhalla-client-host). */
 GEM_EXPORT tick_t GetMilliseconds();
-#else
-inline tick_t GetMilliseconds()
-{
-	using namespace std::chrono;
-	return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
-}
-#endif
 
 template<typename T>
 T strtosigned(const char* str, char** endptr = nullptr, int base = 0)

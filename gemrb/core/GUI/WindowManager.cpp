@@ -67,6 +67,17 @@ WindowManager::WindowManager(PluginHolder<Video> vid, std::shared_ptr<GUIFactory
 	// TODO: how do we get notified if the Video driver changes size?
 }
 
+bool WindowManager::SetScreenSize(const Size& size)
+{
+	if (!windows.empty() || size.IsInvalid() || video->GetScreenSize() != size) return false;
+	screen = Region(Point(), size);
+	gameWin->SetFrame(screen);
+	// the frame being drawn was dropped with the old size (Video::ResizeDisplay)
+	HUDBuf = video->CreateBuffer(screen, Video::BufferFormat::DISPLAY_ALPHA);
+	video->PushDrawingBuffer(HUDBuf);
+	return true;
+}
+
 void WindowManager::MarkAllDirty() const
 {
 	for (auto& window : windows) {

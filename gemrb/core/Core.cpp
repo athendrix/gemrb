@@ -43,14 +43,12 @@ uint64_t GetPresentationClock()
 	return presentationClock;
 }
 
-#ifdef __wasi__
 tick_t GetMilliseconds()
 {
 	if (presentationClock) return tick_t(presentationClock / 1000);
 	using namespace std::chrono;
 	return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
 }
-#endif
 
 //// Globally used functions
 

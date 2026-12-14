@@ -74,6 +74,18 @@ static AnimRef Ref(const char (&ref)[2])
 	return AnimRef(ref, strnlen(ref, 2));
 }
 
+// a colour stat holds the gradient of the body in its lowest byte and those of the weapon, the
+// shield and the helmet in the next three (CharAnimations::SetupColors); the view carries the
+// body's, which the creature loader also gives the gear (CREImporter), so the gear does not fall
+// back to gradient 0
+static ieDword AllParts(uint8_t gradient)
+{
+	ieDword value = gradient;
+	value |= value << 8;
+	value |= value << 16;
+	return value;
+}
+
 Actor* ClientPresenter::Create(const ViewActor& record, Map& area) const
 {
 	Actor* actor = new Actor();
@@ -84,8 +96,8 @@ Actor* ClientPresenter::Create(const ViewActor& record, Map& area) const
 	actor->BaseStats[IE_ARMOR_TYPE] = record.armourLevel;
 	actor->Modified[IE_ARMOR_TYPE] = record.armourLevel;
 	for (int i = 0; i < 7; ++i) {
-		actor->BaseStats[IE_COLORS + i] = record.colors[i];
-		actor->Modified[IE_COLORS + i] = record.colors[i];
+		actor->BaseStats[IE_COLORS + i] = AllParts(record.colors[i]);
+		actor->Modified[IE_COLORS + i] = AllParts(record.colors[i]);
 	}
 	actor->WeaponRef = Ref(record.weaponRef);
 	actor->ShieldRef = Ref(record.offhandRef);
@@ -121,9 +133,10 @@ void ClientPresenter::Update(Actor& actor, const ViewActor& record) const
 	const AnimRef helmet = Ref(record.helmetRef);
 	bool colors = false;
 	for (int i = 0; i < 7; ++i) {
-		colors = colors || actor.BaseStats[IE_COLORS + i] != record.colors[i];
-		actor.BaseStats[IE_COLORS + i] = record.colors[i];
-		actor.Modified[IE_COLORS + i] = record.colors[i];
+		const ieDword gradient = AllParts(record.colors[i]);
+		colors = colors || actor.BaseStats[IE_COLORS + i] != gradient;
+		actor.BaseStats[IE_COLORS + i] = gradient;
+		actor.Modified[IE_COLORS + i] = gradient;
 	}
 	if (actor.BaseStats[IE_ANIMATION_ID] != record.animation || actor.BaseStats[IE_ARMOR_TYPE] != record.armourLevel) {
 		actor.BaseStats[IE_ARMOR_TYPE] = record.armourLevel;

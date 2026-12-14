@@ -100,6 +100,8 @@ private:
 	virtual void SwapBuffers(VideoBuffers&) = 0;
 	virtual int PollEvents() = 0;
 	virtual int CreateDriverDisplay(const char* title, bool vsync) = 0;
+	/** The display at screenSize again (ResizeDisplay); drivers that cannot keep the old size. */
+	virtual bool ResizeDriverDisplay() { return false; }
 
 	// the actual drawing implementations
 	virtual void DrawRectImp(const Region& rgn, const Color& color, bool fill, BlitFlags flags) = 0;
@@ -118,6 +120,10 @@ public:
 	virtual int Init(void) = 0;
 
 	int CreateDisplay(const Size&, int bpp, bool fullscreen, const char* title, bool vsync);
+	/** A new screen size for a created display, for hosts that learn the size they draw for after
+	 * the engine started (the Valhalla client: fork/CLIENT.md §2). Buffers made for the old size
+	 * stay as they are. False (nothing changed) if the driver cannot resize. */
+	bool ResizeDisplay(const Size&);
 	virtual void SetWindowTitle(const char* title) = 0;
 
 	/** Toggles GemRB between fullscreen and windowed mode. */

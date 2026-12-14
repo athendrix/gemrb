@@ -139,6 +139,12 @@ public:
 	void DrawWindows() const;
 
 	Size ScreenSize() const { return screen.size; }
+	/** Follows a video driver that was resized (Video::ResizeDisplay) before any window was
+	 * loaded: the game window and the HUD take the new size. False while windows are open (their
+	 * positions were made for the old size). */
+	bool SetScreenSize(const Size& size);
+	/** The open windows, front to back (the game window is not one of them). */
+	const WindowList& OpenWindows() const { return windows; }
 
 	Holder<Sprite2D> GetScreenshot(Window* win, unsigned int scaleDownRatio = 0);
 	Holder<Sprite2D> GetScreenshotPreview();

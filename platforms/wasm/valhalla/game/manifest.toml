@@ -33,15 +33,21 @@ memory_mb = 4096
 # framebuffer; the server the areas the party visits
 memory_max_mb = 1024
 graphics = "fb2d"
-inputs = ["gamepad"]
+# the mouse, the keyboard and touch as themselves (SPEC §7.3, §7.3a: "keyboard" gives the client the
+# physical keys instead of keys-as-pad, "touch" hides a touch front end's on-screen pad); the pad
+# stays (controller mode, fork/CONTROLLER.md)
+inputs = ["gamepad", "pointer", "keyboard", "touch"]
 # one rate for the server's ticks and the clients' updates: the simulation's 15 Hz
 tick_hz = 15
 
 [display]
-logical_size = [800, 600]
+# the EE's GUI is laid out for 1024x768 at least (unhardcoded/bg2ee/gemrb.ini MinWidth): smaller
+# windows render 1024x768 and the host scales it down. The client renders at the size the host
+# picks (the window's), so pointers (safe-area units of logical_size) map 1:1 (fork/CLIENT.md §2)
+logical_size = [1024, 768]
 scaling = "adaptive"
 aspect_ratios = "any"
-min_size = [800, 600]
+min_size = [1024, 768]
 max_size = [1920, 1080]
 min_viewport = [800, 600]
 

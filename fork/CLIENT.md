@@ -109,16 +109,31 @@ Consequences:
     were drawn.
   - It is also the native headless renderer (`VideoDriver = fb`), which makes the wasm frame profilable natively
     with callgrind and gives tests pixels without a display.
-- **Display size**: adaptive. At init the client asks `display_size` and picks a screen at least the game's
-  minimum (the demo forces 800×600; BG2 takes the display's aspect at ≥ 640×480, capped at `max_size`); the host
-  fits the presented frame into the display, aspect-correct and centred (SPEC §6.2), and the client maps pointer
-  coordinates (safe-area units) back through the same letterbox. The screen is not resized at run time when the
-  display changes; the host keeps scaling the frame.
+- **Display size**: adaptive. Valhalla's hosts call `display_size` with the window's size only from the first
+  render on (init sees the manifest's `logical_size`), so the client follows the display in every render until
+  the GUI opens its first window: `Valhalla::ScreenForDisplay` (`client/ValhallaDisplay.cpp`) takes the display
+  (divided by `ValhallaPixelScale`, default 1), grows it with its aspect to at least the game's smallest screen
+  (`gemrb.ini` `MinWidth`/`MinHeight`, 1024×768 for the EEs, whose GUI is the 1024×768 window pack below that
+  size) and the manifest's `min_size`, shrinks it to `max_size`, and `Interface::ResizeScreen` resizes the video
+  driver, the window manager and the game window to it. Once windows are open the screen stays and the host
+  scales the frame (live resizing of an open GUI would need every window re-laid out). The host fits the
+  presented frame into the display, aspect-correct and centred (SPEC §6.2); pointers come in safe-area units
+  measured on the presented frame (the manifest's `logical_size`, read from `manifest.toml` through
+  `asset_read`), and `Valhalla::PointerToFrame` inverts the host's mapping for the last presented frame, so a
+  pointer lands on the pixel under it at every display and frame size (tested in `Test_ValhallaDisplay` and
+  `client/display-check.sh`).
+- **Time**: everything drawn between ticks reads the presentation clock (`SetPresentationClock`, natively too),
+  and the edge scroll moves by the scroll speed × the time since the last frame (`GameControl::TimedScrollStep`)
+  instead of once per drawn frame: the launcher draws at the display's rate, which made it several times too
+  fast at 120–240 Hz.
 - **Input** (`core/Input/HostInput`): each update reads the seat's `pointer` (motion, buttons, wheel), `keys`
   (key down/up with GemRB key codes and text for printable keys) and `input` (pad buttons, sticks and triggers
   into the fork's controller mode, CONTROLLER.md, with its layout and radial menu, when `ControllerMode` is on), and
-  the first `touches` finger as the left button when there is no mouse. Everything goes into `EventMgr` as native
-  events; values out of range are clamped or dropped.
+  the first real `touches` finger (not the launcher's mouse-emulated contact) as the left button, before the mouse.
+  Everything goes into `EventMgr` as native events; values out of range are clamped or dropped. The manifests
+  declare `requirements.inputs = ["gamepad", "pointer", "keyboard", "touch"]` (SPEC §7.3): without `"keyboard"`
+  the launcher turns the keys into pad input and `keys` reports no keyboard; `"touch"` hides a touch front end's
+  on-screen pad. The pad keeps driving controller mode either way.
 - **GUI scripts: CPython 3.13 for WASI**, built by `platforms/wasm/build-cpython.sh` as a static `libpython3.13.a`
   (upstream's wasm32-wasip1 configuration: no threads, no dynamic loading, its C modules built in) and linked into `client.wasm`. The
   scripts and a trimmed stdlib (`platforms/wasm/valhalla/stdlib.txt`, 66 modules as `.py`, 3.4 MB) are read from

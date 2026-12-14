@@ -22,10 +22,12 @@
 #include "Interface.h"
 #include "InterfaceConfig.h"
 #include "PresentationClient.h"
+#include "ValhallaDisplay.h"
 #include "ValhallaExports.h" // the import declarations, VALHALLA_IMPORT/EXPORT
 #include "ValhallaServer.h"
 
 #include "Audio/MixerOutput.h"
+#include "GUI/WindowManager.h"
 #include "Input/HostInput.h"
 #include "Logging/Logging.h"
 #include "Strings/StringConversion.h"
@@ -72,12 +74,10 @@ extern "C"
 
 namespace {
 
-// the manifest's display: logical_size is the safe area pointers are measured in, max_size the
-// largest frame fb_present takes (platforms/wasm/valhalla/manifest.toml)
-constexpr int LogicalW = 640;
-constexpr int LogicalH = 480;
-constexpr int MaxW = 1920;
-constexpr int MaxH = 1080;
+// the manifest's [display] when it cannot be read (platforms/wasm/valhalla/manifest.toml);
+// manifest.toml in the ROM is what counts (logical_size: the safe area pointers are measured in;
+// max_size: the largest frame fb_present takes, the scratch frame's size)
+constexpr int MaxFrameSide = 4096;
 // Valhalla's command_max default; the manifest may raise it to 1024
 constexpr size_t CommandMax = 1024;
 // the manifest's [[audio.tracks]]: effects (sounds, ambients, speech) first, then music
@@ -174,7 +174,7 @@ class HostFramebuffer : public FramebufferHost {
 public:
 	uint32_t* FrameStorage(const Size& size) override
 	{
-		if (size.w <= 0 || size.h <= 0 || size.w > MaxW || size.h > MaxH || pixels.empty()) return nullptr;
+		if (size.w <= 0 || size.h <= 0 || size.w > max.w || size.h > max.h || pixels.empty()) return nullptr;
 		return pixels.data();
 	}
 
@@ -187,9 +187,10 @@ public:
 
 	void Present()
 	{
-		if (ready.w <= 0 || ready.h <= 0 || ready.w > MaxW || ready.h > MaxH) return;
+		if (ready.w <= 0 || ready.h <= 0 || ready.w > max.w || ready.h > max.h) return;
 		vh_fb_present(pixels.data(), uint32_t(ready.w), uint32_t(ready.h));
 		presented = true;
+		shown = ready;
 	}
 
 	void PollInput(const Dispatch& dispatch) override
@@ -200,7 +201,9 @@ public:
 
 	std::vector<uint32_t> pixels;
 	HostInputMapper mapper;
+	Size max { 1920, 1080 }; // the scratch frame (the manifest's max_size)
 	Size ready;
+	Size shown; // the last frame presented: the host measures pointers on it
 	bool rendering = false;
 	bool presented = false;
 };
@@ -210,6 +213,9 @@ struct ClientState {
 	ValhallaPlay* play = nullptr; // owned by the engine
 	HostFramebuffer frame;
 	Size screen; // the engine's screen
+	Valhalla::DisplaySpec display; // the manifest's [display]
+	int pixelScale = 1; // ValhallaPixelScale: engine pixels are this many render pixels
+	Size displayLogged; // the last display size that could not be followed (logged once)
 	std::vector<uint8_t> viewBuffer = std::vector<uint8_t>(Valhalla::MaxViewSize);
 	std::vector<uint8_t> eventBuffer = std::vector<uint8_t>(Valhalla::MaxEventSize);
 	int64_t lastViewTick = -1;
@@ -288,42 +294,60 @@ void ReadConfig(InterfaceConfig& settings)
 	}
 }
 
-// The engine's screen for a display: whole display pixels per engine pixel (vh_pixel_frame), at
-// least 640x480 and at most max_size; the host scales the frame to the display.
-Size ScreenFor(uint32_t w, uint32_t h)
+// The ROM's [display] (manifest.toml at the ROM's root, which a client may read).
+Valhalla::DisplaySpec ReadDisplaySpec()
 {
-	if (w == 0 || h == 0 || w > 16384 || h > 16384) return Size(LogicalW, LogicalH);
-	const uint32_t k = std::max(1u, std::min(w / LogicalW, h / LogicalH));
-	const int fw = int(Clamp<uint32_t>(w / k, LogicalW, MaxW));
-	const int fh = int(Clamp<uint32_t>(h / k, LogicalH, MaxH));
-	return Size(fw, fh);
+	static const char path[] = "manifest.toml";
+	const int32_t size = vh_asset_size(path, sizeof(path) - 1);
+	if (size <= 0 || size > ValhallaMaxConfigSize) return Valhalla::DisplaySpec();
+	std::string text(size_t(size), '\0');
+	if (vh_asset_read(path, sizeof(path) - 1, &text[0], text.size()) != size) return Valhalla::DisplaySpec();
+	Valhalla::DisplaySpec spec = Valhalla::ParseManifestDisplay(text);
+	spec.max.w = std::min(spec.max.w, MaxFrameSide);
+	spec.max.h = std::min(spec.max.h, MaxFrameSide);
+	return spec;
 }
 
-// Valhalla's pointer (safe-area units and 1/256ths) in engine screen pixels: the safe area sits
-// centred in the display, and the host shows the engine's screen fitted into the display,
-// aspect-correct and centred (SPEC §6.2), so a game's larger minimum size (the demo's 800x600)
-// is pillarboxed or letterboxed.
-Point PointerToScreen(int16_t x, int16_t y, uint8_t xf, uint8_t yf, const Size& screen)
+Size DisplaySize()
 {
-	uint32_t dw = 0;
-	uint32_t dh = 0;
-	vh_display_size(&dw, &dh);
-	if (dw == 0 || dh == 0 || dw > 16384 || dh > 16384) {
-		dw = uint32_t(screen.w);
-		dh = uint32_t(screen.h);
+	uint32_t w = 0;
+	uint32_t h = 0;
+	vh_display_size(&w, &h);
+	if (w == 0 || h == 0 || w > 16384 || h > 16384) return Size();
+	return Size(int(w), int(h));
+}
+
+// Valhalla's pointer (safe-area units and 1/256ths) in engine screen pixels. The host measures it
+// on the frame this client presented last (SPEC §7.3: the safe area, logical_size, centred and
+// scaled in that frame), whatever the display's size: the host fits the frame into the display.
+Point PointerToScreen(const ClientState& state, int16_t x, int16_t y, uint8_t xf, uint8_t yf)
+{
+	const Size& shown = state.frame.shown.IsInvalid() ? state.screen : state.frame.shown;
+	Point p = Valhalla::PointerToFrame(x, y, xf, yf, shown, state.display.logical);
+	if (shown != state.screen && !state.screen.IsInvalid()) {
+		// the screen changed since that frame (a resize before the GUI started)
+		p.x = int(int64_t(p.x) * state.screen.w / shown.w);
+		p.y = int(int64_t(p.y) * state.screen.h / shown.h);
 	}
-	if (screen.w <= 0 || screen.h <= 0) return Point();
-	const double scale = std::min(double(dw) / LogicalW, double(dh) / LogicalH);
-	const double ox = (double(dw) - LogicalW * scale) * 0.5;
-	const double oy = (double(dh) - LogicalH * scale) * 0.5;
-	const double fx = ox + (double(x) + double(xf) / 256.0) * scale;
-	const double fy = oy + (double(y) + double(yf) / 256.0) * scale;
-	const double fit = std::min(double(dw) / double(screen.w), double(dh) / double(screen.h));
-	const double sx = (double(dw) - double(screen.w) * fit) * 0.5;
-	const double sy = (double(dh) - double(screen.h) * fit) * 0.5;
-	const double px = (fx - sx) / fit;
-	const double py = (fy - sy) / fit;
-	return Point(int(Clamp(px, -1.0, double(screen.w))), int(Clamp(py, -1.0, double(screen.h))));
+	return p;
+}
+
+// Before the GUI's first window the engine's screen follows the display (the host learns the
+// window's size only after init: init sees logical_size); later the host scales the frame.
+void FollowDisplay(ClientState& state)
+{
+	if (!VideoDriver || !core) return;
+	const Size display = DisplaySize();
+	if (display.IsInvalid()) return;
+	const Size want = Valhalla::ScreenForDisplay(display, state.display, core->MinScreenSize(), state.pixelScale);
+	if (want == state.screen) return;
+	if (core->ResizeScreen(want)) {
+		state.screen = VideoDriver->GetScreenSize();
+		HostLog(fmt::format("screen {}x{} for a {}x{} display", state.screen.w, state.screen.h, display.w, display.h));
+	} else if (display != state.displayLogged) {
+		state.displayLogged = display;
+		HostLog(fmt::format("the display is {}x{}; the game keeps its {}x{} screen (the host scales it)", display.w, display.h, state.screen.w, state.screen.h));
+	}
 }
 
 // This tick's audio from the mixer driver onto the host's two tracks (and a lead at the start).
@@ -365,32 +389,39 @@ void ReadInput(ClientState& state)
 		input.lt = pad[12];
 		input.rt = pad[13];
 	}
+	// vh_touch: u16 id, u8 phase (1 down, 2 move, 3 up, 4 cancel), u8 flags, i16 x, y, u8 x_frac, y_frac;
+	// a real finger (flags bit 1 clear: not the mouse's emulated contact) is the left button, before
+	// the mouse: a touch laptop or a Steam Deck has both
+	constexpr int32_t MaxTouches = 10;
+	std::array<uint8_t, 16 * MaxTouches> touches {};
+	const int32_t active = std::min(vh_touches_raw(touches.data(), MaxTouches), MaxTouches);
+	const uint8_t* finger = nullptr;
+	for (int32_t i = 0; i < active; ++i) {
+		if ((touches[size_t(i) * 16 + 3] & 2) == 0) {
+			finger = &touches[size_t(i) * 16];
+			break;
+		}
+	}
 	// vh_pointer: i16 x, y, dx, dy, u8 buttons, i8 wheel, u8 flags, u8 x_frac, y_frac
 	std::array<uint8_t, 16> pointer {};
-	input.pointer = vh_pointer_raw(0, pointer.data()) == 1;
-	if (input.pointer) {
-		input.position = PointerToScreen(ReadI16(&pointer[0]), ReadI16(&pointer[2]), pointer[11], pointer[12], state.screen);
+	const bool mouse = vh_pointer_raw(0, pointer.data()) == 1;
+	if (finger) {
+		const uint8_t phase = finger[2];
+		state.touchAt = PointerToScreen(state, ReadI16(&finger[4]), ReadI16(&finger[6]), finger[8], finger[9]);
+		input.pointer = true;
+		input.position = state.touchAt;
+		input.mouseButtons = (phase == 1 || phase == 2) ? 1 : 0;
+		state.touching = input.mouseButtons != 0;
+	} else if (state.touching) {
+		// the finger left without an up phase: release where it was
+		input.pointer = true;
+		input.position = state.touchAt;
+		state.touching = false;
+	} else if (mouse) {
+		input.pointer = true;
+		input.position = PointerToScreen(state, ReadI16(&pointer[0]), ReadI16(&pointer[2]), pointer[11], pointer[12]);
 		input.mouseButtons = pointer[8] & 7;
 		input.wheel = int8_t(pointer[9]);
-	}
-	if (!input.pointer) {
-		// vh_touch: u16 id, u8 phase (1 down, 2 move, 3 up, 4 cancel), u8 flags, i16 x, y, u8 x_frac, y_frac
-		constexpr int32_t MaxTouches = 10;
-		std::array<uint8_t, 16 * MaxTouches> touches {};
-		const int32_t active = vh_touches_raw(touches.data(), MaxTouches);
-		if (active > 0) {
-			const uint8_t phase = touches[2];
-			state.touchAt = PointerToScreen(ReadI16(&touches[4]), ReadI16(&touches[6]), touches[8], touches[9], state.screen);
-			input.pointer = true;
-			input.position = state.touchAt;
-			input.mouseButtons = (phase == 1 || phase == 2) ? 1 : 0;
-			state.touching = input.mouseButtons != 0;
-		} else if (state.touching) {
-			// the finger left without an up phase: release where it was
-			input.pointer = true;
-			input.position = state.touchAt;
-			state.touching = false;
-		}
 	}
 	input.keyboard = vh_keys_raw(0, input.keys.data()) == 1;
 	state.frame.mapper.SetState(input);
@@ -416,6 +447,10 @@ static void JoinSavedGame(std::string folder, const std::string& master)
 
 extern "C"
 {
+	void valhalla_init(void);
+	void valhalla_update(void);
+	void valhalla_render(void);
+
 	VALHALLA_EXPORT(valhalla_init)
 	void valhalla_init(void)
 	{
@@ -425,12 +460,10 @@ extern "C"
 		AddLogWriter(std::make_shared<HostLogWriter>(ERROR));
 
 		// the frame: as large as the manifest allows, render-private (scratch)
-		state.frame.pixels.assign(size_t(MaxW) * size_t(MaxH), 0);
+		state.display = ReadDisplaySpec();
+		state.frame.max = state.display.max;
+		state.frame.pixels.assign(size_t(state.display.max.w) * size_t(state.display.max.h), 0);
 		vh_scratch(state.frame.pixels.data(), state.frame.pixels.size() * sizeof(uint32_t));
-		uint32_t dw = 0;
-		uint32_t dh = 0;
-		vh_display_size(&dw, &dh);
-		state.screen = ScreenFor(dw, dh);
 
 		// the ROM's layout (platforms/wasm/valhalla): game data, GemRB's data, nothing writable
 		InterfaceConfig settings;
@@ -441,6 +474,12 @@ extern "C"
 		settings.Set("SavePath", "/cache");
 		settings.Set("CacheInMemory", "1");
 		ReadConfig(settings);
+		if (const std::string* scale = settings.Get("ValhallaPixelScale")) {
+			state.pixelScale = Clamp<int>(std::atoi(scale->c_str()), 1, 8);
+		}
+		// the display init sees (often logical_size: the host learns the window's size later, and
+		// the screen follows it in the first renders, FollowDisplay)
+		state.screen = Valhalla::ScreenForDisplay(DisplaySize(), state.display, Size(), state.pixelScale);
 		// what only this module decides
 		settings.Set("VideoDriver", "fb");
 		settings.Set("AudioDriver", "mixer");
@@ -449,6 +488,8 @@ extern "C"
 		settings.Set("Fullscreen", "0");
 		settings.Set("CapFPS", "0");
 		settings.Set("UseAsLibrary", "0");
+		// the mirror never pathfinds for the simulation, and the module has no threads
+		settings.Set("PathfinderThreadsCount", "0");
 		unsigned long tickHz = 15;
 		if (const std::string* hz = settings.Get("ValhallaTickHz")) {
 			tickHz = Clamp<unsigned long>(std::strtoul(hz->c_str(), nullptr, 10), 1, 1000);
@@ -459,9 +500,11 @@ extern "C"
 		}
 		// CPython's standard library subset in the ROM (platforms/wasm/valhalla/pack-rom.sh);
 		// nothing is written back to the read-only ROM
+#ifdef __wasm__
 		setenv("PYTHONHOME", "/python", 1);
 		setenv("PYTHONDONTWRITEBYTECODE", "1", 1);
 		setenv("PYTHONNOUSERSITE", "1", 1);
+#endif
 
 		// a game started from a save (fork/VALHALLA.md, "A real game"): the server loads
 		// ValhallaLoadSave, a save folder <SavePath>/<save dir>/<slot>; this client loads the same
@@ -548,6 +591,7 @@ extern "C"
 		SetPresentationClock(state.shown);
 		++state.rendersSinceUpdate;
 
+		FollowDisplay(state);
 		state.frame.rendering = true;
 		state.frame.presented = false;
 		bool more = state.engine->RunFrame();

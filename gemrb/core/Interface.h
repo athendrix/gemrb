@@ -374,6 +374,8 @@ private:
 	// fork: the main loop's state between frames (RunFrame) and a movie that is playing
 	struct FrameLoop;
 	std::unique_ptr<FrameLoop> frameLoop;
+	Size minScreenSize { 800, 600 };
+	int scrollFrameRate = 60;
 	bool frameDriven = false;
 	struct MovieInProgress {
 		ResRef ref;
@@ -633,6 +635,9 @@ public:
 	Store* SetCurrentStore(const ResRef& resName, ieDword owner);
 	void SetMouseScrollSpeed(int speed);
 	int GetMouseScrollSpeed() const;
+	/** The frame rate the scroll speeds are per frame at (the display's, or CapFPS): the map
+	 * scrolls by speed * this per second, whatever the real frame rate (GameControl). */
+	int GetScrollFrameRate() const { return scrollFrameRate; }
 
 	/** returns the first selected PC, if forced is set, then it returns
 	first PC if none was selected */
@@ -817,6 +822,13 @@ public:
 	/** Movies play over the following frames instead of blocking (hosts without a blocking loop). */
 	void SetFrameDriven(bool set) { frameDriven = set; }
 	bool FrameDriven() const { return frameDriven; }
+	/** The game's smallest screen (gemrb.ini MinWidth/MinHeight). */
+	const Size& MinScreenSize() const { return minScreenSize; }
+	/** A new screen size (at least MinScreenSize) before the GUI loaded its first window: for
+	 * hosts that learn the size they draw for after the engine started (the Valhalla client,
+	 * fork/CLIENT.md §2). False, nothing changed, once windows are open or if the video driver
+	 * cannot resize. */
+	bool ResizeScreen(Size size);
 	/** returns true if the game is paused */
 	bool IsFreezed() const;
 	void AskAndExit();
