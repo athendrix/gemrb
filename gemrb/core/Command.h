@@ -242,9 +242,9 @@ enum class CommandVerb : uint8_t {
 	 * slot ints[1] (GUISAVE.QuickSavePressed: 1, Throne of Bhaal 4); ints[0] = 0 a named save,
 	 * text its name, replacing the save whose SaveID is ints[1] (0: a new one). Any seat.
 	 */
-	SaveGame = 46,
+	SaveGame = 47,
 	/** Load the save folder text (its folder name, e.g. 000000001-Quick-Save) for everyone. Any seat. */
-	LoadGame = 47,
+	LoadGame = 48,
 
 	Count
 };

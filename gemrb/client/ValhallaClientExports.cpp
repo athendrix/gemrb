@@ -256,7 +256,7 @@ private:
 			sizes.push_back(event.total);
 			current.files.emplace_back(event.resource, std::vector<uint8_t>());
 			current.files.back().second.reserve(event.total);
-		} else if (current.files.empty() || index + 1 != current.files.size() || offset != current.files.back().second.size()) {
+		} else if (current.files.empty() || size_t(index) + 1 != current.files.size() || offset != current.files.back().second.size()) {
 			receiving = false; // out of order
 			return;
 		}
