@@ -373,6 +373,80 @@ Holder<SaveGame> SaveGameIterator::OpenFolder(const path_t& folder)
 	return MakeHolder<SaveGame>(folder, savegameName, core->GameNameResRef, std::move(slotname), portraits, savegameNumber);
 }
 
+constexpr const char* SaveGameIterator::LatestMarker; // C++14: odr-used
+
+SaveGameIterator::FolderInfo SaveGameIterator::ReadFolderInfo(const path_t& folder)
+{
+	FolderInfo info;
+	DirectoryIterator dir(folder);
+	if (!dir) return info;
+	dir.SetFlags(DirectoryIterator::Files);
+	const path_t wanted = fmt::format("{}.gam", core->GameNameResRef);
+	path_t gam;
+	do {
+		const path_t& name = dir.GetName();
+		if (name.size() == wanted.size() && stricmp(name.c_str(), wanted.c_str()) == 0) {
+			gam = PathJoin(folder, name);
+			break;
+		}
+	} while (++dir);
+	if (gam.empty()) return info;
+	FileStream str;
+	if (!str.Open(gam) || str.Size() < 0x68) return info;
+	char signature[4] = {};
+	if (str.Read(signature, 4) != 4 || memcmp(signature, "GAME", 4) != 0) return info;
+	str.Seek(0x08, GEM_STREAM_START);
+	str.ReadDword(info.gameTime);
+	str.Seek(0x64, GEM_STREAM_START);
+	str.ReadDword(info.expansion);
+	info.valid = true;
+	return info;
+}
+
+path_t SaveGameIterator::LatestSaveFolder(const path_t& saveDir)
+{
+	DirectoryIterator dir(saveDir);
+	if (!dir) return {};
+	dir.SetFlags(DirectoryIterator::Directories);
+	std::set<path_t> slots;
+	do {
+		const path_t& name = dir.GetName();
+		char savegameName[255];
+		int savegameNumber = 0;
+		if (name.empty() || name[0] == '.') continue;
+		if (sscanf(name.c_str(), SAVEGAME_DIRECTORY_MATCHER, &savegameNumber, savegameName) != 2) continue;
+		slots.insert(name);
+	} while (++dir);
+	if (slots.empty()) return {};
+
+	// the marker: one line, a slot folder's name
+	FileStream marker;
+	if (marker.Open(PathJoin(saveDir, LatestMarker)) && marker.Size() > 0 && marker.Size() < 256) {
+		std::string line;
+		marker.ReadLine(line);
+		while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+		if (slots.count(line) && ReadFolderInfo(PathJoin(saveDir, line)).valid) return PathJoin(saveDir, line);
+	}
+
+	path_t best;
+	ieDword bestTime = 0;
+	for (const path_t& slot : slots) { // in name order: a later one wins a tie
+		const FolderInfo info = ReadFolderInfo(PathJoin(saveDir, slot));
+		if (!info.valid) continue;
+		if (best.empty() || info.gameTime >= bestTime) {
+			best = slot;
+			bestTime = info.gameTime;
+		}
+	}
+	return best.empty() ? path_t() : PathJoin(saveDir, best);
+}
+
+std::string SaveGameIterator::MasterScriptFor(const FolderInfo& info)
+{
+	if (core->config.GameType != "bg2" && core->config.GameType != "bg2ee") return {};
+	return info.expansion == GAME_TOB ? "BALDUR25,WORLDM25" : "BALDUR,WORLDMAP";
+}
+
 void SaveGameIterator::PruneQuickSave(StringView folder) const
 {
 	auto FormatQuickSavePath = [folder](int i) {

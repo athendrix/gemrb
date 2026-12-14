@@ -1,0 +1,20 @@
+
+# pack-engine.sh: the engine rune's [engine] section (SPEC §23.2): `valhalla bind ENGINE GAME_FOLDER`
+# puts the folder's files, unmodified, under server/game
+[engine]
+binder = 1
+id_prefix = "gemrb"
+mount = "server/game"
+# an Infinity Engine game folder: refused early if it is something else
+require = ["chitin.key"]
+# a full BG2:EE install is about 20,000 files and 3 GB, with BIFs of hundreds of MB and movies
+# up to about 1 GB; these leave room for mods and other languages
+max_files = 150000
+max_total_bytes = 34359738368
+max_file_bytes = 4294967296
+overridable = ["players", "memory_mb"]
+
+[engine.max]
+players = 6
+memory_mb = 4096
+

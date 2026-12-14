@@ -182,8 +182,9 @@ namespace Valhalla {
 
 	// --- engine ------------------------------------------------------------------------------
 
-	bool Server::StartEngine(InterfaceConfig settings, uint64_t seed, std::string* error)
+	bool Server::StartEngine(InterfaceConfig settings, uint64_t seed, std::string* error, bool* loadedSave)
 	{
+		if (loadedSave) *loadedSave = false;
 		if (core) {
 			if (error) *error = "the engine is already running";
 			return false;
@@ -212,6 +213,22 @@ namespace Valhalla {
 			Engine().reset();
 			return false;
 		}
+		// ValhallaLoadSave = auto: the newest save under SavePath (the session's save layer and the
+		// game's runes, fork/VALHALLA.md "Saves"); ValhallaMasterScript = auto: the one for that save
+		if (save == "auto") {
+			const path_t saves = PathJoin(core->config.SavePath, "save");
+			save = SaveGameIterator::LatestSaveFolder(saves);
+			if (!save.empty()) {
+				Log(MESSAGE, "Valhalla", "starting from the savegame {}", save);
+			} else if (core->config.GameType != "demo") {
+				// no character generation in a session: a real game needs a save to start from
+				if (error) *error = fmt::format("no savegame to start from in {} (add a save rune or copy one into the save layer, fork/VALHALLA.md \"Saves\")", saves);
+				return false;
+			} // else the demo's new game
+		}
+		if (master == "auto") {
+			master = save.empty() ? std::string() : SaveGameIterator::MasterScriptFor(SaveGameIterator::ReadFolderInfo(save));
+		}
 		if (!master.empty() && !ApplyMasterScript(master, error)) return false;
 		if (!save.empty()) {
 			std::string why;
@@ -222,6 +239,7 @@ namespace Valhalla {
 			}
 			// the loading screen closes as the session starts: the players start playing
 			game->SetPaused(false);
+			if (loadedSave) *loadedSave = true;
 		} else {
 			// the demo: a game loaded and a GameControl started, then unpaused (gemrb-sim's main())
 			auto gamStream = gamedata->GetResourceStream("gem-demo", IE_GAM_CLASS_ID);

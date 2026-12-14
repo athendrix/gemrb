@@ -9,6 +9,7 @@
 
 #include "SaveGame.h"
 
+#include <string>
 #include <vector>
 
 namespace GemRB {
@@ -37,6 +38,28 @@ public:
 	 * number and name come from a "<number>-<name>" folder name if it has one.
 	 */
 	static Holder<SaveGame> OpenFolder(const path_t& folder);
+
+	/** What a session needs to know of a savegame folder without loading it (its GAM's header). */
+	struct FolderInfo {
+		bool valid = false; // a <GameName>.gam with a GAME signature
+		ieDword gameTime = 0; // in game seconds (GAM offset 0x08)
+		ieDword expansion = 0; // GAM offset 0x64 (BG2: 5 is Throne of Bhaal)
+	};
+	static FolderInfo ReadFolderInfo(const path_t& folder);
+	/**
+	 * The savegame a session starts from in saveDir (<SavePath>/<SaveDir>): the slot the file
+	 * LatestMarker names (written by Valhalla::Server when it saves or loads), if it is there; else
+	 * the slot whose game time is furthest on (ties: the last by name). Deterministic: it reads
+	 * only names and the GAMs. Empty if there is none.
+	 */
+	static path_t LatestSaveFolder(const path_t& saveDir);
+	static constexpr const char* LatestMarker = "valhalla-last-save.txt";
+	/**
+	 * The master script and world map(s) the start screen would pick for a save of this game
+	 * ("SCRIPT,WORLDMAP"): BG2's are Throne of Bhaal's for a save of the expansion, Shadows of
+	 * Amn's otherwise; empty for other games (they need none).
+	 */
+	static std::string MasterScriptFor(const FolderInfo& info);
 
 private:
 	bool RescanSaveGames();

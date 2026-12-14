@@ -223,7 +223,7 @@ namespace Valhalla {
 		 * Starts the engine headless and deterministic (what gemrb-sim's main() does): once per
 		 * process. False, with error set, if the engine cannot start.
 		 */
-		static bool StartEngine(InterfaceConfig settings, uint64_t seed, std::string* error);
+		static bool StartEngine(InterfaceConfig settings, uint64_t seed, std::string* error, bool* loadedSave = nullptr);
 		/** core->GlobalScript and the world maps from "SCRIPT,WORLDMAP[,WORLDMAP2]". */
 		static bool ApplyMasterScript(const std::string& list, std::string* error);
 		static void StopEngine();

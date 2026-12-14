@@ -22,6 +22,7 @@
 #include "Interface.h"
 #include "InterfaceConfig.h"
 #include "PresentationClient.h"
+#include "SaveGameIterator.h"
 #include "ValhallaExports.h" // the import declarations, VALHALLA_IMPORT/EXPORT
 #include "ValhallaServer.h"
 
@@ -480,6 +481,15 @@ extern "C"
 			HostLog(std::string("engine start failed: ") + cie.what());
 			state.engine.reset();
 			return;
+		}
+		// auto: the save the server picks (SaveGameIterator::LatestSaveFolder over the same files)
+		if (joinSave == "auto") {
+			const path_t saves = PathJoin(core->config.SavePath, "save");
+			joinSave = SaveGameIterator::LatestSaveFolder(saves);
+			if (joinSave.empty()) HostLog("no savegame in " + saves + " to join");
+		}
+		if (joinMaster == "auto") {
+			joinMaster = joinSave.empty() ? std::string() : SaveGameIterator::MasterScriptFor(SaveGameIterator::ReadFolderInfo(joinSave));
 		}
 		if (!joinSave.empty()) JoinSavedGame(joinSave, joinMaster);
 		auto play = std::make_unique<ValhallaPlay>();

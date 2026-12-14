@@ -174,7 +174,8 @@ namespace Valhalla {
 				ok = false;
 			} else {
 				// engine settings, and ValhallaLoadSave/ValhallaMasterScript (Server::StartEngine)
-				if (key == "ValhallaLoadSave" && !demoPartyGiven) config.demoParty = false;
+				// (auto: decided when the engine looks for a save, below)
+				if (key == "ValhallaLoadSave" && value != "auto" && !demoPartyGiven) config.demoParty = false;
 				config.settings.Set(key, value);
 			}
 			if (!ok) {
@@ -236,10 +237,13 @@ extern "C"
 		EnableFileSourceStats(config.ioStats);
 		std::string error;
 		// one recognisable line: the server then idles, its ticks do nothing
-		if (!Valhalla::Server::StartEngine(config.settings, config.seed, &error)) {
+		bool loadedSave = false;
+		if (!Valhalla::Server::StartEngine(config.settings, config.seed, &error, &loadedSave)) {
 			HostLog("server start failed: " + error);
 			return;
 		}
+		// the game the save holds, not the demo's new party
+		if (loadedSave) config.demoParty = false;
 		if (!TheServer().Start(config, &error)) {
 			HostLog("server start failed: " + error);
 			return;
