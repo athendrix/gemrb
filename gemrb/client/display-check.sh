@@ -10,7 +10,9 @@
 #   game's smallest screen, and stays when the display changes once windows are open;
 # - a pointer in safe-area units lands on the frame pixel the host measured it on;
 # - the open windows lie inside the screen at every size;
-# - edge scrolling moves the view as far per second at 2 and at 8 renders per update.
+# - edge scrolling moves the view as far per second at 2 and at 8 renders per update;
+# - the mirrored party members get their sheets (inventory, spells) from the details, and no
+#   mirror equips a missing fist ("Invalid item equipped").
 # usage: display-check.sh SIM VALHALLA_SMOKE CLIENT_HOST TESTER_CFG MANIFEST WORKDIR
 set -eu
 sim=$1 smoke=$2 host=$3 cfg=$4 manifest=$5 work=$6
@@ -114,6 +116,31 @@ for rpu in 2 8; do
 		fail=1
 	fi
 done
+
+# the party's sheets: the inventory window opened on the details the client imported
+run party --display 800x600 --updates 40 --report-party --python 30:"import GUIINV; GUIINV.OpenInventoryWindow ()" --report-windows
+if grep -q 'Invalid item equipped' "$work/party.err"; then
+	echo "party: a mirror equips an item it does not have"
+	grep 'Invalid item equipped' "$work/party.err" | head -3
+	fail=1
+fi
+for slot in 0 1; do
+	grep -q "^pc $slot id " "$work/party.log" || {
+		echo "party: no sheet for party member $slot"
+		cat "$work/party.log"
+		fail=1
+	}
+done
+# the demo's protagonists carry a ruby (their CHRs' inventory, from the details)
+if [ "$(grep -c '^   items .*:RUBY' "$work/party.log")" -ne 2 ]; then
+	echo "party: the inventories did not come with the details"
+	cat "$work/party.log"
+	fail=1
+fi
+grep -q '^window GUIINV ' "$work/party.log" || {
+	echo "party: the inventory window did not open"
+	fail=1
+}
 
 [ "$fail" = 0 ] && echo "display check: screens, pointers, windows and scrolling as the display asks"
 exit "$fail"

@@ -157,6 +157,8 @@ void Usage()
 		   "                       for N simulation ticks without commands, checking every view and event\n"
 		   "  --seats N            player seats for --play (default 2)\n"
 		   "  --dump-views FILE    with --play: write seat 0's view and events after every tick\n"
+		   "  --exec T:SLOT:ACTION with --play: seat 0 sends the script action for party slot SLOT at\n"
+		   "                       tick T (a trusted seat 0, ValhallaHostSeat=0, may send any action)\n"
 		   "Exit status 0: every checkpoint matches the golden hashes and the views and events are valid.\n");
 }
 
@@ -233,7 +235,13 @@ bool CheckOutputs(Game* game, size_t& rejections)
 }
 
 // --play: the configured game, left to run; what a session's first minutes do without players
-static int Play(unsigned int ticks, int seats, const std::string& dumpFile)
+struct PlayCommand {
+	unsigned int tick = 0;
+	unsigned int slot = 0;
+	std::string action;
+};
+
+static int Play(unsigned int ticks, int seats, const std::string& dumpFile, const std::vector<PlayCommand>& execs)
 {
 	// --dump-views: seat 0's view and events after every tick, gemrb-server's format (GVD1), for
 	// the client's own drivers (gemrb-valhalla-client-host, gemrb-valhalla-client-smoke)
@@ -269,6 +277,12 @@ static int Play(unsigned int ticks, int seats, const std::string& dumpFile)
 		}
 		host.events.clear();
 		host.eventCalls = 0;
+		std::vector<Command> cmds;
+		for (const PlayCommand& exec : execs) {
+			const Actor* pc = exec.tick == tick ? game->GetPC(exec.slot, false) : nullptr;
+			if (pc) cmds.push_back(Command::Action(pc->GetGlobalID(), exec.action));
+		}
+		if (!cmds.empty()) host.input[0] = Serialize(cmds);
 		valhalla_server_tick();
 		if (!CheckOutputs(game, rejections)) ok = false;
 		if (dump.is_open()) {
@@ -310,6 +324,7 @@ int main(int argc, char* argv[])
 	long play = -1;
 	long seats = 2;
 	std::string dumpFile;
+	std::vector<PlayCommand> execs;
 	for (int i = 1; i < argc; ++i) {
 		const std::string arg = argv[i];
 		if ((arg == "-s" || arg == "--set") && i + 1 < argc) {
@@ -326,6 +341,19 @@ int main(int argc, char* argv[])
 			seats = std::strtol(argv[++i], nullptr, 10);
 		} else if (arg == "--dump-views" && i + 1 < argc) {
 			dumpFile = argv[++i];
+		} else if (arg == "--exec" && i + 1 < argc) {
+			PlayCommand exec;
+			const std::string v = argv[++i];
+			const size_t a = v.find(':');
+			const size_t b = a == std::string::npos ? a : v.find(':', a + 1);
+			if (b == std::string::npos) {
+				Usage();
+				return 2;
+			}
+			exec.tick = unsigned(std::strtoul(v.c_str(), nullptr, 10));
+			exec.slot = unsigned(std::strtoul(v.c_str() + a + 1, nullptr, 10));
+			exec.action = v.substr(b + 1);
+			execs.push_back(exec);
 		} else {
 			Usage();
 			return 2;
@@ -336,7 +364,7 @@ int main(int argc, char* argv[])
 			Usage();
 			return 2;
 		}
-		return Play(unsigned(play), int(seats), dumpFile);
+		return Play(unsigned(play), int(seats), dumpFile, execs);
 	}
 	if (scenario != "party" && scenario != "combat") {
 		Usage();

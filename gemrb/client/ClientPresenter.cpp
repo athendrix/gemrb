@@ -92,6 +92,11 @@ Actor* ClientPresenter::Create(const ViewActor& record, Map& area) const
 	actor->AssignGlobalID(record.id);
 	// an empty inventory of the game's shape (the GUI asks for equipped slots)
 	actor->inventory.SetSlotCount(core->GetInventorySize() + 1);
+	// equipping effects are the server's (the modified stats come with the records and details):
+	// entering the area must not apply them (Actor::SetMap), which would equip a fist the mirror
+	// does not have ("Invalid item equipped" for every mirror) or, with one, recompute its stats
+	// before it has its hit points and kill it
+	actor->SetInternalFlag(IF_GOTAREA, BitOp::OR);
 	actor->SetName(ieStrRef(record.name), 0);
 	actor->BaseStats[IE_ARMOR_TYPE] = record.armourLevel;
 	actor->Modified[IE_ARMOR_TYPE] = record.armourLevel;
@@ -412,6 +417,8 @@ void ClientPresenter::Apply(const ClientWorld& world, Game& game)
 
 	game.SetPaused(view.flags & uint8_t(Valhalla::ViewFlag::Paused));
 	game.GameTime = view.gameTime;
+	// the party's gold (the inventory, the stores and the record screen show it)
+	game.PartyGold = view.partyGold;
 }
 
 void ClientPresenter::SyncDoors(Map& area, const ViewArea& record) const
