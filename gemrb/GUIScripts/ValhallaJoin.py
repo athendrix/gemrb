@@ -5,7 +5,8 @@
 # ValhallaJoin.py - a Valhalla session client's start script for a game started from a save
 #
 # The session's server loads the savegame its configuration names (ValhallaLoadSave,
-# fork/VALHALLA.md); there is no character generation in a session. The client loads the same
+# fork/VALHALLA.md), or the one it plays after a new game from its start menu (ValhallaStart.py,
+# "A new game": the server makes the characters and saves the game's start). The client loads the same
 # save locally, so the areas, the GUI and the party it draws are the server's, and then mirrors
 # the server's game (ValhallaPlay::GameEntered). The client module sets the tokens:
 #   ValhallaSave         - the save's folder name, e.g. 000000001-Quick-Save

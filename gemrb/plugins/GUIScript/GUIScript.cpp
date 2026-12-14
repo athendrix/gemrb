@@ -27,6 +27,7 @@
 #include "PythonErrors.h"
 #include "RNG.h"
 #include "SaveGameIterator.h"
+#include "SessionCharGen.h"
 #include "Spell.h"
 #include "TileMap.h"
 #include "Timer.h"
@@ -685,6 +686,304 @@ static PyObject* GemRB_GetSessionSeats(PyObject* /*self*/, PyObject* /*args*/)
 	Py_DECREF(own);
 	PyDict_SetItemString(dict, "Host", queue.sessionSeat == Game::HostSeat ? Py_True : Py_False);
 	return dict;
+}
+
+// --- a new game in a session (fork/VALHALLA.md, "A new game") ------------------------------
+
+static PyObject* SessionText(const std::string& utf8)
+{
+	return PyUnicode_DecodeUTF8(utf8.data(), Py_ssize_t(utf8.size()), "replace");
+}
+
+static void SetDictLong(PyObject* dict, const char* key, long value)
+{
+	PyObject* n = PyLong_FromLong(value);
+	PyDict_SetItemString(dict, key, n);
+	Py_DECREF(n);
+}
+
+static PyObject* SessionCommand(Command cmd)
+{
+	PresentationClient* client = core->GetPresentationClient();
+	if (!client || !client->GetSessionInfo()) return RuntimeError("not in a session");
+	if (!client->SendSessionCommand(cmd)) return RuntimeError("too many session requests at once");
+	Py_RETURN_NONE;
+}
+
+PyDoc_STRVAR(GemRB_GetSessionInfo__doc,
+	     "===== GetSessionInfo =====\n\
+\n\
+**Prototype:** GemRB.GetSessionInfo ()\n\
+\n\
+**Description:** What a session client knows of its session's start (the \n\
+server's Session events; ValhallaStart.py): its phase, the party, the saves \n\
+to continue, this seat's latest ability roll.\n\
+\n\
+**Parameters:** N/A\n\
+\n\
+**Return value:** None outside a session or before the server said anything, \n\
+else a dict: 'Phase' (0 playing, 1 lobby, 2 character creation), 'Campaign' \n\
+(0 none, 1 Shadows of Amn, 2 Throne of Bhaal), 'Seat', 'Host' (True for the \n\
+host's seat), 'PartySize', 'PartyMax', 'Owners' and 'Pending' (seat bit \n\
+masks), 'HasCharacter' (this seat has a party member or one waiting), \n\
+'Saves' (folder names, newest first), 'RollSerial', 'Roll' (6 scores), \n\
+'RollStrExtra', 'RollTotal', 'JoinWaiting', 'Rejection', 'Rejections', \n\
+'Serial' (the session state's)\n\
+\n\
+**See also:** [SessionNewGame](SessionNewGame.md), [SessionSubmitCharacter](SessionSubmitCharacter.md)\n\
+");
+
+static PyObject* GemRB_GetSessionInfo(PyObject* /*self*/, PyObject* /*args*/)
+{
+	const PresentationClient* client = core->GetPresentationClient();
+	const SessionInfo* info = client ? client->GetSessionInfo() : nullptr;
+	if (!info || !info->known) Py_RETURN_NONE;
+	PyObject* dict = PyDict_New();
+	SetDictLong(dict, "Phase", info->phase);
+	SetDictLong(dict, "Campaign", info->campaign);
+	SetDictLong(dict, "Seat", info->seat);
+	PyDict_SetItemString(dict, "Host", info->seat == info->hostSeat ? Py_True : Py_False);
+	SetDictLong(dict, "PartySize", info->partySize);
+	SetDictLong(dict, "PartyMax", info->partyMax);
+	SetDictLong(dict, "Owners", info->owners);
+	SetDictLong(dict, "Pending", info->pendingSeats);
+	const uint16_t bit = info->seat >= 0 && info->seat < 16 ? uint16_t(1u << info->seat) : 0;
+	PyDict_SetItemString(dict, "HasCharacter", ((info->owners | info->pendingSeats) & bit) ? Py_True : Py_False);
+	PyObject* saves = PyTuple_New(Py_ssize_t(info->saves.size()));
+	for (size_t i = 0; i < info->saves.size(); ++i) {
+		PyTuple_SetItem(saves, Py_ssize_t(i), SessionText(info->saves[i])); // steals
+	}
+	PyDict_SetItemString(dict, "Saves", saves);
+	Py_DECREF(saves);
+	SetDictLong(dict, "RollSerial", long(info->rollSerial));
+	PyObject* roll = PyTuple_New(6);
+	for (size_t i = 0; i < 6; ++i) {
+		PyTuple_SetItem(roll, Py_ssize_t(i), PyLong_FromLong(info->roll[i]));
+	}
+	PyDict_SetItemString(dict, "Roll", roll);
+	Py_DECREF(roll);
+	SetDictLong(dict, "RollStrExtra", info->rollStrExtra);
+	SetDictLong(dict, "RollTotal", info->rollTotal);
+	PyDict_SetItemString(dict, "JoinWaiting", info->joinWaiting ? Py_True : Py_False);
+	PyObject* rejection = SessionText(info->rejection);
+	PyDict_SetItemString(dict, "Rejection", rejection);
+	Py_DECREF(rejection);
+	SetDictLong(dict, "Rejections", long(info->rejections));
+	SetDictLong(dict, "Serial", long(info->serial));
+	return dict;
+}
+
+PyDoc_STRVAR(GemRB_SessionNewGame__doc,
+	     "===== SessionNewGame =====\n\
+\n\
+**Prototype:** GemRB.SessionNewGame (tob)\n\
+\n\
+**Description:** The host asks its session's server for a new game (a \n\
+Shadows of Amn one, or with tob a Throne of Bhaal one); every seat then \n\
+creates its character.\n\
+\n\
+**Parameters:**\n\
+  * tob - 1 for Throne of Bhaal\n\
+\n\
+**Return value:** N/A");
+
+static PyObject* GemRB_SessionNewGame(PyObject* /*self*/, PyObject* args)
+{
+	int tob = 0;
+	PARSE_ARGS(args, "i", &tob);
+	Command cmd(CommandVerb::NewGame);
+	cmd.ints[0] = tob ? 1 : 0;
+	return SessionCommand(std::move(cmd));
+}
+
+PyDoc_STRVAR(GemRB_SessionStartGame__doc,
+	     "===== SessionStartGame =====\n\
+\n\
+**Prototype:** GemRB.SessionStartGame ()\n\
+\n\
+**Description:** The host starts the session's new game once its \n\
+protagonist exists; the other seats may create theirs later.\n\
+\n\
+**Return value:** N/A");
+
+static PyObject* GemRB_SessionStartGame(PyObject* /*self*/, PyObject* /*args*/)
+{
+	return SessionCommand(Command(CommandVerb::StartGame));
+}
+
+PyDoc_STRVAR(GemRB_SessionContinue__doc,
+	     "===== SessionContinue =====\n\
+\n\
+**Prototype:** GemRB.SessionContinue (folder)\n\
+\n\
+**Description:** The host asks its session's server to load one of its \n\
+saves (GetSessionInfo's 'Saves').\n\
+\n\
+**Parameters:**\n\
+  * folder - the savegame folder's name\n\
+\n\
+**Return value:** N/A");
+
+static PyObject* GemRB_SessionContinue(PyObject* /*self*/, PyObject* args)
+{
+	PyObject* folder = nullptr;
+	PARSE_ARGS(args, "O", &folder);
+	Command cmd(CommandVerb::LoadGame);
+	cmd.text = MBStringFromString(PyString_AsStringObj(folder));
+	if (cmd.text.empty() || cmd.text.size() > 80) return RuntimeError("bad savegame folder name");
+	return SessionCommand(std::move(cmd));
+}
+
+PyDoc_STRVAR(GemRB_SessionRollAbilities__doc,
+	     "===== SessionRollAbilities =====\n\
+\n\
+**Prototype:** GemRB.SessionRollAbilities (race, class, kit)\n\
+\n\
+**Description:** Asks the session's server for an ability roll (GUICG4's \n\
+reroll): the server rolls from the simulation's random numbers and keeps the \n\
+roll, which GetSessionInfo shows once 'RollSerial' grows.\n\
+\n\
+**Parameters:**\n\
+  * race - the racetext.2da row name\n\
+  * class - the classes.2da row name\n\
+  * kit - the kitlist.2da row\n\
+\n\
+**Return value:** the RollSerial the new roll will exceed");
+
+static PyObject* GemRB_SessionRollAbilities(PyObject* /*self*/, PyObject* args)
+{
+	PyObject* race = nullptr;
+	PyObject* cls = nullptr;
+	int kit = 0;
+	PARSE_ARGS(args, "OOi", &race, &cls, &kit);
+	const PresentationClient* client = core->GetPresentationClient();
+	const SessionInfo* info = client ? client->GetSessionInfo() : nullptr;
+	Command cmd(CommandVerb::RollAbilities);
+	cmd.text = MBStringFromString(PyString_AsStringObj(race)) + "," + MBStringFromString(PyString_AsStringObj(cls));
+	cmd.ints[0] = kit;
+	PyObject* sent = SessionCommand(std::move(cmd));
+	if (!sent) return nullptr;
+	Py_DECREF(sent);
+	return PyLong_FromLong(info ? long(info->rollSerial) : 0);
+}
+
+static Actor* SessionPC(int slot)
+{
+	Game* game = core->GetGame();
+	return game ? game->FindPC(unsigned(slot)) : nullptr;
+}
+
+PyDoc_STRVAR(GemRB_SessionDescribe__doc,
+	     "===== SessionDescribe =====\n\
+\n\
+**Prototype:** GemRB.SessionDescribe (slot, class)\n\
+\n\
+**Description:** The character being created in a party slot, as the \n\
+CreateCharacter command describes it to a session's server (the \n\
+SessionCharGen description, from the actor and the chargen tokens).\n\
+\n\
+**Parameters:**\n\
+  * slot - the party slot\n\
+  * class - the classes.2da row name (GUICommon.GetClassRowName)\n\
+\n\
+**Return value:** the description text");
+
+static PyObject* GemRB_SessionDescribe(PyObject* /*self*/, PyObject* args)
+{
+	int slot = 0;
+	PyObject* cls = nullptr;
+	PARSE_ARGS(args, "iO", &slot, &cls);
+	const Actor* actor = SessionPC(slot);
+	if (!actor) return RuntimeError("no character in that slot");
+	SessionCharGen::Description description;
+	std::string why;
+	if (!SessionCharGen::Describe(*actor, MBStringFromString(PyString_AsStringObj(cls)), description, &why)) return RuntimeError(why);
+	return SessionText(SessionCharGen::Encode(description));
+}
+
+PyDoc_STRVAR(GemRB_SessionSubmitCharacter__doc,
+	     "===== SessionSubmitCharacter =====\n\
+\n\
+**Prototype:** GemRB.SessionSubmitCharacter (slot, class)\n\
+\n\
+**Description:** Sends the character made in a party slot of this \n\
+client's scratch game to the session's server, which checks it against the \n\
+rules and its rolls and makes it for this seat (CharGenEnd.py in a session).\n\
+\n\
+**Parameters:**\n\
+  * slot - the party slot\n\
+  * class - the classes.2da row name\n\
+\n\
+**Return value:** N/A");
+
+static PyObject* GemRB_SessionSubmitCharacter(PyObject* /*self*/, PyObject* args)
+{
+	int slot = 0;
+	PyObject* cls = nullptr;
+	PARSE_ARGS(args, "iO", &slot, &cls);
+	const Actor* actor = SessionPC(slot);
+	if (!actor) return RuntimeError("no character in that slot");
+	SessionCharGen::Description description;
+	std::string why;
+	if (!SessionCharGen::Describe(*actor, MBStringFromString(PyString_AsStringObj(cls)), description, &why)) return RuntimeError(why);
+	Command cmd(CommandVerb::CreateCharacter);
+	cmd.text = SessionCharGen::Encode(description);
+	if (cmd.text.size() > MaxCharacterDescription) return RuntimeError("the character's description is too long");
+	return SessionCommand(std::move(cmd));
+}
+
+PyDoc_STRVAR(GemRB_SessionCreateLocal__doc,
+	     "===== SessionCreateLocal =====\n\
+\n\
+**Prototype:** GemRB.SessionCreateLocal (slot, description, tob)\n\
+\n\
+**Description:** Makes a described character in a free party slot of the \n\
+local game as a session's server does (tests: the server's character next \n\
+to the one single player chargen made). It is not checked against the rules.\n\
+\n\
+**Parameters:**\n\
+  * slot - a free party slot\n\
+  * description - SessionDescribe's text\n\
+  * tob - 1 for a Throne of Bhaal start\n\
+\n\
+**Return value:** N/A");
+
+static PyObject* GemRB_SessionCreateLocal(PyObject* /*self*/, PyObject* args)
+{
+	int slot = 0;
+	PyObject* text = nullptr;
+	int tob = 0;
+	PARSE_ARGS(args, "iO|i", &slot, &text, &tob);
+	GET_GAME();
+	SessionCharGen::Description description;
+	std::string why;
+	if (!SessionCharGen::Decode(MBStringFromString(PyString_AsStringObj(text)), description, &why)) return RuntimeError(why);
+	SessionCharGen::Campaign campaign;
+	campaign.tob = tob != 0;
+	if (!SessionCharGen::Create(*game, description, unsigned(slot), campaign, &why)) return RuntimeError(why);
+	Py_RETURN_NONE;
+}
+
+PyDoc_STRVAR(GemRB_SessionHold__doc,
+	     "===== SessionHold =====\n\
+\n\
+**Prototype:** GemRB.SessionHold (hold)\n\
+\n\
+**Description:** While held, the game a session's server sends waits (the \n\
+start screen and character creation stay up); releasing it loads one that \n\
+came meanwhile (ValhallaJoin.py).\n\
+\n\
+**Parameters:**\n\
+  * hold - 0 to release\n\
+\n\
+**Return value:** N/A");
+
+static PyObject* GemRB_SessionHold(PyObject* /*self*/, PyObject* args)
+{
+	int hold = 0;
+	PARSE_ARGS(args, "i", &hold);
+	if (PresentationClient* client = core->GetPresentationClient()) client->HoldJoin(hold != 0);
+	Py_RETURN_NONE;
 }
 
 PyDoc_STRVAR(GemRB_GetPlayerSeat__doc,
@@ -2916,112 +3215,11 @@ static PyObject* GemRB_AddNewArea(PyObject* /*self*/, PyObject* args)
 	PyObject* pystr = nullptr;
 	PARSE_ARGS(args, "O", &pystr);
 
-	ResRef resref = ResRefFromPy(pystr);
-	AutoTable newarea = gamedata->LoadTable(resref);
-	if (!newarea) {
-		return RuntimeError("2da not found!\n");
+	// the core's, which a session's server runs too as a new game starts (SessionCharGen)
+	std::string why;
+	if (!SessionCharGen::AddNewArea(ResRefFromPy(pystr), &why)) {
+		return RuntimeError(why);
 	}
-
-	WorldMap* wmap = core->GetWorldMap();
-	if (!wmap) {
-		return RuntimeError("no worldmap loaded!");
-	}
-
-	ResRef enc[5];
-	int k;
-	TableMgr::index_t rows = newarea->GetRowCount();
-	for (TableMgr::index_t i = 0; i < rows; ++i) {
-		const ResRef area = newarea->QueryField(i, 0);
-		const ieVariable script = newarea->QueryField(i, 1);
-		int flags = newarea->QueryFieldSigned<int>(i, 2);
-		int icon = newarea->QueryFieldSigned<int>(i, 3);
-		int locx = newarea->QueryFieldSigned<int>(i, 4);
-		int locy = newarea->QueryFieldSigned<int>(i, 5);
-		int label = newarea->QueryFieldSigned<int>(i, 6);
-		int name = newarea->QueryFieldSigned<int>(i, 7);
-		ResRef ltab = newarea->QueryField(i, 8);
-		EnumArray<WMPDirection, ieDword> links;
-		links[WMPDirection::NORTH] = newarea->QueryFieldUnsigned<ieDword>(i, 9);
-		links[WMPDirection::EAST] = newarea->QueryFieldUnsigned<ieDword>(i, 10);
-		links[WMPDirection::SOUTH] = newarea->QueryFieldUnsigned<ieDword>(i, 11);
-		links[WMPDirection::WEST] = newarea->QueryFieldUnsigned<ieDword>(i, 12);
-		//this is the number of links in the 2da, we don't need it
-		int linksto = newarea->QueryFieldSigned<int>(i, 13);
-
-		unsigned int local = 0;
-		int linkcnt = wmap->GetLinkCount();
-		EnumArray<WMPDirection, ieDword> indices;
-		for (WMPDirection dir : EnumIterator<WMPDirection>()) {
-			indices[dir] = linkcnt;
-			linkcnt += links[dir];
-			local += links[dir];
-		}
-		unsigned int total = linksto + local;
-
-		AutoTable newlinks = gamedata->LoadTable(ltab);
-		if (!newlinks || total != newlinks->GetRowCount()) {
-			return RuntimeError("invalid links 2da!");
-		}
-
-		WMPAreaEntry entry;
-		entry.AreaName = area;
-		entry.AreaResRef = area;
-		entry.ScriptName = script;
-		entry.SetAreaStatus(flags, BitOp::SET);
-		entry.IconSeq = icon;
-		entry.pos.x = locx;
-		entry.pos.y = locy;
-		entry.LocCaptionName = ieStrRef(label);
-		entry.LocTooltipName = ieStrRef(name);
-		entry.LoadScreenResRef.Reset();
-		entry.AreaLinksIndex = std::move(indices);
-		entry.AreaLinksCount = std::move(links);
-
-		int newAreaIdx = wmap->GetEntryCount(); // once we add it in the next line
-		wmap->AddAreaEntry(std::move(entry));
-		for (unsigned int j = 0; j < total; j++) {
-			const ResRef larea = newlinks->QueryField(j, 0);
-			int lflags = newlinks->QueryFieldSigned<int>(j, 1);
-			const ieVariable ename = newlinks->QueryField(j, 2);
-			int distance = newlinks->QueryFieldSigned<int>(j, 3);
-			int encprob = newlinks->QueryFieldSigned<int>(j, 4);
-			for (k = 0; k < 5; k++) {
-				enc[k] = newlinks->QueryField(i, 5 + k);
-			}
-			WMPDirection linktodir = EnumIndex<WMPDirection>(newlinks->QueryFieldUnsigned<under_t<WMPDirection>>(j, 10));
-
-			size_t areaIndex;
-			const WMPAreaEntry* oarea = wmap->GetArea(larea, areaIndex);
-			if (!oarea || linktodir == WMPDirection::count) {
-				//blabla
-				return RuntimeError("cannot establish area link!");
-			}
-			WMPAreaLink link;
-			link.DestEntryPoint = ename;
-			link.DistanceScale = distance;
-			link.DirectionFlags = lflags;
-			link.EncounterChance = encprob;
-			for (k = 0; k < 5; k++) {
-				if (IsStar(enc[k])) {
-					link.EncounterAreaResRef[k].Reset();
-				} else {
-					link.EncounterAreaResRef[k] = enc[k];
-				}
-			}
-
-			//first come the local links, then 'links to' this area
-			// if the LINKTO_DIR column has a *, ignore it
-			if (j < local && linktodir != WMPDirection::NONE) {
-				link.AreaIndex = newAreaIdx;
-				//linktodir may need translation
-				wmap->InsertAreaLink(areaIndex, linktodir, std::move(link));
-			} else {
-				link.AreaIndex = static_cast<ieDword>(areaIndex);
-				wmap->AddAreaLink(std::move(link));
-			}
-		}
-	}
-
 	Py_RETURN_NONE;
 }
 
@@ -12838,6 +13036,15 @@ static PyMethodDef GemRBMethods[] = {
 	METHOD(SetRadialMenuSelection, METH_VARARGS),
 	METHOD(SetTimedEvent, METH_VARARGS),
 	METHOD(SetTimer, METH_VARARGS),
+	METHOD(GetSessionInfo, METH_NOARGS),
+	METHOD(SessionNewGame, METH_VARARGS),
+	METHOD(SessionStartGame, METH_NOARGS),
+	METHOD(SessionContinue, METH_VARARGS),
+	METHOD(SessionRollAbilities, METH_VARARGS),
+	METHOD(SessionDescribe, METH_VARARGS),
+	METHOD(SessionSubmitCharacter, METH_VARARGS),
+	METHOD(SessionCreateLocal, METH_VARARGS),
+	METHOD(SessionHold, METH_VARARGS),
 	METHOD(SetToken, METH_VARARGS),
 	METHOD(SetVar, METH_VARARGS),
 	METHOD(SetupMaze, METH_VARARGS),

@@ -77,6 +77,7 @@ FILE(GLOB gemrb_core_LIB_SRCS
 	Rules5e.cpp
 	SaveGameAREExtractor.cpp
 	SaveGameIterator.cpp
+	SessionCharGen.cpp
 	ScriptEngine.cpp
 	ScriptedAnimation.cpp
 	SimulationSave.cpp

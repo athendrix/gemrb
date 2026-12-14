@@ -825,6 +825,10 @@ namespace {
 				return CommandDetail::ApplyConsolidateLoot(game, cmd);
 			case CommandVerb::SaveGame:
 			case CommandVerb::LoadGame:
+			case CommandVerb::NewGame:
+			case CommandVerb::CreateCharacter:
+			case CommandVerb::RollAbilities:
+			case CommandVerb::StartGame:
 				// a session's server runs them between ticks (Valhalla::Server); nothing to apply
 				return false;
 			case CommandVerb::None:

@@ -314,7 +314,7 @@ extern "C"
 			return;
 		}
 		// the game the save holds, not the demo's new party
-		if (loadedSave) config.demoParty = false;
+		if (loadedSave || Valhalla::Server::StartedLobby()) config.demoParty = false;
 		if (!TheServer().Start(config, &error)) {
 			HostLog("server start failed: " + error);
 			return;

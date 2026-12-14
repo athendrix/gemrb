@@ -588,7 +588,7 @@ code stays; the table says what the mirror must hold for each to be right.
 | containers, stores | `GetContainer`, `GetContainerItem`, `GetStore*`, `FindStoreItem`, `IsValidStoreItem` | details kind 3/4 |
 | journal, world, variables | `GetJournalEntry`, `GetJournalSize`, `GetGameVar`, `CheckVar`, `GetAreaInfo`, `WorldMap_GetDestinationArea`, `GetRumour`, `GameIsBeastKnown`, `GetMazeEntry/Header` | details kind 2 (journal, chapter); world map status and the GUI-read globals as kind 2 entries |
 | mutators | everything marked *command* in ARCHITECTURE.md (S3) | commands over the link (§10) |
-| session | `LoadGame`, `SaveGame`, `EnterGame`, `QuitGame`, `CreatePlayer`, `FillPlayerInfo`, chargen setters | not in a client: the server owns the game (future: server verbs, "join with this character") |
+| session | `LoadGame`, `SaveGame`, `EnterGame`, `QuitGame`, `CreatePlayer`, `FillPlayerInfo`, chargen setters | the server owns the game: `SaveGame`/`LoadGame` are session commands (47/48); a new game, characters and the start are `NewGame`, `CreateCharacter`, `RollAbilities`, `StartGame` (49–52, VALHALLA.md "A new game"); chargen's setters work on a local scratch game whose character goes to the server as a description (`SessionSubmitCharacter`) |
 | remaining direct mutators | see *Windows, item by item* below | commands where a window needs them in a session; the rest are host-only or client-local |
 
 ### Windows, item by item (M4 audit)
@@ -618,7 +618,10 @@ Client-local by design (GUI state, never simulation): selection, `GameControlSet
 `GameControlSetScreenFlags`, the radial menu, `SetVar`/`GetVar` of GUI variables, timers of GUI windows
 (`SetTimedEvent`), options and config, sounds, the console's own window. Session operations (`LoadGame`,
 `SaveGame`, `CreatePlayer`, chargen setters, `SetMasterScript`, `GameSetExpansion`, `CreateItem` in chargen,
-`ChargeSpells` at chargen end) are not available in a client.
+`ChargeSpells` at chargen end) do not change the session's game in a client: saving and loading are session
+commands, and the session's start screen (`ValhallaStart.py`) runs bg2's chargen in a local scratch game, whose
+end (`CharGenEnd.py`) sends the character's description (`CreateCharacter`) instead of finishing it; the server
+checks it and makes the character from its own dice (VALHALLA.md, "A new game").
 
 The M4 left-overs (effects and spells from the GUI, `PrepareSpontaneousCast`, `ConsolidateLoot`, bags, the
 journal's own notes, `LeaveParty`, `EndCutSceneMode`, and the store's gold) are commands now (§10). What

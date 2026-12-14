@@ -101,6 +101,10 @@ def DisplayOverview(step):
 	ImportButton.SetText (13955)
 	ImportButton.SetState (IE_GUI_BUTTON_ENABLED)
 	ImportButton.OnPress (ImportPress)
+	# a session's server makes characters from their description only (no imports yet)
+	import ValhallaStart
+	if ValhallaStart.InSessionCharGen ():
+		ImportButton.SetState (IE_GUI_BUTTON_DISABLED)
 
 	CancelButton = CharGenWindow.GetControl (15)
 	if step == 1:
@@ -286,6 +290,10 @@ def CancelPress():
 		#free up the slot before exiting
 		MyChar = GemRB.GetVar ("Slot")
 		GemRB.CreatePlayer ("", MyChar | 0x8000 )
+		# a session client: back to its start screen
+		import ValhallaStart
+		if ValhallaStart.InSessionCharGen ():
+			ValhallaStart.BackFromCharGen ()
 	else:
 		GemRB.SetNextScript ("CharGen")
 		GemRB.SetToken ("LargePortrait", "")
@@ -294,6 +302,11 @@ def CancelPress():
 
 def ImportPress():
 	"""Opens the character import window."""
+
+	# a session's server makes characters from their description only (no imports yet)
+	import ValhallaStart
+	if ValhallaStart.InSessionCharGen ():
+		return
 
 	step = GemRB.GetVar ("Step")
 	# TODO: check why this is handled differently

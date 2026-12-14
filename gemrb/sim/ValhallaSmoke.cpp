@@ -163,6 +163,8 @@ void Usage()
 		   "                       tick T (a trusted seat 0, ValhallaHostSeat=0, may send any action)\n"
 		   "  --assign T:SLOT:SEAT with --play: the host gives party slot SLOT to SEAT at tick T\n"
 		   "  --join T:SEAT, --leave T:SEAT  with --play: player_active(SEAT) from tick T (all join at 0)\n"
+		   "  --session T:SEAT:VERB[:ARG]  with --play: SEAT sends a session command at tick T (fork/VALHALLA.md,\n"
+		   "                       \"A new game\"): newgame:0|1, start, load:FOLDER, roll:RACE,CLASS[,KIT], create:DESCRIPTION\n"
 		   "Exit status 0: every checkpoint matches the golden hashes and the views and events are valid.\n");
 }
 
@@ -201,7 +203,7 @@ std::vector<uint8_t> Garbage(unsigned int kind, Game* game, uint8_t seat, bool t
 	}
 }
 
-bool CheckOutputs(Game* game, size_t& rejections)
+bool CheckOutputs(Game* game, size_t& rejections, bool lobby = false)
 {
 	bool ok = true;
 	const uint16_t activeSeats = uint16_t(host.active & ((1u << std::min(host.seats, 16)) - 1));
@@ -212,6 +214,14 @@ bool CheckOutputs(Game* game, size_t& rejections)
 		if (host.viewTicks[size_t(p)] != host.hostTick || !Valhalla::DecodeView(bytes.data(), bytes.size(), view)) {
 			fmt::print(stderr, "host tick {}: no valid view for seat {}\n", host.hostTick, p);
 			return false;
+		}
+		if (lobby) {
+			// the lobby and character creation: a header (fork/VALHALLA.md, "A new game")
+			if (view.seat != p || !view.areas.empty() || !view.party.empty() || view.activeSeats != activeSeats) {
+				fmt::print(stderr, "host tick {}: seat {}'s lobby view is wrong\n", host.hostTick, p);
+				ok = false;
+			}
+			continue;
 		}
 		if (view.tick != game->RealTime || view.seat != p || view.areas.empty() || view.party.empty()) {
 			fmt::print(stderr, "host tick {}: seat {}'s view is wrong (tick {}, {} areas)\n", host.hostTick, p, view.tick, view.areas.size());
@@ -257,6 +267,12 @@ struct PlayCommand {
 	int seat = -1; // --assign: the host gives party slot `slot` to this seat
 };
 
+struct PlaySession {
+	unsigned int tick = 0;
+	int seat = 0;
+	Command cmd;
+};
+
 struct PlaySeat {
 	unsigned int tick = 0;
 	int seat = 0;
@@ -264,7 +280,7 @@ struct PlaySeat {
 };
 
 static int Play(unsigned int ticks, int seats, const std::string& dumpFile, int dumpSeat, const std::vector<PlayCommand>& execs,
-		const std::vector<PlaySeat>& changes)
+		const std::vector<PlaySeat>& changes, const std::vector<PlaySession>& sessions)
 {
 	// --dump-views: seat 0's view and events after every tick, gemrb-server's format (GVD1), for
 	// the client's own drivers (gemrb-valhalla-client-host, gemrb-valhalla-client-smoke)
@@ -290,8 +306,12 @@ static int Play(unsigned int ticks, int seats, const std::string& dumpFile, int 
 		return 1;
 	}
 	Game* game = server->GetGame();
-	const Map* area = game->GetCurrentArea();
-	fmt::print("play: {} with {} party members, {} seats\n", area ? area->GetScriptRef().c_str() : "-", game->GetPartySize(false), seats);
+	const Map* area = game ? game->GetCurrentArea() : nullptr;
+	if (game) {
+		fmt::print("play: {} with {} party members, {} seats\n", area ? area->GetScriptRef().c_str() : "-", game->GetPartySize(false), seats);
+	} else {
+		fmt::print("play: the session's lobby, {} seats\n", seats);
+	}
 	bool ok = true;
 	size_t rejections = 0;
 	for (unsigned int tick = 1; tick <= ticks && ok; ++tick) {
@@ -300,9 +320,10 @@ static int Play(unsigned int ticks, int seats, const std::string& dumpFile, int 
 		}
 		host.events.clear();
 		host.eventCalls = 0;
+		game = server->GetGame();
 		std::vector<Command> cmds;
 		for (const PlayCommand& exec : execs) {
-			const Actor* pc = exec.tick == tick ? game->GetPC(exec.slot, false) : nullptr;
+			const Actor* pc = exec.tick == tick && game ? game->GetPC(exec.slot, false) : nullptr;
 			if (!pc) continue;
 			if (exec.seat < 0) {
 				cmds.push_back(Command::Action(pc->GetGlobalID(), exec.action));
@@ -313,13 +334,21 @@ static int Play(unsigned int ticks, int seats, const std::string& dumpFile, int 
 				cmds.push_back(assign);
 			}
 		}
-		if (!cmds.empty()) host.input[0] = Serialize(cmds);
+		std::map<int, std::vector<Command>> perSeat;
+		if (!cmds.empty()) perSeat[0] = cmds;
+		for (const PlaySession& session : sessions) {
+			if (session.tick == tick && session.seat < host.seats) perSeat[session.seat].push_back(session.cmd);
+		}
+		for (const auto& entry : perSeat) {
+			host.input[size_t(entry.first)] = Serialize(entry.second);
+		}
 		for (const PlaySeat& change : changes) {
 			if (change.tick != tick || change.seat < 0 || change.seat >= 32) continue;
 			host.active = change.active ? host.active | (1u << change.seat) : host.active & ~(1u << change.seat);
 		}
 		valhalla_server_tick();
-		if (!CheckOutputs(game, rejections)) ok = false;
+		game = server->GetGame();
+		if (!CheckOutputs(game, rejections, server->Phase() != Valhalla::SessionPhase::Playing || !game)) ok = false;
 		if (dump.is_open()) {
 			put32(uint32_t(server->SimTicks()));
 			put32(uint32_t(host.views[size_t(dumpSeat)].size()));
@@ -360,6 +389,7 @@ int main(int argc, char* argv[])
 	long seats = 2;
 	std::string dumpFile;
 	std::vector<PlayCommand> execs;
+	std::vector<PlaySession> sessions;
 	std::vector<PlaySeat> changes;
 	long dumpSeat = 0;
 	for (int i = 1; i < argc; ++i) {
@@ -405,6 +435,45 @@ int main(int argc, char* argv[])
 			exec.slot = unsigned(std::strtoul(v.c_str() + a + 1, nullptr, 10));
 			exec.seat = int(std::strtol(v.c_str() + b + 1, nullptr, 10));
 			execs.push_back(exec);
+		} else if (arg == "--session" && i + 1 < argc) {
+			PlaySession session;
+			const std::string v = argv[++i];
+			const size_t a = v.find(':');
+			const size_t b = a == std::string::npos ? a : v.find(':', a + 1);
+			if (b == std::string::npos) {
+				Usage();
+				return 2;
+			}
+			session.tick = unsigned(std::strtoul(v.c_str(), nullptr, 10));
+			session.seat = int(std::strtol(v.c_str() + a + 1, nullptr, 10));
+			const size_t c = v.find(':', b + 1);
+			const std::string verb = v.substr(b + 1, c == std::string::npos ? std::string::npos : c - b - 1);
+			const std::string value = c == std::string::npos ? std::string() : v.substr(c + 1);
+			if (verb == "newgame") {
+				session.cmd = Command(CommandVerb::NewGame);
+				session.cmd.ints[0] = value == "1" ? 1 : 0;
+			} else if (verb == "start") {
+				session.cmd = Command(CommandVerb::StartGame);
+			} else if (verb == "load") {
+				session.cmd = Command(CommandVerb::LoadGame);
+				session.cmd.text = value;
+			} else if (verb == "roll") {
+				session.cmd = Command(CommandVerb::RollAbilities);
+				const size_t kit = value.find(',', value.find(',') + 1);
+				session.cmd.text = value.substr(0, kit);
+				session.cmd.ints[0] = kit == std::string::npos ? 0 : int(std::strtol(value.c_str() + kit + 1, nullptr, 10));
+			} else if (verb == "create") {
+				session.cmd = Command(CommandVerb::CreateCharacter);
+				session.cmd.text = value;
+			} else {
+				Usage();
+				return 2;
+			}
+			if (session.seat < 0 || session.seat >= 32) {
+				Usage();
+				return 2;
+			}
+			sessions.push_back(std::move(session));
 		} else if (arg == "--exec" && i + 1 < argc) {
 			PlayCommand exec;
 			const std::string v = argv[++i];
@@ -432,7 +501,7 @@ int main(int argc, char* argv[])
 			Usage();
 			return 2;
 		}
-		return Play(unsigned(play), int(seats), dumpFile, int(dumpSeat), execs, changes);
+		return Play(unsigned(play), int(seats), dumpFile, int(dumpSeat), execs, changes, sessions);
 	}
 	if (scenario != "party" && scenario != "combat") {
 		Usage();

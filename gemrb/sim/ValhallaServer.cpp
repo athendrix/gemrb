@@ -59,6 +59,11 @@ namespace Valhalla {
 			static std::string master;
 			return master;
 		}
+		bool& StartLobbyFlag()
+		{
+			static bool lobby = false;
+			return lobby;
+		}
 
 		uint32_t PackColor(const Color& c)
 		{
@@ -202,6 +207,7 @@ namespace Valhalla {
 		if (loadedSave) *loadedSave = false;
 		StartSaveName().clear();
 		StartMasterName().clear();
+		StartLobbyFlag() = false;
 		if (core) {
 			if (error) *error = "the engine is already running";
 			return false;
@@ -216,8 +222,9 @@ namespace Valhalla {
 		settings.Set("SkipPlugin", "GUIScript.so,SDLVideo.so,SDLAudio.so,OpenALAudio.so,TTFImporter.so,PNGImporter.so,"
 					   "OGGReader.so,VLCPlayer.so,BIKPlayer.so,MVEPlayer.so,ACMReader.so,WAVReader.so");
 #endif
-		// a real game starts from a savegame folder (fork/VALHALLA.md, "A real game"): there is
-		// no character generation in a session; ValhallaMasterScript is what the start screen
+		// a real game starts from a savegame folder (fork/VALHALLA.md, "A real game") or in the
+		// session's lobby, where the host continues a save or starts a new game and the seats
+		// create their characters ("A new game"); ValhallaMasterScript is what the start screen
 		// picks (BG2: BALDUR,WORLDMAP; Throne of Bhaal: BALDUR25,WORLDM25)
 		std::string save;
 		std::string master;
@@ -231,17 +238,28 @@ namespace Valhalla {
 			return false;
 		}
 		// ValhallaLoadSave = auto: the newest save under SavePath (the session's save layer and the
-		// game's runes, fork/VALHALLA.md "Saves"); ValhallaMasterScript = auto: the one for that save
-		if (save == "auto") {
+		// game's runes, fork/VALHALLA.md "Saves"), the lobby without one; menu: the lobby;
+		// ValhallaMasterScript = auto: the one for that save
+		bool lobby = false;
+		if (save == "menu") {
+			save.clear();
+			lobby = true;
+		} else if (save == "auto") {
 			const path_t saves = PathJoin(core->config.SavePath, "save");
 			save = SaveGameIterator::LatestSaveFolder(saves);
 			if (!save.empty()) {
 				Log(MESSAGE, "Valhalla", "starting from the savegame {}", save);
 			} else if (core->config.GameType != "demo") {
-				// no character generation in a session: a real game needs a save to start from
-				if (error) *error = fmt::format("no savegame to start from in {} (add a save rune or copy one into the save layer, fork/VALHALLA.md \"Saves\")", saves);
-				return false;
+				Log(MESSAGE, "Valhalla", "no savegame in {}: the session starts in its lobby", saves);
+				lobby = true;
 			} // else the demo's new game
+		}
+		if (lobby) {
+			// no game until the host picks one (Server::Start sees none)
+			if (!master.empty() && master != "auto" && !ApplyMasterScript(master, error)) return false;
+			core->SetDeterministicMode(true, seed);
+			StartLobbyFlag() = true;
+			return true;
 		}
 		if (master == "auto") {
 			master = save.empty() ? std::string() : SaveGameIterator::MasterScriptFor(SaveGameIterator::ReadFolderInfo(save));
@@ -283,6 +301,11 @@ namespace Valhalla {
 	const std::string& Server::StartedMaster()
 	{
 		return StartMasterName();
+	}
+
+	bool Server::StartedLobby()
+	{
+		return StartLobbyFlag();
 	}
 
 	bool Server::ApplyMasterScript(const std::string& list, std::string* error)
@@ -357,13 +380,23 @@ namespace Valhalla {
 		game = nullptr;
 		if (config.demoParty) {
 			game = SimHarness::LoadDemoGame();
+			if (!game) {
+				if (error) *error = "could not load the game";
+				return false;
+			}
 		} else {
+			// none: the session's lobby (fork/VALHALLA.md, "A new game")
 			game = core->GetGame();
 		}
-		if (!game) {
-			if (error) *error = "could not load the game";
-			return false;
+		started = true;
+		phase = game ? SessionPhase::Playing : SessionPhase::Lobby;
+		campaign = SessionCampaign::None;
+		if (game) {
+			// the campaign a character created in this game starts in (ToB: its experience and gear)
+			const bool hasToB = gamedata->Exists(ResRef("worldm25"), IE_WMP_CLASS_ID, true);
+			campaign = hasToB && game->Expansion >= 5 ? SessionCampaign::ThroneOfBhaal : SessionCampaign::ShadowsOfAmn;
 		}
+		ResetSession();
 
 		hash = 0;
 		simTicks = 0;
@@ -383,7 +416,23 @@ namespace Valhalla {
 		containerOpener = Opener();
 		dialogueInitiator = 0;
 		config.viewVersion = config.viewVersion == ViewVersion ? ViewVersion : ViewVersion2;
+		cameraAreas.assign(config.seats, ResRef());
+		if (!game) {
+			StartLobby();
+			return true;
+		}
 
+		SetupQueue();
+
+		hash = ComputeStateHash(*game);
+		BuildViews();
+		pendingEvents.clear(); // no AreaChange for the first view
+		if (sessionEvents) SessionChanged();
+		return true;
+	}
+
+	void Server::SetupQueue()
+	{
 		CommandQueue& queue = game->GetCommandQueue();
 		// every player seat is a peer: CheckPeerCommand() runs again when commands apply, and
 		// a seat commands only the party members the host gave it (Game::SeatOf)
@@ -404,18 +453,12 @@ namespace Valhalla {
 			}
 		};
 		SetPresentationSink(this);
-
-		hash = ComputeStateHash(*game);
-		cameraAreas.assign(config.seats, ResRef());
-		BuildViews();
-		pendingEvents.clear(); // no AreaChange for the first view
-		return true;
 	}
 
 	void Server::SetOwner(const Actor* actor, uint8_t seat)
 	{
 		// what an AssignSeat command does, at once (tests and scripted hosts set a session up)
-		if (actor && actor->InParty && seat < config.seats) game->AssignSeat(actor->GetGlobalID(), seat);
+		if (game && actor && actor->InParty && seat < config.seats) game->AssignSeat(actor->GetGlobalID(), seat);
 	}
 
 	int Server::OwnerOf(const Actor* actor) const
@@ -440,16 +483,20 @@ namespace Valhalla {
 
 	void Server::SetSeatActive(uint8_t seat, bool on, bool sendDetails)
 	{
-		if (!game || seat >= config.seats || active[seat] == on) return;
+		if (!started || seat >= config.seats || active[seat] == on) return;
 		active[seat] = on;
 		if (on) {
 			if (!sendDetails) return;
+			// the session's state first: a seat joining a lobby or character creation shows it
+			if (sessionEvents) AddEvent(seat, SessionEvent());
+			if (!game || phase != SessionPhase::Playing) return;
 			for (std::vector<uint8_t>& event : DetailsForJoin(seat)) {
 				AddEvent(seat, std::move(event));
 			}
 			return;
 		}
-		if (seat == Game::HostSeat) return;
+		// (a character it made that waits for the protagonist is still made: the host's then)
+		if (seat == Game::HostSeat || !game) return;
 		// a seat that left: its party members go back to the host, by a command of the session's
 		// own seat for the coming tick (recorded and replayed like any command)
 		bool owns = false;
@@ -475,7 +522,7 @@ namespace Valhalla {
 	SubmitResult Server::Submit(uint8_t seat, const uint8_t* data, size_t length)
 	{
 		SubmitResult result;
-		if (!game || seat >= config.seats || !active[seat]) {
+		if (!started || seat >= config.seats || !active[seat]) {
 			result.rejected = 1;
 			return result;
 		}
@@ -508,9 +555,25 @@ namespace Valhalla {
 			Command& cmd = cmds[i];
 			// a player speaks only for its own seat and only for the coming tick
 			cmd.seat = seat;
-			cmd.tick = game->RealTime;
+			cmd.tick = game ? game->RealTime : 0;
 			cmd.sequence = 0; // stamped when queued
 			std::string why;
+			if (phase != SessionPhase::Playing) {
+				// no game runs: only the session's own commands (fork/VALHALLA.md, "A new game")
+				if (!IsSessionVerb(cmd.verb)) {
+					Reject(seat, i, RejectReason::Refused, "the session's game has not started");
+					++result.rejected;
+					continue;
+				}
+				if (!CheckSessionCommand(cmd, &why)) {
+					Reject(seat, i, RejectReason::Refused, why);
+					++result.rejected;
+					continue;
+				}
+				accepted.push_back(std::move(cmd));
+				++result.accepted;
+				continue;
+			}
 			if (!CheckOwnership(cmd, seat, &why)) {
 				Reject(seat, i, RejectReason::NotOwner, why);
 				++result.rejected;
@@ -559,7 +622,7 @@ namespace Valhalla {
 
 	bool Server::HostTick()
 	{
-		if (!game) return false;
+		if (!started) return false;
 		const bool run = hostTicks % config.hostTicksPerSimTick == 0;
 		++hostTicks;
 		if (run) SimTick();
@@ -568,18 +631,19 @@ namespace Valhalla {
 
 	void Server::SimTick()
 	{
-		if (!game) return;
+		if (!started) return;
+		if (phase != SessionPhase::Playing || !game) {
+			SessionTick();
+			return;
+		}
 		applied.clear();
-		// in arrival order; the queue applies them by (tick, seat, sequence); saves and loads
-		// are the session's, run once the tick is done
+		// in arrival order; the queue applies them by (tick, seat, sequence); saves, loads and
+		// character creation are the session's, run once the tick is done
 		std::vector<Command> requests;
+		RequestCounts counts;
 		for (Command& cmd : accepted) {
-			if (cmd.verb == CommandVerb::SaveGame || cmd.verb == CommandVerb::LoadGame) {
-				if (requests.size() < MaxSessionRequestsPerTick) {
-					requests.push_back(std::move(cmd));
-				} else {
-					Reject(cmd.seat, 0, RejectReason::TooMany, "too many saves and loads at once");
-				}
+			if (IsSessionVerb(cmd.verb)) {
+				TakeSessionRequest(cmd, requests, counts);
 				continue;
 			}
 			SimHarness::InsertNow(game, std::move(cmd));
@@ -623,6 +687,7 @@ namespace Valhalla {
 			requests.push_back(std::move(cmd));
 		}
 		if (!requests.empty()) RunSessionRequests(requests);
+		FlushSession();
 		DrainSaveStream();
 	}
 
@@ -675,7 +740,34 @@ namespace Valhalla {
 	{
 		for (const Command& cmd : requests) {
 			std::string why;
+			if (cmd.verb == CommandVerb::NewGame || cmd.verb == CommandVerb::StartGame || cmd.verb == CommandVerb::RollAbilities || cmd.verb == CommandVerb::CreateCharacter) {
+				bool ok = true;
+				const size_t mark = pendingEvents.size();
+				if (cmd.verb == CommandVerb::NewGame) {
+					ok = NewGameNow(cmd, &why);
+				} else if (cmd.verb == CommandVerb::StartGame) {
+					ok = StartGameNow(&why);
+				} else if (cmd.verb == CommandVerb::RollAbilities) {
+					ok = RollNow(cmd, &why);
+				} else {
+					ok = CharacterNow(cmd, &why);
+				}
+				if (!ok) {
+					notes.push_back(fmt::format("session command {} of seat {} at tick {} refused: {}", int(cmd.verb), cmd.seat, simTicks, why));
+					Reject(cmd.seat, 0, RejectReason::Refused, why);
+				}
+				// what it answers (a roll, a refusal) goes out with this tick's events
+				if (mark <= pendingEvents.size()) {
+					events.insert(events.end(), std::make_move_iterator(pendingEvents.begin() + std::ptrdiff_t(mark)), std::make_move_iterator(pendingEvents.end()));
+					pendingEvents.resize(mark);
+				}
+				continue;
+			}
 			if (cmd.verb == CommandVerb::SaveGame) {
+				if (phase != SessionPhase::Playing || !game) {
+					Reject(cmd.seat, 0, RejectReason::Refused, "no game to save yet");
+					continue;
+				}
 				std::string folder;
 				if (!SaveNow(cmd, &folder, &why)) {
 					notes.push_back(fmt::format("save at tick {} failed: {}", simTicks, why));
@@ -704,7 +796,17 @@ namespace Valhalla {
 				events = std::move(done);
 				if (!loaded) {
 					notes.push_back(fmt::format("load of {} at tick {} failed: {}", name, simTicks, why));
-					if (!game) return; // nothing left to play
+					if (!game && phase == SessionPhase::Playing) {
+						started = false; // nothing left to play
+						return;
+					}
+					if (!game && phase == SessionPhase::CharGen) {
+						// the new game being set up went with the failed load: back to the lobby
+						phase = SessionPhase::Lobby;
+						campaign = SessionCampaign::None;
+						ResetSession();
+						SessionChanged();
+					}
 					Reject(cmd.seat, 0, RejectReason::Refused, "cannot load: " + why);
 					continue;
 				}
@@ -954,6 +1056,407 @@ namespace Valhalla {
 		accepted.push_back(std::move(cmd));
 	}
 
+	// --- a new game (fork/VALHALLA.md, "A new game") -----------------------------------------
+
+	namespace {
+
+		uint16_t SeatBit(int seat)
+		{
+			return seat >= 0 && seat < 16 ? uint16_t(1u << seat) : 0;
+		}
+
+		size_t PartyMax()
+		{
+			const int max = int(core->GetDictionary().Get("MaxPartySize", core->config.MaxPartySize));
+			return size_t(std::max(1, std::min(max, 10)));
+		}
+
+		bool HasThroneOfBhaal()
+		{
+			return gamedata->Exists(ResRef("worldm25"), IE_WMP_CLASS_ID, true);
+		}
+
+		// the newest first (the one a session continues from), then by name, newest IDs first
+		std::vector<std::string> NewestSaves()
+		{
+			std::vector<std::string> out;
+			const path_t root = SaveFolderRoot();
+			const std::string latest = ExtractFileFromPath(SaveGameIterator::LatestSaveFolder(root));
+			if (!latest.empty() && latest.size() <= MaxSaveFolderName) out.push_back(latest);
+			const std::set<std::string> all = SaveFolders(root);
+			for (auto it = all.rbegin(); it != all.rend() && out.size() < MaxSessionSaves; ++it) {
+				if (*it != latest && it->size() <= MaxSaveFolderName) out.push_back(*it);
+			}
+			return out;
+		}
+
+		void Mix(uint64_t& h, uint64_t value)
+		{
+			for (int i = 0; i < 8; ++i) {
+				h ^= (value >> (8 * i)) & 0xFF;
+				h *= 0x100000001B3ULL;
+			}
+		}
+
+		bool Fail(std::string* why, const std::string& text)
+		{
+			if (why) *why = text;
+			return false;
+		}
+
+	}
+
+	const std::vector<SessionCharGen::Roll>& Server::Rolls(uint8_t seat) const
+	{
+		static const std::vector<SessionCharGen::Roll> none;
+		return seat < rolls.size() ? rolls[seat] : none;
+	}
+
+	void Server::ResetSession()
+	{
+		rolls.assign(config.seats, {});
+		rollSerial.assign(config.seats, 0);
+		pendingCharacters.clear();
+	}
+
+	void Server::StartLobby()
+	{
+		// no game: views are headers, the Session event says what the host may do
+		sessionEvents = true;
+		SetSessionSave(std::string(), std::string());
+		hash = SessionHash();
+		BuildViews();
+		pendingEvents.clear();
+		SessionChanged();
+	}
+
+	void Server::SessionChanged()
+	{
+		if (sessionEvents) sessionDirty = true;
+	}
+
+	void Server::FlushSession()
+	{
+		if (!sessionDirty) return;
+		sessionDirty = false;
+		++sessionSerial;
+		AddEvent(-1, SessionEvent());
+	}
+
+	std::vector<uint8_t> Server::SessionEvent() const
+	{
+		std::vector<uint8_t> bytes = EventStart(EventType::Session, game ? game->RealTime : 0);
+		Writer w(bytes);
+		w.U8(uint8_t(phase));
+		w.U8(uint8_t(campaign));
+		w.U8(Game::HostSeat);
+		uint16_t owners = 0;
+		int partySize = 0;
+		if (game) {
+			partySize = std::min(game->GetPartySize(false), 255);
+			for (int i = 0; i < partySize; ++i) {
+				const Actor* pc = game->GetPC(size_t(i), false);
+				if (pc) owners |= SeatBit(game->SeatOf(pc));
+			}
+		}
+		uint16_t waiting = 0;
+		for (const PendingCharacter& pending : pendingCharacters) {
+			waiting |= SeatBit(pending.seat);
+		}
+		w.U8(uint8_t(partySize));
+		w.U8(uint8_t(PartyMax()));
+		w.U16(owners);
+		w.U16(waiting);
+		w.U32(sessionSerial);
+		const std::vector<std::string> saves = phase == SessionPhase::Playing ? std::vector<std::string>() : NewestSaves();
+		w.U8(uint8_t(saves.size()));
+		for (const std::string& name : saves) {
+			w.Text(name, MaxSaveFolderName, true);
+		}
+		return bytes;
+	}
+
+	uint64_t Server::SessionHash() const
+	{
+		// the lobby's and character creation's state; a running game's is ComputeStateHash()'s alone
+		uint64_t h = 0xCBF29CE484222325ULL;
+		Mix(h, uint64_t(phase));
+		Mix(h, uint64_t(campaign));
+		if (game) Mix(h, ComputeStateHash(*game));
+		for (size_t seat = 0; seat < rolls.size(); ++seat) {
+			Mix(h, seat < rollSerial.size() ? rollSerial[seat] : 0);
+			for (const SessionCharGen::Roll& roll : rolls[seat]) {
+				for (int score : roll.scores) {
+					Mix(h, uint64_t(score));
+				}
+				Mix(h, uint64_t(roll.strExtra));
+			}
+		}
+		for (const PendingCharacter& pending : pendingCharacters) {
+			Mix(h, pending.seat);
+			for (char c : SessionCharGen::Encode(pending.description)) {
+				Mix(h, uint8_t(c));
+			}
+		}
+		return h;
+	}
+
+	void Server::BuildLobbyView(uint8_t seat, std::vector<uint8_t>& out) const
+	{
+		// a version 2 header without areas or party: no game is shown yet
+		out.clear();
+		Writer w(out);
+		w.U32(ViewMagic);
+		w.U16(ViewVersion2);
+		w.U16(uint16_t(ViewHeaderSize2));
+		w.U32(0); // length, patched
+		w.U32(game ? uint32_t(game->RealTime) : 0);
+		w.U32(game ? uint32_t(game->GameTime) : 0);
+		w.U64(hash);
+		w.U8(seat);
+		w.U8(uint8_t(ViewFlag::Paused));
+		w.U8(0); // areas
+		w.U8(0); // party
+		w.U32(0); // gold
+		w.U8(uint8_t(std::min(config.hostTicksPerSimTick, 255u)));
+		w.U8(config.seats);
+		w.U16(0); // sections
+		w.U32(seat < lastSequence.size() ? lastSequence[seat] : 0);
+		w.I16(0); // reputation
+		w.U16(ActiveSeats());
+		w.PatchU32(8, uint32_t(out.size()));
+	}
+
+	void Server::TakeSessionRequest(Command& cmd, std::vector<Command>& requests, RequestCounts& counts)
+	{
+		if (cmd.verb == CommandVerb::SaveGame || cmd.verb == CommandVerb::LoadGame) {
+			if (counts.saves >= MaxSessionRequestsPerTick) {
+				Reject(cmd.seat, 0, RejectReason::TooMany, "too many saves and loads at once");
+				return;
+			}
+			++counts.saves;
+		} else {
+			size_t& count = counts.chargen[std::min<size_t>(cmd.seat, MaxSeats)];
+			if (count >= MaxCharGenRequestsPerSeat) {
+				Reject(cmd.seat, 0, RejectReason::TooMany, "too many character requests at once");
+				return;
+			}
+			++count;
+		}
+		requests.push_back(std::move(cmd));
+	}
+
+	void Server::SessionTick()
+	{
+		applied.clear();
+		std::vector<Command> requests;
+		RequestCounts counts;
+		for (Command& cmd : accepted) {
+			TakeSessionRequest(cmd, requests, counts);
+		}
+		accepted.clear();
+		++simTicks;
+		events.clear();
+		if (!requests.empty()) RunSessionRequests(requests);
+		if (!started) return;
+		if (phase != SessionPhase::Playing || !game) {
+			hash = SessionHash();
+			BuildViews();
+		}
+		FlushSession();
+		std::vector<OutEvent> out = std::move(events);
+		out.insert(out.end(), std::make_move_iterator(pendingEvents.begin()), std::make_move_iterator(pendingEvents.end()));
+		events = std::move(out);
+		pendingEvents.clear();
+		simEvents = 0;
+		droppedEvents = 0;
+		rejections.assign(config.seats, 0);
+		DrainSaveStream();
+	}
+
+	bool Server::NewGameNow(const Command& cmd, std::string* why)
+	{
+		if (phase != SessionPhase::Lobby) return Fail(why, "a new game starts from the session's lobby");
+		const bool tob = cmd.ints[0] == 1;
+		const bool hasToB = HasThroneOfBhaal();
+		if (tob && !hasToB) return Fail(why, "this game has no Throne of Bhaal");
+		// bg2's Start.py: the campaign's master script, Start2.NewSingle's play mode
+		if (hasToB && !ApplyMasterScript(tob ? "BALDUR25,WORLDM25" : "BALDUR,WORLDMAP", why)) return false;
+		auto& vars = core->GetDictionary();
+		vars.Set("PlayMode", tob ? 2 : 0);
+		vars.Set("oldgame", tob ? 0 : 1);
+		// GemRB.LoadGame (None): the game's starting state, its rolls from the session's seed
+		core->CloseCurrentStore();
+		core->StopGameControl();
+		core->SetGame(nullptr);
+		core->SetDeterministicMode(true, config.seed);
+		if (!core->TryLoadGame(nullptr, GAMVersion::GemRB) || !core->GetGame()) {
+			game = nullptr;
+			return Fail(why, "cannot load the game's starting state (its default .gam and world map)");
+		}
+		game = core->GetGame();
+		core->SetDeterministicMode(true, config.seed);
+		SetupQueue();
+		phase = SessionPhase::CharGen;
+		campaign = tob ? SessionCampaign::ThroneOfBhaal : SessionCampaign::ShadowsOfAmn;
+		ResetSession();
+		SetSessionSave(std::string(), std::string());
+		notes.push_back(fmt::format("a new {} game at tick {}: the seats create their characters", tob ? "Throne of Bhaal" : "Shadows of Amn", simTicks));
+		SessionChanged();
+		return true;
+	}
+
+	bool Server::StartGameNow(std::string* why)
+	{
+		if (phase != SessionPhase::CharGen || !game) return Fail(why, "no new game is being set up");
+		if (!game->FindPC(1)) return Fail(why, "the host's character (the protagonist) is not made yet");
+		CreatePending();
+		// GemRB.EnterGame, then what EF_EXPANSION and CharGenEnd.RunGame's postSetup do
+		if (!core->EnterGame()) return Fail(why, "cannot enter the new game (its starting area cannot be loaded)");
+		core->StartGameControl();
+		const SessionCharGen::Campaign c { campaign == SessionCampaign::ThroneOfBhaal };
+		SessionCharGen::EnterNewGame(*game, c);
+		game->SetPaused(false);
+		core->SetPause(PauseState::Off, PF_QUIET | PF_FORCED);
+		phase = SessionPhase::Playing;
+		pendingEvents.clear();
+		hash = ComputeStateHash(*game);
+		BuildViews();
+		pendingEvents.clear(); // no AreaChange for the first view
+		// the session's first save: every seat loads it (the save channel), a later session continues from it
+		Command save(CommandVerb::SaveGame);
+		save.seat = ServerSeat;
+		save.text = "Session Start";
+		std::string folder;
+		std::string saveWhy;
+		if (!SaveNow(save, &folder, &saveWhy)) {
+			notes.push_back(fmt::format("the new game at tick {} could not be saved for the seats: {}", simTicks, saveWhy));
+		} else {
+			++savesDone;
+			WriteLatestMarker(folder);
+			const path_t path = PathJoin(SaveFolderRoot(), folder);
+			SetSessionSave(path, SaveGameIterator::MasterScriptFor(SaveGameIterator::ReadFolderInfo(path)));
+			SendSessionSave(-1);
+			notes.push_back(fmt::format("the new game started at tick {} with {} characters (game state 0x{:016X}); saved as {}", simTicks, game->GetPartySize(false), hash, folder));
+		}
+		SessionChanged();
+		return true;
+	}
+
+	bool Server::RollNow(const Command& cmd, std::string* why)
+	{
+		if (phase == SessionPhase::Lobby || !game) return Fail(why, "no game to roll a character for");
+		const uint8_t seat = cmd.seat < config.seats ? cmd.seat : Game::HostSeat;
+		const size_t comma = cmd.text.find(',');
+		if (comma == std::string::npos || cmd.text.find(',', comma + 1) != std::string::npos) return Fail(why, "a roll names RACE,CLASS");
+		SessionCharGen::Limits limits;
+		if (!SessionCharGen::AbilityLimits(cmd.text.substr(0, comma), cmd.text.substr(comma + 1), cmd.ints[0], limits, why)) return false;
+		// GUICG4.RollPress, from the simulation's RNG (the replicas roll alike)
+		const SessionCharGen::Roll roll = SessionCharGen::RollAbilities(limits);
+		std::vector<SessionCharGen::Roll>& list = rolls[seat];
+		list.push_back(roll);
+		if (list.size() > SessionCharGen::MaxRolls) list.erase(list.begin());
+		const uint32_t serial = ++rollSerial[seat];
+		std::vector<uint8_t> bytes = EventStart(EventType::AbilityRoll, game->RealTime);
+		Writer w(bytes);
+		w.U32(serial);
+		for (int score : roll.scores) {
+			w.U8(uint8_t(std::max(0, std::min(score, 255))));
+		}
+		w.U8(uint8_t(std::max(0, std::min(roll.strExtra, 255))));
+		w.U16(uint16_t(std::max(0, std::min(roll.total, 0xFFFF))));
+		AddEvent(seat, std::move(bytes));
+		return true;
+	}
+
+	bool Server::CharacterNow(const Command& cmd, std::string* why)
+	{
+		if (phase == SessionPhase::Lobby || !game) return Fail(why, "no game to create a character in");
+		sessionEvents = true; // the seats hear of the party's new members from now on
+		SessionCharGen::Description description;
+		if (!SessionCharGen::Decode(cmd.text, description, why)) return false;
+		const uint8_t seat = cmd.seat < config.seats ? cmd.seat : Game::HostSeat;
+		const bool host = seat == Game::HostSeat;
+		// a player makes one character; the host may fill the party's other places too
+		if (!host) {
+			for (int i = 0; i < game->GetPartySize(false); ++i) {
+				if (game->SeatOf(game->GetPC(size_t(i), false)) == seat) return Fail(why, "this seat has a character already");
+			}
+			for (const PendingCharacter& pending : pendingCharacters) {
+				if (pending.seat == seat) return Fail(why, "this seat's character waits for the protagonist already");
+			}
+		}
+		const SessionCharGen::Campaign c { campaign == SessionCampaign::ThroneOfBhaal };
+		if (!SessionCharGen::Validate(description, c, rolls[seat], why)) return false;
+		if (game->GetPartySize(false) == 0) {
+			if (!host) {
+				// the protagonist is the host's: this one joins after it
+				if (phase != SessionPhase::CharGen) return Fail(why, "the party has no protagonist");
+				if (1 + pendingCharacters.size() >= PartyMax()) return Fail(why, "the party is full");
+				pendingCharacters.push_back({ seat, description });
+				rolls[seat].clear();
+				SessionChanged();
+				return true;
+			}
+			if (!CreateNow(seat, description, why)) return false;
+			rolls[seat].clear();
+			CreatePending();
+			SessionChanged();
+			return true;
+		}
+		if (!CreateNow(seat, description, why)) return false;
+		rolls[seat].clear();
+		SessionChanged();
+		return true;
+	}
+
+	bool Server::CreateNow(uint8_t seat, const SessionCharGen::Description& description, std::string* why)
+	{
+		const size_t max = PartyMax();
+		if (size_t(game->GetPartySize(false)) >= max) return Fail(why, "the party is full");
+		unsigned int slot = 1;
+		while (slot <= max && game->FindPC(slot)) {
+			++slot;
+		}
+		if (slot > max) return Fail(why, "the party is full");
+		const SessionCharGen::Campaign c { campaign == SessionCampaign::ThroneOfBhaal };
+		Actor* pc = SessionCharGen::Create(*game, description, slot, c, why);
+		if (!pc) return false;
+		if (phase == SessionPhase::Playing) {
+			// a character made in a running game joins beside the protagonist
+			const Actor* protagonist = nullptr;
+			for (int i = 0; i < game->GetPartySize(false) && !protagonist; ++i) {
+				const Actor* other = game->GetPC(size_t(i), false);
+				if (other && other != pc && other->GetCurrentArea()) protagonist = other;
+			}
+			Map* map = protagonist ? protagonist->GetCurrentArea() : game->GetCurrentArea();
+			if (map) {
+				pc->AreaName = map->GetScriptRef();
+				map->AddActor(pc, true);
+				pc->SetPosition(protagonist ? protagonist->Pos : pc->Pos, true, Size(4, 4));
+			}
+			SessionCharGen::FinishCharacter(*game, *pc, c);
+		}
+		// the host's unless a player in the session made it
+		if (seat != Game::HostSeat && seat < config.seats && active[seat]) game->AssignSeat(pc->GetGlobalID(), seat);
+		detailDirty.push_back(pc->GetGlobalID());
+		notes.push_back(fmt::format("seat {} created {} in party slot {} at tick {}", seat, description.name, slot, simTicks));
+		return true;
+	}
+
+	void Server::CreatePending()
+	{
+		std::vector<PendingCharacter> waiting = std::move(pendingCharacters);
+		pendingCharacters.clear();
+		for (const PendingCharacter& pending : waiting) {
+			std::string why;
+			if (!CreateNow(pending.seat, pending.description, &why)) {
+				notes.push_back(fmt::format("the character of seat {} could not join: {}", pending.seat, why));
+				Reject(pending.seat, 0, RejectReason::Refused, "your character could not join: " + why);
+			}
+		}
+	}
+
 	// --- views -------------------------------------------------------------------------------
 
 	std::vector<Map*> Server::SeatAreas(uint8_t seat) const
@@ -979,6 +1482,12 @@ namespace Valhalla {
 	void Server::BuildViews()
 	{
 		views.resize(config.seats);
+		if (phase != SessionPhase::Playing || !game) {
+			for (uint8_t seat = 0; seat < config.seats; ++seat) {
+				BuildLobbyView(seat, views[seat]);
+			}
+			return;
+		}
 		for (uint8_t seat = 0; seat < config.seats; ++seat) {
 			BuildView(seat, views[seat]);
 			const std::vector<Map*> areas = SeatAreas(seat);

@@ -13,10 +13,40 @@
 #include "exports.h"
 #include "globals.h"
 
+#include <array>
+#include <cstdint>
+#include <string>
+#include <vector>
+
 namespace GemRB {
 
 class Game;
 struct Command;
+
+/**
+ * What a session client knows of its session (fork/VALHALLA.md, "A new game"): the server's
+ * Session and AbilityRoll events, for the start screen and character creation.
+ */
+struct SessionInfo {
+	bool known = false; // a Session event came
+	uint8_t phase = 0; // Valhalla::SessionPhase: 0 playing, 1 lobby, 2 character creation
+	uint8_t campaign = 0; // Valhalla::SessionCampaign: 0 none, 1 Shadows of Amn, 2 Throne of Bhaal
+	uint8_t hostSeat = 0;
+	uint8_t partySize = 0;
+	uint8_t partyMax = 0;
+	uint16_t owners = 0; // seats commanding party members, a bit each
+	uint16_t pendingSeats = 0; // seats whose characters wait for the protagonist
+	uint32_t serial = 0;
+	int seat = -1; // this client's seat
+	std::vector<std::string> saves; // the newest first
+	uint32_t rollSerial = 0; // this seat's latest ability roll
+	std::array<int, 6> roll {};
+	int rollStrExtra = 0;
+	int rollTotal = 0;
+	bool joinWaiting = false; // the server's game arrived and waits for SessionJoin()
+	std::string rejection; // why the server refused this seat's last command
+	uint32_t rejections = 0;
+};
 
 class GEM_EXPORT PresentationClient {
 public:
@@ -33,6 +63,13 @@ public:
 	 * False if this client cannot send it (the GUI then does nothing).
 	 */
 	virtual bool SendSessionCommand(const Command& /*cmd*/) { return false; }
+	/** The session's state, nullptr where there is no session (single player, the native client). */
+	virtual const SessionInfo* GetSessionInfo() const { return nullptr; }
+	/**
+	 * While held, the game the server sends (a Join on the save channel) waits, so the start
+	 * screen or character creation stays up; releasing it loads a game that came meanwhile.
+	 */
+	virtual void HoldJoin(bool /*hold*/) {}
 };
 
 }

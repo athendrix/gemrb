@@ -20,7 +20,9 @@
 #include "Command.h"
 #include "InterfaceConfig.h"
 #include "PresentationEvents.h"
+#include "SessionCharGen.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -138,8 +140,27 @@ namespace Valhalla {
 		SequencerOffer = 19, // an effect offers a seat's party member a sequencer or contingency (EF_SEQUENCER)
 		Detail = 32, // a chunk of a detail (fork/CLIENT.md §5)
 		SaveFile = 33, // a chunk of a file of a savegame folder (the save channel)
-		SaveReady = 34 // the savegame folder is complete: its name, the master script, what to do
+		SaveReady = 34, // the savegame folder is complete: its name, the master script, what to do
+		Session = 35, // the session's state: its phase, the party's seats, the saves to continue from (fork/VALHALLA.md, "A new game")
+		AbilityRoll = 36 // the seat's ability roll (CommandVerb::RollAbilities), to that seat
 	};
+
+	/** What a session does (fork/VALHALLA.md, "A new game"). */
+	enum class SessionPhase : uint8_t {
+		Playing = 0, // a game runs: the ticks simulate it
+		Lobby = 1, // no game yet: the host picks a save to continue or a new game
+		CharGen = 2 // a new game is set up, not entered: the seats create their characters
+	};
+	enum class SessionCampaign : uint8_t {
+		None = 0, // a save's game (or none yet)
+		ShadowsOfAmn = 1,
+		ThroneOfBhaal = 2
+	};
+	/** Newest saves the Session event lists (its names fit an event). */
+	constexpr size_t MaxSessionSaves = 8;
+	/** Character creation requests (rolls, characters) one simulation tick runs per seat (the rest are
+	 * refused), so that no seat can crowd out the others. */
+	constexpr size_t MaxCharGenRequestsPerSeat = 2;
 
 	enum class DetailKind : uint8_t {
 		PartyMember = 1, // CHR export, modified stats
@@ -264,13 +285,24 @@ namespace Valhalla {
 		/** The savegame folder and master script the last StartEngine() loaded (empty: none). */
 		static const std::string& StartedSave();
 		static const std::string& StartedMaster();
+		/** The last StartEngine() loaded no game: the session starts in its lobby (ValhallaLoadSave menu, or auto without a save). */
+		static bool StartedLobby();
 		/** core->GlobalScript and the world maps from "SCRIPT,WORLDMAP[,WORLDMAP2]". */
 		static bool ApplyMasterScript(const std::string& list, std::string* error);
 		static void StopEngine();
 
 		/** Loads the game (a fresh demo game) on the running engine; resets this server. */
 		bool Start(const ServerConfig& config, std::string* error);
-		bool Started() const noexcept { return game != nullptr; }
+		bool Started() const noexcept { return started; }
+		/** Lobby and CharGen: no game is simulated; only the session's commands are taken. */
+		SessionPhase Phase() const noexcept { return phase; }
+		SessionCampaign Campaign() const noexcept { return campaign; }
+		/** The Session event as a seat gets it (also sent when the session's state changes). */
+		std::vector<uint8_t> SessionEvent() const;
+		/** Characters waiting for the protagonist (non-host seats created theirs first). */
+		size_t PendingCharacters() const noexcept { return pendingCharacters.size(); }
+		/** A seat's recorded ability rolls (CommandVerb::RollAbilities), oldest first. */
+		const std::vector<SessionCharGen::Roll>& Rolls(uint8_t seat) const;
 
 		/**
 		 * One seat's input for this host tick: a SerializeCommands() list. Every command is
@@ -358,6 +390,26 @@ namespace Valhalla {
 		void BuildSeatDetails();
 		void SendDetail(uint32_t subject, DetailKind kind, std::vector<uint8_t> bytes, int seat = -1);
 		void RunSessionRequests(std::vector<Command>& requests);
+		/** Takes a session verb into this tick's requests, or refuses it over the per tick limits. */
+		struct RequestCounts {
+			size_t saves = 0;
+			std::array<size_t, MaxSeats + 1> chargen {}; // per seat; the last for the server's own
+		};
+		void TakeSessionRequest(Command& cmd, std::vector<Command>& requests, RequestCounts& counts);
+		void SessionTick();
+		void StartLobby();
+		void ResetSession();
+		bool NewGameNow(const Command& cmd, std::string* why);
+		bool StartGameNow(std::string* why);
+		bool RollNow(const Command& cmd, std::string* why);
+		void SetupQueue();
+		void FlushSession();
+		bool CreateNow(uint8_t seat, const SessionCharGen::Description& description, std::string* why);
+		bool CharacterNow(const Command& cmd, std::string* why);
+		void CreatePending();
+		void SessionChanged();
+		uint64_t SessionHash() const;
+		void BuildLobbyView(uint8_t seat, std::vector<uint8_t>& out) const;
 		bool SaveNow(const Command& cmd, std::string* folder, std::string* why);
 		bool LoadNow(const std::string& folder, std::string* why);
 		bool StreamFolder(int seat, const std::string& folder, const std::string& master, SaveAction action, std::string* why);
@@ -366,6 +418,19 @@ namespace Valhalla {
 
 		ServerConfig config;
 		Game* game = nullptr;
+		bool started = false;
+		SessionPhase phase = SessionPhase::Playing;
+		SessionCampaign campaign = SessionCampaign::None;
+		bool sessionEvents = false; // a lobby or character creation happened: Session events go out
+		bool sessionDirty = false;
+		uint32_t sessionSerial = 0; // Session states sent so far
+		std::vector<std::vector<SessionCharGen::Roll>> rolls; // per seat
+		std::vector<uint32_t> rollSerial; // per seat: rolls made so far
+		struct PendingCharacter {
+			uint8_t seat = 0;
+			SessionCharGen::Description description;
+		};
+		std::vector<PendingCharacter> pendingCharacters; // in the order they came
 		uint64_t hash = 0;
 		uint32_t simTicks = 0;
 		uint64_t hostTicks = 0;
@@ -581,6 +646,20 @@ namespace Valhalla {
 		uint32_t total = 0;
 		uint8_t kind = 0;
 		std::vector<uint8_t> payload;
+		// Session: phase, campaign, host seat, party size and its largest, the seats owning party
+		// members, the seats whose characters wait for the protagonist, the newest saves (serial: the state's serial)
+		SessionPhase phase = SessionPhase::Playing;
+		SessionCampaign campaign = SessionCampaign::None;
+		uint8_t hostSeat = 0;
+		uint8_t partySize = 0;
+		uint8_t partyMax = 0;
+		uint16_t owners = 0;
+		uint16_t pendingSeats = 0;
+		std::vector<std::string> saves;
+		// AbilityRoll: the roll's serial (serial), the scores, the exceptional strength and the total
+		std::array<uint8_t, 6> scores {};
+		uint8_t strExtra = 0;
+		uint16_t rollTotal = 0;
 	};
 
 	/** Decodes one event; false if it is malformed or of an unknown type. */

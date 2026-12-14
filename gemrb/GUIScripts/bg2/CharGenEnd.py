@@ -20,6 +20,13 @@ def OnLoad():
 	# set my character up
 	MyChar = GemRB.GetVar ("Slot")
 
+	# a session client (fork/VALHALLA.md, "A new game"): its server finishes the character
+	# (hit points, gold, abilities, equipment) for every seat alike, from this description
+	import ValhallaStart
+	if ValhallaStart.InSessionCharGen ():
+		ValhallaStart.SubmitCharacter (MyChar, GUICommon.GetClassRowName (MyChar))
+		return
+
 	#reputation
 	BGCommon.SetReputation ()
 

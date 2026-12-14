@@ -381,21 +381,12 @@ namespace {
 				}
 				return true;
 			case CommandVerb::SaveGame:
-				// any seat (co-op); a name, not a path: the server makes the folder
-				if (!cmd.actors.empty() || cmd.target || cmd.ints[0] < 0 || cmd.ints[0] > 1 || cmd.ints[1] < 0 || cmd.ints[2] || cmd.ints[3] ||
-				    !cmd.resref.IsEmpty() || cmd.text.size() > 64 || (cmd.ints[0] == 0 && cmd.text.empty()) ||
-				    cmd.text.find_first_of("/\\:") != std::string::npos || HasControlCharacter(cmd.text)) {
-					return Refuse(reason, "save name");
-				}
-				return true;
 			case CommandVerb::LoadGame:
-				// a savegame folder of the server's, by name
-				if (!cmd.actors.empty() || cmd.target || cmd.ints[0] || cmd.ints[1] || cmd.ints[2] || cmd.ints[3] || !cmd.resref.IsEmpty() ||
-				    cmd.text.empty() || cmd.text.size() > 80 || cmd.text.find_first_of("/\\:") != std::string::npos || cmd.text[0] == '.' ||
-				    HasControlCharacter(cmd.text)) {
-					return Refuse(reason, "savegame folder name");
-				}
-				return true;
+			case CommandVerb::NewGame:
+			case CommandVerb::CreateCharacter:
+			case CommandVerb::RollAbilities:
+			case CommandVerb::StartGame:
+				return CheckSessionCommand(cmd, reason);
 			case CommandVerb::AssignSeat:
 				// the host hands party members to the seats; a leaving seat's go back (the session's own)
 				if (cmd.seat != Game::HostSeat && cmd.seat != CommandQueue::SessionSeat) return Refuse(reason, "host only");
@@ -497,6 +488,75 @@ namespace {
 			return CommandDetail::CheckPeerApplySpell(game, part, &before, reason, index + 1 < parts.size() ? &parts[index + 1] : nullptr);
 		}
 		return CheckPeer(game, part, &before, reason);
+	}
+}
+
+bool IsSessionVerb(CommandVerb verb)
+{
+	switch (verb) {
+		case CommandVerb::SaveGame:
+		case CommandVerb::LoadGame:
+		case CommandVerb::NewGame:
+		case CommandVerb::CreateCharacter:
+		case CommandVerb::RollAbilities:
+		case CommandVerb::StartGame:
+			return true;
+		default:
+			return false;
+	}
+}
+
+bool CheckSessionCommand(const Command& cmd, std::string* reason)
+{
+	const bool host = cmd.seat == Game::HostSeat || cmd.seat == CommandQueue::SessionSeat;
+	const bool noObjects = cmd.actors.empty() && !cmd.target && cmd.resref.IsEmpty() && !cmd.flags;
+	switch (cmd.verb) {
+		case CommandVerb::SaveGame:
+			// any seat (co-op); a name, not a path: the server makes the folder
+			if (!noObjects || cmd.ints[0] < 0 || cmd.ints[0] > 1 || cmd.ints[1] < 0 || cmd.ints[2] || cmd.ints[3] ||
+			    cmd.text.size() > 64 || (cmd.ints[0] == 0 && cmd.text.empty()) ||
+			    cmd.text.find_first_of("/\\:") != std::string::npos || HasControlCharacter(cmd.text)) {
+				return Refuse(reason, "save name");
+			}
+			return true;
+		case CommandVerb::LoadGame:
+			// a savegame folder of the server's, by name
+			if (!noObjects || cmd.ints[0] || cmd.ints[1] || cmd.ints[2] || cmd.ints[3] ||
+			    cmd.text.empty() || cmd.text.size() > 80 || cmd.text.find_first_of("/\\:") != std::string::npos || cmd.text[0] == '.' ||
+			    HasControlCharacter(cmd.text)) {
+				return Refuse(reason, "savegame folder name");
+			}
+			return true;
+		case CommandVerb::NewGame:
+			// it ends the game for every seat, as the host's start menu does
+			if (!host) return Refuse(reason, "host only");
+			if (!noObjects || cmd.ints[0] < 0 || cmd.ints[0] > 1 || cmd.ints[1] || cmd.ints[2] || cmd.ints[3] || !cmd.text.empty()) {
+				return Refuse(reason, "new game campaign");
+			}
+			return true;
+		case CommandVerb::StartGame:
+			if (!host) return Refuse(reason, "host only");
+			if (!noObjects || cmd.ints[0] || cmd.ints[1] || cmd.ints[2] || cmd.ints[3] || !cmd.text.empty()) {
+				return Refuse(reason, "start game fields");
+			}
+			return true;
+		case CommandVerb::RollAbilities:
+			// table row names: the server looks them up (and refuses what it does not find)
+			if (!noObjects || cmd.ints[0] < 0 || cmd.ints[0] > 1023 || cmd.ints[1] || cmd.ints[2] || cmd.ints[3] ||
+			    cmd.text.empty() || cmd.text.size() > 64 ||
+			    !std::all_of(cmd.text.begin(), cmd.text.end(), [](char c) { return std::isalnum(uint8_t(c)) || c == '_' || c == ','; })) {
+				return Refuse(reason, "ability roll fields");
+			}
+			return true;
+		case CommandVerb::CreateCharacter:
+			// the description is parsed and checked by the server (SessionCharGen::Decode, Validate)
+			if (!noObjects || cmd.ints[0] || cmd.ints[1] || cmd.ints[2] || cmd.ints[3] || cmd.text.empty() ||
+			    cmd.text.size() > MaxCharacterDescription || cmd.text.find('\0') != std::string::npos) {
+				return Refuse(reason, "character description");
+			}
+			return true;
+		default:
+			return true;
 	}
 }
 }

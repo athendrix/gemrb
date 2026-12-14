@@ -1,0 +1,763 @@
+// SPDX-FileCopyrightText: 2026 Contributors to the GemRB project <https://gemrb.org>
+//
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+// A new game in a Valhalla session (fork/VALHALLA.md, "A new game"): the session's lobby and
+// character creation commands, their peer rules, the character description's wire format, and,
+// on the real BG2:EE data (GEMRB_TEST_BG2EE: the game's folder; skipped without it), the whole
+// start: a new game, server rolls, characters checked against the rules and made, the game
+// started and saved for the seats, a late join.
+
+#include "ie_stats.h"
+
+#include "LiveGameFixture.h"
+
+#include "../../core/Command.h"
+#include "../../core/Determinism.h"
+#include "../../core/Game.h"
+#include "../../core/Inventory.h"
+#include "../../core/Map.h"
+#include "../../core/Scriptable/Actor.h"
+#include "../../core/SessionCharGen.h"
+#include "../../core/StateHash.h"
+#include "../../core/Streams/FileStream.h"
+#include "../../core/System/VFS.h"
+#include "../../sim/ValhallaServer.h"
+
+#include <algorithm>
+#include <cstdlib>
+#include <gtest/gtest.h>
+#include <random>
+#include <string>
+#include <unistd.h>
+#include <vector>
+
+namespace GemRB {
+
+using Valhalla::RejectReason;
+using Valhalla::Server;
+using Valhalla::ServerConfig;
+using Valhalla::SessionPhase;
+
+namespace {
+
+	Valhalla::SubmitResult Send(Server& server, uint8_t seat, const std::vector<Command>& cmds)
+	{
+		const std::vector<uint8_t> bytes = SerializeCommands(cmds);
+		return server.Submit(seat, bytes.data(), bytes.size());
+	}
+
+	std::vector<Valhalla::EventData> SeatEvents(const Server& server, int seat)
+	{
+		std::vector<Valhalla::EventData> out;
+		for (const Valhalla::OutEvent& event : server.Events()) {
+			if (event.seat != -1 && event.seat != seat) continue;
+			Valhalla::EventData decoded;
+			EXPECT_TRUE(Valhalla::DecodeEvent(event.bytes.data(), event.bytes.size(), decoded));
+			out.push_back(decoded);
+		}
+		return out;
+	}
+
+	bool HasEvent(const Server& server, int seat, Valhalla::EventType type, Valhalla::EventData* found = nullptr)
+	{
+		for (const Valhalla::EventData& event : SeatEvents(server, seat)) {
+			if (event.type != type) continue;
+			if (found) *found = event;
+			return true;
+		}
+		return false;
+	}
+
+	ServerConfig Lobby(uint8_t seats = 3)
+	{
+		ServerConfig config;
+		config.seats = seats;
+		config.hostTicksPerSimTick = 1;
+		config.demoParty = false; // no game loaded: the lobby
+		return config;
+	}
+
+	Command NewGame(bool tob)
+	{
+		Command cmd(CommandVerb::NewGame);
+		cmd.ints[0] = tob ? 1 : 0;
+		return cmd;
+	}
+
+	Command Roll(const std::string& race, const std::string& cls, int kit = 0)
+	{
+		Command cmd(CommandVerb::RollAbilities);
+		cmd.text = race + "," + cls;
+		cmd.ints[0] = kit;
+		return cmd;
+	}
+
+	Command Character(const SessionCharGen::Description& description)
+	{
+		Command cmd(CommandVerb::CreateCharacter);
+		cmd.text = SessionCharGen::Encode(description);
+		return cmd;
+	}
+
+}
+
+// --- the peer rules and the description (no game data) ----------------------------------------
+
+TEST(SessionCommands, HostOnlyVerbsAndBounds)
+{
+	std::string why;
+	Command cmd = NewGame(false);
+	cmd.seat = Game::HostSeat;
+	EXPECT_TRUE(CheckSessionCommand(cmd, &why)) << why;
+	cmd.seat = 1;
+	EXPECT_FALSE(CheckSessionCommand(cmd, &why));
+	cmd = NewGame(true);
+	cmd.seat = Game::HostSeat;
+	EXPECT_TRUE(CheckSessionCommand(cmd));
+	cmd.ints[0] = 2; // no such campaign
+	EXPECT_FALSE(CheckSessionCommand(cmd));
+	cmd = NewGame(false);
+	cmd.seat = Game::HostSeat;
+	cmd.actors.push_back(1); // a session command names no actors
+	EXPECT_FALSE(CheckSessionCommand(cmd));
+
+	Command start(CommandVerb::StartGame);
+	start.seat = Game::HostSeat;
+	EXPECT_TRUE(CheckSessionCommand(start));
+	start.seat = 3;
+	EXPECT_FALSE(CheckSessionCommand(start));
+
+	// any seat rolls and creates; the server checks the content when it runs them
+	Command roll = Roll("HUMAN", "FIGHTER");
+	roll.seat = 2;
+	EXPECT_TRUE(CheckSessionCommand(roll, &why)) << why;
+	roll.text = "HUMAN,FIGHTER;rm -rf";
+	EXPECT_FALSE(CheckSessionCommand(roll));
+	roll.text = std::string(65, 'A');
+	EXPECT_FALSE(CheckSessionCommand(roll));
+	roll.text = "HUMAN,FIGHTER";
+	roll.ints[0] = -1;
+	EXPECT_FALSE(CheckSessionCommand(roll));
+
+	Command create(CommandVerb::CreateCharacter);
+	create.seat = 4;
+	create.text = "v=1";
+	EXPECT_TRUE(CheckSessionCommand(create));
+	create.text = std::string(MaxCharacterDescription + 1, 'x');
+	EXPECT_FALSE(CheckSessionCommand(create));
+	create.text = std::string("v=1\0x", 5);
+	EXPECT_FALSE(CheckSessionCommand(create));
+	create.text.clear();
+	EXPECT_FALSE(CheckSessionCommand(create));
+
+	EXPECT_TRUE(IsSessionVerb(CommandVerb::NewGame));
+	EXPECT_TRUE(IsSessionVerb(CommandVerb::LoadGame));
+	EXPECT_FALSE(IsSessionVerb(CommandVerb::Action));
+}
+
+TEST(SessionCommands, DescriptionRoundTripAndFuzz)
+{
+	SessionCharGen::Description d;
+	d.sex = 2;
+	d.race = "HALF_ELF";
+	d.classRow = "FIGHTER_MAGE";
+	d.kit = 0;
+	d.alignment = 0x22;
+	d.abilities = { 17, 16, 15, 14, 13, 12 };
+	d.strExtra = 0;
+	d.skills = { { "STEALTH", 0 } };
+	d.profs = { { 8, 2 }, { 12, 1 } };
+	d.wizardSpells = { ResRef("SPWI112"), ResRef("SPWI104") };
+	d.colors = { 1, 2, 3, 4, 5, 6, 7 };
+	d.portraitLarge = "NCERNDL";
+	d.portraitSmall = "NCERNDS";
+	d.sound = "MALE001";
+	d.name = "Gr\xc3\xbcnhilde";
+	d.bio = "A wanderer, = and , and ; in the text.\nSecond line.";
+	const std::string text = SessionCharGen::Encode(d);
+	EXPECT_LE(text.size(), MaxCharacterDescription);
+	SessionCharGen::Description back;
+	std::string why;
+	ASSERT_TRUE(SessionCharGen::Decode(text, back, &why)) << why;
+	EXPECT_TRUE(back == d);
+
+	// malformed: refused, never a crash
+	const char* bad[] = { "", "v=2", "v=1;sex=3", "v=1;ab=99,1,1,1,1,1", "v=1;name=\x01x", "v=1;ws=1", "v=1;col=1,2", "v=1;pf=8:9", "v=1;name=\xc0\xaf" };
+	for (const char* sample : bad) {
+		SessionCharGen::Description out;
+		EXPECT_FALSE(SessionCharGen::Decode(sample, out, &why)) << sample;
+	}
+	std::mt19937 rng(1234);
+	for (int i = 0; i < 20000; ++i) {
+		std::string mutated = text;
+		const int edits = 1 + int(rng() % 4);
+		for (int e = 0; e < edits; ++e) {
+			const size_t at = rng() % mutated.size();
+			switch (rng() % 3) {
+				case 0:
+					mutated[at] = char(rng() & 0xFF);
+					break;
+				case 1:
+					mutated.erase(at, 1 + rng() % 8);
+					break;
+				default:
+					mutated.insert(at, 1, char(rng() & 0xFF));
+			}
+			if (mutated.empty()) mutated = "v";
+		}
+		SessionCharGen::Description out;
+		if (SessionCharGen::Decode(mutated, out, &why)) {
+			// what decodes encodes within the command's limit and decodes the same
+			const std::string again = SessionCharGen::Encode(out);
+			EXPECT_LE(again.size(), MaxCharacterDescription + 64);
+			SessionCharGen::Description twice;
+			EXPECT_TRUE(SessionCharGen::Decode(again, twice, &why)) << why;
+			EXPECT_TRUE(twice == out);
+		}
+	}
+}
+
+TEST(SessionCommands, EventsDecode)
+{
+	// the decoders refuse truncated Session and AbilityRoll events
+	std::vector<uint8_t> session = { uint8_t(Valhalla::EventType::Session), Valhalla::EventVersion, 0, 0, 0, 0, 1, 2, 0, 1, 6, 1, 0, 0, 0, 7, 0, 0, 0, 1, 3, 'a', 'b', 'c' };
+	Valhalla::EventData event;
+	ASSERT_TRUE(Valhalla::DecodeEvent(session.data(), session.size(), event));
+	EXPECT_EQ(event.phase, SessionPhase::Lobby);
+	EXPECT_EQ(event.campaign, Valhalla::SessionCampaign::ThroneOfBhaal);
+	EXPECT_EQ(event.partyMax, 6);
+	EXPECT_EQ(event.serial, 7u);
+	ASSERT_EQ(event.saves.size(), 1u);
+	EXPECT_EQ(event.saves[0], "abc");
+	for (size_t n = 0; n < session.size(); ++n) {
+		EXPECT_FALSE(Valhalla::DecodeEvent(session.data(), n, event)) << n;
+	}
+	session[6] = 9; // no such phase
+	EXPECT_FALSE(Valhalla::DecodeEvent(session.data(), session.size(), event));
+	std::vector<uint8_t> roll = { uint8_t(Valhalla::EventType::AbilityRoll), Valhalla::EventVersion, 0, 0, 0, 0, 3, 0, 0, 0, 18, 17, 16, 15, 14, 13, 55, 93, 0 };
+	ASSERT_TRUE(Valhalla::DecodeEvent(roll.data(), roll.size(), event));
+	EXPECT_EQ(event.serial, 3u);
+	EXPECT_EQ(event.scores[0], 18);
+	EXPECT_EQ(event.strExtra, 55);
+	EXPECT_EQ(event.rollTotal, 93);
+	roll.pop_back();
+	EXPECT_FALSE(Valhalla::DecodeEvent(roll.data(), roll.size(), event));
+}
+
+// --- the lobby on the demo game ---------------------------------------------------------------
+
+class SessionLobbyTest : public LiveGameTest {
+public:
+	static void SetUpTestSuite()
+	{
+		LiveGameTest::SetUpTestSuite();
+		core->SetDeterministicMode(true, Determinism::DefaultSeed);
+	}
+
+	static void TearDownTestSuite()
+	{
+		core->SetDeterministicMode(false, Determinism::DefaultSeed);
+		LiveGameTest::TearDownTestSuite();
+	}
+
+protected:
+	static void StartLobby(Server& server, const ServerConfig& config)
+	{
+		core->StopGameControl();
+		core->SetGame(nullptr);
+		std::string error;
+		ASSERT_TRUE(server.Start(config, &error)) << error;
+		ASSERT_EQ(server.Phase(), SessionPhase::Lobby);
+	}
+};
+
+TEST_F(SessionLobbyTest, LobbyTakesOnlyTheSessionsCommands)
+{
+	Server server;
+	StartLobby(server, Lobby());
+	EXPECT_TRUE(server.Started());
+	EXPECT_EQ(server.GetGame(), nullptr);
+	server.SimTick();
+	// every seat hears what the session does; views are headers
+	Valhalla::EventData session;
+	ASSERT_TRUE(HasEvent(server, 1, Valhalla::EventType::Session, &session));
+	EXPECT_EQ(session.phase, SessionPhase::Lobby);
+	EXPECT_EQ(session.partySize, 0);
+	Valhalla::ViewData view;
+	ASSERT_TRUE(Valhalla::DecodeView(server.View(2).data(), server.View(2).size(), view));
+	EXPECT_EQ(view.seat, 2);
+	EXPECT_TRUE(view.party.empty());
+	EXPECT_TRUE(view.areas.empty());
+
+	// no game: game commands are refused, so are the host's verbs from another seat
+	Command move(CommandVerb::Action);
+	move.text = "MoveToPoint([10.10])";
+	EXPECT_EQ(Send(server, 0, { move }).rejected, 1u);
+	EXPECT_EQ(Send(server, 1, { NewGame(false) }).rejected, 1u);
+	EXPECT_EQ(Send(server, 2, { Command(CommandVerb::StartGame) }).rejected, 1u);
+	// the host's StartGame and a roll are taken, then refused when they run: no new game yet
+	EXPECT_EQ(Send(server, 0, { Command(CommandVerb::StartGame) }).accepted, 1u);
+	EXPECT_EQ(Send(server, 1, { Roll("HUMAN", "FIGHTER") }).accepted, 1u);
+	server.SimTick();
+	EXPECT_EQ(server.Phase(), SessionPhase::Lobby);
+	EXPECT_TRUE(HasEvent(server, 0, Valhalla::EventType::CommandRejected));
+	EXPECT_TRUE(HasEvent(server, 1, Valhalla::EventType::CommandRejected));
+	EXPECT_TRUE(server.Rolls(1).empty());
+}
+
+TEST_F(SessionLobbyTest, NewGameRunsBetweenTicksAndReplicasAgree)
+{
+	// two replicas given the same input: the same phase, the same hashes, tick by tick
+	std::vector<uint64_t> hashes[2];
+	for (int replica = 0; replica < 2; ++replica) {
+		Server server;
+		StartLobby(server, Lobby());
+		server.SimTick();
+		hashes[replica].push_back(server.StateHash());
+		ASSERT_EQ(Send(server, 0, { NewGame(false) }).accepted, 1u);
+		server.SimTick();
+		EXPECT_EQ(server.Phase(), SessionPhase::CharGen);
+		ASSERT_NE(server.GetGame(), nullptr);
+		EXPECT_EQ(server.GetGame()->GetPartySize(false), 0);
+		Valhalla::EventData session;
+		ASSERT_TRUE(HasEvent(server, 2, Valhalla::EventType::Session, &session));
+		EXPECT_EQ(session.phase, SessionPhase::CharGen);
+		hashes[replica].push_back(server.StateHash());
+		// a second new game is refused: the lobby is over
+		ASSERT_EQ(Send(server, 0, { NewGame(true) }).accepted, 1u);
+		server.SimTick();
+		EXPECT_TRUE(HasEvent(server, 0, Valhalla::EventType::CommandRejected));
+		// game commands still wait for the game's start
+		Command move(CommandVerb::Action);
+		EXPECT_EQ(Send(server, 0, { move }).rejected, 1u);
+		// without the protagonist there is nothing to start
+		ASSERT_EQ(Send(server, 0, { Command(CommandVerb::StartGame) }).accepted, 1u);
+		server.SimTick();
+		EXPECT_EQ(server.Phase(), SessionPhase::CharGen);
+		hashes[replica].push_back(server.StateHash());
+	}
+	EXPECT_EQ(hashes[0], hashes[1]);
+}
+
+// --- the whole start on BG2:EE --------------------------------------------------------------------
+
+class SessionRealDataTest : public testing::Test {
+public:
+	static std::unique_ptr<Interface>& Engine()
+	{
+		static std::unique_ptr<Interface> engine;
+		return engine;
+	}
+
+	static path_t& SaveRoot()
+	{
+		static path_t root;
+		return root;
+	}
+
+	/** GemRB keeps values from the game's data in statics (one game per process), so a real game's
+	 * engine changes the demo tests after it: these tests run only when the filter picks them. */
+	static bool RunAlone()
+	{
+		const std::string filter = GTEST_FLAG_GET(filter);
+		return filter.find("SessionRealData") != std::string::npos;
+	}
+
+	static void SetUpTestSuite()
+	{
+		const char* game = std::getenv("GEMRB_TEST_BG2EE");
+		if (!game || !*game || !FileExists(PathJoin(path_t(game), "chitin.key")) || !RunAlone()) return;
+		setlocale(LC_ALL, "C.utf8");
+		InterfaceConfig settings = LoadFromCFG("../../tester.cfg");
+		settings.Set("GameType", "bg2ee");
+		settings.Set("GamePath", game);
+		settings.Set("GameLanguagePath", "lang/en_US");
+		SaveRoot() = PathJoin(path_t(testing::TempDir()), fmt::format("gemrb-session-newgame-{}", getpid()));
+		if (!MakeDirectories(PathJoin(SaveRoot(), "cache"))) return;
+		settings.Set("CachePath", PathJoin(SaveRoot(), "cache"));
+		settings.Set("SavePath", SaveRoot());
+		if (const char* mod = std::getenv("GEMRB_TEST_MODPATH")) settings.Set("ModPath", mod); // the 5e rules' tables
+		ToggleLogging(true);
+		SetMainLogLevel(ERROR);
+		Engine() = std::make_unique<Interface>(LoadFromDictionary(std::move(settings)));
+		core->SetDeterministicMode(true, Determinism::DefaultSeed);
+	}
+
+	static void TearDownTestSuite()
+	{
+		if (!Engine()) return;
+		core->StopGameControl();
+		core->SetGame(nullptr);
+		core->SetDeterministicMode(false, Determinism::DefaultSeed);
+		VideoDriver.reset();
+		Engine().reset();
+		core = nullptr;
+		PluginMgr::Get()->RunCleanup();
+	}
+
+	void SetUp() override
+	{
+		if (!Engine()) {
+			GTEST_SKIP() << "set GEMRB_TEST_BG2EE to a BG2:EE folder and run these tests on their own "
+					"(--gtest_filter='SessionRealData*')";
+		}
+	}
+
+protected:
+	static void StartLobby(Server& server, uint8_t seats = 3)
+	{
+		core->StopGameControl();
+		core->SetGame(nullptr);
+		std::string error;
+		ASSERT_TRUE(server.Start(Lobby(seats), &error)) << error;
+		server.SimTick();
+	}
+
+	static void NewCampaign(Server& server, bool tob)
+	{
+		ASSERT_EQ(Send(server, 0, { NewGame(tob) }).accepted, 1u);
+		server.SimTick();
+		ASSERT_EQ(server.Phase(), SessionPhase::CharGen);
+	}
+
+	/** Rolls for seat and returns the roll the AbilityRoll event announced. */
+	static SessionCharGen::Roll RollFor(Server& server, uint8_t seat, const std::string& race, const std::string& cls, int kit = 0)
+	{
+		const size_t before = server.Rolls(seat).size();
+		EXPECT_EQ(Send(server, seat, { Roll(race, cls, kit) }).accepted, 1u);
+		server.SimTick();
+		Valhalla::EventData event;
+		EXPECT_TRUE(HasEvent(server, seat, Valhalla::EventType::AbilityRoll, &event));
+		EXPECT_EQ(server.Rolls(seat).size(), std::min(before + 1, SessionCharGen::MaxRolls));
+		SessionCharGen::Roll roll = server.Rolls(seat).back();
+		EXPECT_EQ(int(event.rollTotal), roll.total);
+		for (size_t i = 0; i < 6; ++i) {
+			EXPECT_EQ(int(event.scores[i]), roll.scores[i]);
+		}
+		return roll;
+	}
+
+	static void Portraits(SessionCharGen::Description& d)
+	{
+		for (const char* name : { "NCERND", "NKELDOR", "NANOMEN", "NEDWIN" }) {
+			for (const char* large : { "L", "M" }) {
+				const ResRef l(std::string(name) + large);
+				const ResRef s(std::string(name) + "S");
+				if (gamedata->Exists(l, IE_BMP_CLASS_ID, true) && gamedata->Exists(s, IE_BMP_CLASS_ID, true)) {
+					d.portraitLarge = l;
+					d.portraitSmall = s;
+					return;
+				}
+			}
+		}
+	}
+
+	static SessionCharGen::Description Describe(const std::string& race, const std::string& cls, int alignment, const SessionCharGen::Roll& roll, bool tob, const std::string& name, int kit = 0)
+	{
+		SessionCharGen::Description d;
+		d.sex = 1;
+		d.race = race;
+		d.classRow = cls;
+		d.kit = kit;
+		d.alignment = alignment;
+		d.abilities = roll.scores;
+		d.strExtra = roll.strExtra;
+		d.colors = { 30, 31, 32, 33, 34, 35, 36 };
+		Portraits(d);
+		d.sound = "MALE001";
+		d.name = name;
+		d.bio = "Raised in Candlekeep, more or less.";
+		std::string why;
+		EXPECT_TRUE(SessionCharGen::Complete(d, SessionCharGen::Campaign { tob }, &why)) << why;
+		return d;
+	}
+
+	static bool Refused(Server& server, uint8_t seat, const SessionCharGen::Description& d)
+	{
+		const int before = server.GetGame()->GetPartySize(false);
+		const size_t pending = server.PendingCharacters();
+		if (Send(server, seat, { Character(d) }).accepted != 1) return true;
+		server.SimTick();
+		const bool rejected = HasEvent(server, seat, Valhalla::EventType::CommandRejected);
+		return rejected && server.GetGame()->GetPartySize(false) == before && server.PendingCharacters() == pending;
+	}
+};
+
+TEST_F(SessionRealDataTest, RollsComeFromTheSimulationAndRepeat)
+{
+	std::vector<SessionCharGen::Roll> rolls[2];
+	uint64_t hashes[2] = {};
+	for (int replica = 0; replica < 2; ++replica) {
+		Server server;
+		StartLobby(server);
+		NewCampaign(server, false);
+		for (int i = 0; i < 5; ++i) {
+			rolls[replica].push_back(RollFor(server, uint8_t(i % 3), "HUMAN", "FIGHTER"));
+		}
+		rolls[replica].push_back(RollFor(server, 1, "DWARF", "FIGHTER"));
+		hashes[replica] = server.StateHash();
+		for (const SessionCharGen::Roll& roll : rolls[replica]) {
+			EXPECT_GE(roll.total, 75);
+			EXPECT_GE(roll.strExtra, 1); // fighters have exceptional strength
+			EXPECT_LE(roll.strExtra, 100);
+		}
+		// a dwarf's constitution is at least 11, its charisma at most 17 (abracerq, abracead)
+		EXPECT_GE(rolls[replica].back().scores[2], 11);
+		EXPECT_LE(rolls[replica].back().scores[5], 17);
+		// bad rolls are refused
+		EXPECT_EQ(Send(server, 1, { Roll("NOBODY", "FIGHTER") }).accepted, 1u);
+		server.SimTick();
+		EXPECT_TRUE(HasEvent(server, 1, Valhalla::EventType::CommandRejected));
+	}
+	EXPECT_EQ(hashes[0], hashes[1]);
+	ASSERT_EQ(rolls[0].size(), rolls[1].size());
+	for (size_t i = 0; i < rolls[0].size(); ++i) {
+		EXPECT_EQ(rolls[0][i].scores, rolls[1][i].scores) << i;
+		EXPECT_EQ(rolls[0][i].strExtra, rolls[1][i].strExtra) << i;
+	}
+	// not all the same: the rolls go on
+	EXPECT_NE(rolls[0][0].scores, rolls[0][1].scores);
+
+	// a seat asking for many rolls at once gets two a tick, and the others theirs
+	Server server;
+	StartLobby(server);
+	NewCampaign(server, false);
+	const std::vector<Command> many(6, Roll("HUMAN", "FIGHTER"));
+	EXPECT_EQ(Send(server, 1, many).accepted, 6u);
+	EXPECT_EQ(Send(server, 2, { Roll("ELF", "MAGE") }).accepted, 1u);
+	server.SimTick();
+	EXPECT_EQ(server.Rolls(1).size(), Valhalla::MaxCharGenRequestsPerSeat);
+	EXPECT_EQ(server.Rolls(2).size(), 1u);
+	EXPECT_TRUE(HasEvent(server, 1, Valhalla::EventType::CommandRejected));
+	EXPECT_FALSE(HasEvent(server, 2, Valhalla::EventType::CommandRejected));
+}
+
+TEST_F(SessionRealDataTest, IllegalCharactersAreRefused)
+{
+	Server server;
+	StartLobby(server);
+	NewCampaign(server, false);
+	const SessionCharGen::Roll roll = RollFor(server, 0, "HUMAN", "PALADIN");
+	const SessionCharGen::Description good = Describe("HUMAN", "PALADIN", 0x11, roll, false, "Keldorn II");
+	std::string why;
+	ASSERT_TRUE(SessionCharGen::Validate(good, SessionCharGen::Campaign { false }, server.Rolls(0), &why)) << why;
+
+	SessionCharGen::Description d = good;
+	d.alignment = 0x33; // a chaotic evil paladin
+	EXPECT_TRUE(Refused(server, 0, d));
+	d = good;
+	d.race = "HALFLING"; // halflings cannot be paladins
+	EXPECT_TRUE(Refused(server, 0, d));
+	d = good;
+	d.abilities[5] = 3; // paladins need charisma 17
+	EXPECT_TRUE(Refused(server, 0, d));
+	d = good;
+	d.abilities[0] = std::max(3, d.abilities[0] - 1); // not the rolled total
+	if (d.abilities[0] != good.abilities[0]) {
+		EXPECT_TRUE(Refused(server, 0, d));
+	}
+	d = good;
+	d.strExtra = good.strExtra == 100 ? 99 : good.strExtra + 1;
+	EXPECT_TRUE(Refused(server, 0, d));
+	d = good;
+	if (!d.profs.empty()) {
+		d.profs[0].second += 1; // a point too many
+		EXPECT_TRUE(Refused(server, 0, d));
+	}
+	d = good;
+	d.skills = { { "STEALTH", 20 } }; // paladins learn no thief skills
+	EXPECT_TRUE(Refused(server, 0, d));
+	d = good;
+	d.kit = 1; // not a paladin kit
+	EXPECT_TRUE(Refused(server, 0, d));
+	d = good;
+	d.wizardSpells = { ResRef("SPWI112") };
+	EXPECT_TRUE(Refused(server, 0, d));
+	d = good;
+	d.portraitLarge = "NOSUCHPT";
+	EXPECT_TRUE(Refused(server, 0, d));
+	d = good;
+	d.name.clear();
+	EXPECT_TRUE(Refused(server, 0, d));
+	d = good;
+	d.name = "Bad\x07Name";
+	EXPECT_TRUE(Refused(server, 0, d));
+	d = good;
+	d.name = std::string(SessionCharGen::MaxName + 1, 'x');
+	EXPECT_TRUE(Refused(server, 0, d));
+
+	// a mage picks exactly its spells, from what it may learn
+	const SessionCharGen::Roll mageRoll = RollFor(server, 0, "ELF", "MAGE");
+	const SessionCharGen::Description mage = Describe("ELF", "MAGE", 0x22, mageRoll, false, "Xan II");
+	ASSERT_TRUE(SessionCharGen::Validate(mage, SessionCharGen::Campaign { false }, server.Rolls(0), &why)) << why;
+	ASSERT_FALSE(mage.wizardSpells.empty());
+	d = mage;
+	d.wizardSpells.pop_back();
+	EXPECT_FALSE(SessionCharGen::Validate(d, SessionCharGen::Campaign { false }, server.Rolls(0), &why));
+	d = mage;
+	d.wizardSpells.push_back(d.wizardSpells.front()); // twice
+	EXPECT_FALSE(SessionCharGen::Validate(d, SessionCharGen::Campaign { false }, server.Rolls(0), &why));
+	d = mage;
+	d.wizardSpells.back() = ResRef("SPWI901"); // ninth level at the start
+	EXPECT_FALSE(SessionCharGen::Validate(d, SessionCharGen::Campaign { false }, server.Rolls(0), &why));
+
+	// fuzzed descriptions: refused or valid, the server never falls over
+	std::mt19937 rng(99);
+	const std::string text = SessionCharGen::Encode(good);
+	for (int i = 0; i < 300; ++i) {
+		std::string mutated = text;
+		const size_t at = rng() % mutated.size();
+		mutated[at] = char(' ' + rng() % 90);
+		SessionCharGen::Description out;
+		if (!SessionCharGen::Decode(mutated, out, &why)) continue;
+		(void) SessionCharGen::Validate(out, SessionCharGen::Campaign { false }, server.Rolls(0), &why);
+	}
+	// nothing was made
+	EXPECT_EQ(server.GetGame()->GetPartySize(false), 0);
+}
+
+TEST_F(SessionRealDataTest, SeatsCreateTheirCharactersAndTheHostStarts)
+{
+	uint64_t startHash[2] = {};
+	for (int replica = 0; replica < 2; ++replica) {
+		Server server;
+		StartLobby(server);
+		NewCampaign(server, false);
+		// seat 1 is done first: its character waits for the protagonist
+		const SessionCharGen::Roll roll1 = RollFor(server, 1, "DWARF", "FIGHTER");
+		ASSERT_EQ(Send(server, 1, { Character(Describe("DWARF", "FIGHTER", 0x12, roll1, false, "Korgan II")) }).accepted, 1u);
+		server.SimTick();
+		ASSERT_EQ(server.PendingCharacters(), 1u);
+		Valhalla::EventData session;
+		ASSERT_TRUE(HasEvent(server, 1, Valhalla::EventType::Session, &session));
+		EXPECT_EQ(session.pendingSeats, 1u << 1);
+		// a second character of seat 1 is refused
+		const SessionCharGen::Roll again = RollFor(server, 1, "HUMAN", "FIGHTER");
+		EXPECT_TRUE(Refused(server, 1, Describe("HUMAN", "FIGHTER", 0x11, again, false, "Twice")));
+		// the game cannot start yet
+		ASSERT_EQ(Send(server, 0, { Command(CommandVerb::StartGame) }).accepted, 1u);
+		server.SimTick();
+		EXPECT_EQ(server.Phase(), SessionPhase::CharGen);
+
+		const SessionCharGen::Roll roll0 = RollFor(server, 0, "HUMAN", "MAGE");
+		ASSERT_EQ(Send(server, 0, { Character(Describe("HUMAN", "MAGE", 0x22, roll0, false, "Gorion's Ward")) }).accepted, 1u);
+		server.SimTick();
+		Game* game = server.GetGame();
+		ASSERT_EQ(game->GetPartySize(false), 2);
+		EXPECT_EQ(server.PendingCharacters(), 0u);
+		const Actor* protagonist = game->FindPC(1);
+		const Actor* second = game->FindPC(2);
+		ASSERT_TRUE(protagonist && second);
+		EXPECT_EQ(protagonist->GetName(), StringFromUtf8("Gorion's Ward"));
+		EXPECT_EQ(server.OwnerOf(protagonist), int(Game::HostSeat));
+		EXPECT_EQ(server.OwnerOf(second), 1);
+		EXPECT_EQ(protagonist->GetBase(IE_CLASS), 1u);
+		EXPECT_EQ(second->GetBase(IE_RACE), 4u); // DWARF
+		EXPECT_EQ(protagonist->GetBase(IE_XP), 89000u); // clskills STARTXP: BG2 starts at level 7-8
+		EXPECT_GT(protagonist->GetBase(IE_MAXHITPOINTS), 0u);
+		EXPECT_GT(protagonist->spellbook.GetKnownSpellsCount(IE_SPELL_TYPE_WIZARD, 0), 0u);
+
+		ASSERT_EQ(Send(server, 0, { Command(CommandVerb::StartGame) }).accepted, 1u);
+		server.SimTick();
+		ASSERT_EQ(server.Phase(), SessionPhase::Playing);
+		game = server.GetGame();
+		ASSERT_NE(game->GetCurrentArea(), nullptr);
+		EXPECT_EQ(game->GetCurrentArea()->GetScriptRef(), ResRef("AR0602")); // Irenicus' dungeon
+		EXPECT_FALSE(server.SessionSave().empty());
+		EXPECT_EQ(server.SavesDone(), 1u);
+		startHash[replica] = server.StateHash();
+		// the session's save goes to every seat as a Join
+		bool joined = false;
+		for (int i = 0; i < 40 && !joined; ++i) {
+			for (const Valhalla::EventData& event : SeatEvents(server, 2)) {
+				joined = joined || (event.type == Valhalla::EventType::SaveReady && event.kind == uint8_t(Valhalla::SaveAction::Join));
+			}
+			if (!joined) server.SimTick();
+		}
+		EXPECT_TRUE(joined);
+		for (int i = 0; i < 30; ++i) {
+			server.SimTick();
+		}
+		// the views show the party with its owners
+		Valhalla::ViewData view;
+		ASSERT_TRUE(Valhalla::DecodeView(server.View(1).data(), server.View(1).size(), view));
+		ASSERT_EQ(view.party.size(), 2u);
+		EXPECT_EQ(view.party[1].owner, 1);
+	}
+	EXPECT_EQ(startHash[0], startHash[1]);
+}
+
+TEST_F(SessionRealDataTest, ThroneOfBhaalStartsWithItsExperienceAndGear)
+{
+	Server server;
+	StartLobby(server);
+	NewCampaign(server, true);
+	EXPECT_EQ(server.Campaign(), Valhalla::SessionCampaign::ThroneOfBhaal);
+	const SessionCharGen::Roll roll = RollFor(server, 0, "HUMAN", "FIGHTER");
+	ASSERT_EQ(Send(server, 0, { Character(Describe("HUMAN", "FIGHTER", 0x11, roll, true, "Bhaalspawn")) }).accepted, 1u);
+	server.SimTick();
+	ASSERT_EQ(server.GetGame()->GetPartySize(false), 1);
+	ASSERT_EQ(Send(server, 0, { Command(CommandVerb::StartGame) }).accepted, 1u);
+	server.SimTick();
+	ASSERT_EQ(server.Phase(), SessionPhase::Playing);
+	Game* game = server.GetGame();
+	const Actor* pc = game->FindPC(1);
+	ASSERT_NE(pc, nullptr);
+	EXPECT_EQ(pc->GetBase(IE_XP), 2500000u); // clskills STARTXP2
+	EXPECT_GE(game->Expansion, 5u);
+	EXPECT_EQ(core->GlobalScript, ResRef("BALDUR25"));
+	const auto intob = game->locals.find("INTOB");
+	ASSERT_NE(intob, game->locals.end());
+	EXPECT_EQ(intob->second, 1u);
+	// 25stweap's gear (GiveEquipment) and the expansion's innates (FixInnates)
+	EXPECT_GT(pc->inventory.CountItems(ResRef(), false), 4);
+	EXPECT_TRUE(pc->spellbook.KnowSpell(ResRef("SPIN822")));
+	EXPECT_EQ(game->GetCurrentArea()->GetScriptRef(), ResRef("AR4000")); // the pocket plane
+}
+
+TEST_F(SessionRealDataTest, ALateSeatCreatesItsCharacterInTheRunningGame)
+{
+	Server server;
+	StartLobby(server, 3);
+	server.SetSeatActive(2, false);
+	NewCampaign(server, false);
+	const SessionCharGen::Roll roll = RollFor(server, 0, "HUMAN", "THIEF");
+	ASSERT_EQ(Send(server, 0, { Character(Describe("HUMAN", "THIEF", 0x22, roll, false, "Protagonist")) }).accepted, 1u);
+	server.SimTick();
+	ASSERT_EQ(Send(server, 0, { Command(CommandVerb::StartGame) }).accepted, 1u);
+	server.SimTick();
+	ASSERT_EQ(server.Phase(), SessionPhase::Playing);
+	for (int i = 0; i < 20; ++i) {
+		server.SimTick();
+	}
+	// seat 2 joins: the session's state, then its character next to the protagonist
+	server.SetSeatActive(2, true);
+	server.SimTick();
+	Valhalla::EventData session;
+	ASSERT_TRUE(HasEvent(server, 2, Valhalla::EventType::Session, &session));
+	EXPECT_EQ(session.phase, SessionPhase::Playing);
+	EXPECT_EQ(session.partySize, 1);
+	const SessionCharGen::Roll late = RollFor(server, 2, "ELF", "RANGER");
+	ASSERT_EQ(Send(server, 2, { Character(Describe("ELF", "RANGER", 0x21, late, false, "Latecomer")) }).accepted, 1u);
+	server.SimTick();
+	Game* game = server.GetGame();
+	ASSERT_EQ(game->GetPartySize(false), 2);
+	const Actor* protagonist = game->FindPC(1);
+	const Actor* pc = game->FindPC(2);
+	ASSERT_TRUE(protagonist && pc);
+	EXPECT_EQ(server.OwnerOf(pc), 2);
+	EXPECT_EQ(pc->GetCurrentArea(), protagonist->GetCurrentArea());
+	EXPECT_LT(Distance(pc->Pos, protagonist->Pos), 400u);
+	for (int i = 0; i < 10; ++i) {
+		server.SimTick();
+	}
+	// seat 2 leaves: its character stays, the host's now
+	server.SetSeatActive(2, false);
+	server.SimTick();
+	server.SimTick();
+	EXPECT_EQ(game->GetPartySize(false), 2);
+	EXPECT_EQ(server.OwnerOf(pc), int(Game::HostSeat));
+}
+
+}

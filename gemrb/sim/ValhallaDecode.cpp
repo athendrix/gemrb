@@ -389,6 +389,30 @@ namespace Valhalla {
 				if (event.kind < uint8_t(SaveAction::Join) || event.kind > uint8_t(SaveAction::Saved)) return false;
 				if (event.text.empty() || event.text.size() > MaxSaveFolderName || event.chunks > MaxSaveFiles || event.total > MaxSaveTransfer) return false;
 				break;
+			case EventType::Session:
+				{
+					uint8_t phase = 0;
+					uint8_t campaign = 0;
+					uint8_t count = 0;
+					if (!r.U8(phase) || !r.U8(campaign) || !r.U8(event.hostSeat) || !r.U8(event.partySize) || !r.U8(event.partyMax)) return false;
+					if (!r.U16(event.owners) || !r.U16(event.pendingSeats) || !r.U32(event.serial) || !r.U8(count)) return false;
+					if (phase > uint8_t(SessionPhase::CharGen) || campaign > uint8_t(SessionCampaign::ThroneOfBhaal) || count > MaxSessionSaves) return false;
+					event.phase = SessionPhase(phase);
+					event.campaign = SessionCampaign(campaign);
+					for (uint8_t i = 0; i < count; ++i) {
+						std::string name;
+						if (!r.Text(name, true) || name.empty() || name.size() > MaxSaveFolderName) return false;
+						event.saves.push_back(std::move(name));
+					}
+					break;
+				}
+			case EventType::AbilityRoll:
+				if (!r.U32(event.serial)) return false;
+				for (uint8_t& score : event.scores) {
+					if (!r.U8(score)) return false;
+				}
+				if (!r.U8(event.strExtra) || !r.U16(event.rollTotal)) return false;
+				break;
 			default:
 				return false;
 		}

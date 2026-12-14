@@ -39,6 +39,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdlib>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -132,6 +133,58 @@ public:
 		sessionCommands.push_back(cmd);
 		return true;
 	}
+
+	const SessionInfo* GetSessionInfo() const override { return &session; }
+
+	void HoldJoin(bool hold) override
+	{
+		holdJoin = hold;
+		if (!hold && session.joinWaiting && releaseJoin) {
+			session.joinWaiting = false;
+			releaseJoin();
+		}
+	}
+
+	/** The session's own events (fork/VALHALLA.md, "A new game"); false for the others. */
+	bool TakeSessionEvent(const uint8_t* data, size_t size)
+	{
+		const uint8_t type = size ? data[0] : 0;
+		if (type != uint8_t(Valhalla::EventType::Session) && type != uint8_t(Valhalla::EventType::AbilityRoll) && type != uint8_t(Valhalla::EventType::CommandRejected)) {
+			return false;
+		}
+		Valhalla::EventData event;
+		if (!Valhalla::DecodeEvent(data, size, event)) return type != uint8_t(Valhalla::EventType::CommandRejected);
+		if (event.type == Valhalla::EventType::Session) {
+			session.known = true;
+			session.phase = uint8_t(event.phase);
+			session.campaign = uint8_t(event.campaign);
+			session.hostSeat = event.hostSeat;
+			session.partySize = event.partySize;
+			session.partyMax = event.partyMax;
+			session.owners = event.owners;
+			session.pendingSeats = event.pendingSeats;
+			session.serial = event.serial;
+			session.saves = std::move(event.saves);
+			return true;
+		}
+		if (event.type == Valhalla::EventType::AbilityRoll) {
+			session.rollSerial = event.serial;
+			for (size_t i = 0; i < 6; ++i) {
+				session.roll[i] = event.scores[i];
+			}
+			session.rollStrExtra = event.strExtra;
+			session.rollTotal = event.rollTotal;
+			return true;
+		}
+		// a refusal: the start screen shows it, the world counts it as before
+		session.rejection = event.text.substr(0, 256);
+		++session.rejections;
+		return false;
+	}
+
+	SessionInfo session;
+	bool holdJoin = false;
+	std::function<void()> releaseJoin;
 
 	void Frame(Game* game, tick_t now) override
 	{
@@ -348,6 +401,8 @@ struct ClientState {
 	// server's first one is that save again, nothing to load
 	SaveReceiver saves;
 	std::string joinedLocal;
+	// a Join that came while the start screen held it (ValhallaPlay::HoldJoin)
+	SaveReceiver::Folder heldJoin;
 };
 
 // the module's linear memory, logged in 16 MiB steps as it grows (fork/CLIENT.md, measurements)
@@ -560,6 +615,13 @@ static void JoinSavedGame(std::string folder, const std::string& master)
 // windows list it), and for a Join the game this client mirrors from now on.
 static void TakeSaveFolder(ClientState& state, SaveReceiver::Folder& received)
 {
+	if (received.action == Valhalla::SaveAction::Join && state.play && state.play->holdJoin) {
+		// the start screen or character creation is up: the game waits for GemRB.SessionHold (0)
+		state.heldJoin = std::move(received);
+		state.play->session.joinWaiting = true;
+		HostLog(fmt::format("the server's game {} waits for this seat's start screen", state.heldJoin.name));
+		return;
+	}
 	const path_t folder = PathJoin(PathJoin(core->config.SavePath, "save"), received.name);
 	const bool join = received.action == Valhalla::SaveAction::Join;
 	size_t bytes = 0;
@@ -707,14 +769,27 @@ extern "C"
 			joinSave = SaveGameIterator::LatestSaveFolder(saves);
 			if (joinSave.empty()) HostLog("no savegame in " + saves + " yet: waiting for the server's");
 		}
+		// menu: the session starts in its lobby (fork/VALHALLA.md, "A new game"), as the server's does
+		if (joinSave == "menu") joinSave.clear();
 		if (joinMaster == "auto") {
 			joinMaster = joinSave.empty() ? std::string() : SaveGameIterator::MasterScriptFor(SaveGameIterator::ReadFolderInfo(joinSave));
 		}
+		auto play = std::make_unique<ValhallaPlay>();
+		play->session.seat = vh_session_player();
 		if (!joinSave.empty()) {
 			JoinSavedGame(joinSave, joinMaster);
 			state.joinedLocal = joinSave;
+		} else {
+			// no save to join: the session's start screen (the lobby, character creation, a late
+			// join), which holds the server's game until the player is done there
+			play->holdJoin = true;
+			core->SetNextScript("ValhallaStart");
 		}
-		auto play = std::make_unique<ValhallaPlay>();
+		play->releaseJoin = [&state]() {
+			SaveReceiver::Folder folder = std::move(state.heldJoin);
+			state.heldJoin = SaveReceiver::Folder();
+			if (!folder.name.empty()) TakeSaveFolder(state, folder);
+		};
 		// the size the engine settled on (at least the game's minimum, e.g. the demo's 800x600)
 		if (VideoDriver) state.screen = VideoDriver->GetScreenSize();
 		play->tickMs = unsigned(state.tickUs / 1000);
@@ -723,7 +798,6 @@ extern "C"
 		state.engine->SetFrameDriven(true);
 		state.engine->StartFrames();
 		state.running = true;
-		(void) vh_session_player(); // this seat: the views are already this seat's
 	}
 
 	VALHALLA_EXPORT(valhalla_update)
@@ -756,6 +830,7 @@ extern "C"
 				}
 				continue;
 			}
+			if (state.play->TakeSessionEvent(state.eventBuffer.data(), size_t(n))) continue;
 			world.ApplyEvent(state.eventBuffer.data(), size_t(n));
 		}
 		const int64_t tick = vh_view_tick();

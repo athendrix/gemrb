@@ -4,6 +4,7 @@
 
 #character generation, (thief) skills (GUICG6)
 import GemRB
+import GameCheck
 import LUSkillsSelection
 from GUIDefines import *
 from ie_stats import *

@@ -328,8 +328,10 @@ Done (branch `s3-finish`):
 - **Batches**: `GemRB.BeginCommandBatch()`/`EndCommandBatch()` collect the commands in between into `Batch`
   commands (≤ 4 KiB each, split if longer); locally the parts apply one by one (the GUI reads back between them) and
   the batch is recorded as applied; networked it is queued. `LevelUp.py` (bg2/bg1/iwd level-up) uses it. Chargen of
-  a new character stays local: there is no running game, and the finished character enters the game with the party
-  (a "join with this character" command for netplay is future work).
+  a new character stays local: there is no running game, and the finished character enters the game with the party.
+  In a session the chargen GUI's character is a description sent as a `CreateCharacter` command, which the server
+  checks against chargen's rules and makes from its own dice between ticks (`core/SessionCharGen.cpp`; VALHALLA.md,
+  "A new game").
 - **Peer safety** (`core/CommandPeer.cpp`): commands of any seat but `hostSeat` pass `CheckPeerCommand()` when
   applied, on every machine alike (reads only game state). `Action`: an allowlist of the script actions the GUI
   generates (`MoveToPoint`, `RunToPoint`, `AddWayPoint`, `NIDSpecial1-9`, `BashDoor`, `PickPockets`, `PickLock`,

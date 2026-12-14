@@ -96,6 +96,7 @@ struct Host {
 	Size presented;
 	unsigned long presents = 0;
 	bool hasPointer = false;
+	int32_t seat = 0; // the session seat this client plays (--seat)
 	PointerAt pointer;
 	unsigned long commands = 0;
 };
@@ -231,7 +232,7 @@ extern "C"
 	}
 	int32_t vh_session_player(void)
 	{
-		return 0;
+		return host.seat;
 	}
 	void vh_command_send(const void*, size_t)
 	{
@@ -369,6 +370,9 @@ int main(int argc, char* argv[])
 			bench = true;
 		} else if (arg == "--shot" && hasValue) {
 			shot = argv[++i];
+		} else if (arg == "--seat" && hasValue) {
+			host.seat = int32_t(std::strtol(argv[++i], nullptr, 10));
+			ok = host.seat >= 0 && host.seat < 16;
 		} else {
 			ok = false;
 		}
@@ -376,7 +380,7 @@ int main(int argc, char* argv[])
 			fprintf(stderr, "usage: gemrb-valhalla-client-host --rom DIR --views FILE [--display WxH] [--resize-at R:WxH]\n"
 					"  [--pointer U:X,Y[,BUTTONS]]... [--viewport-at U]... [--renders-per-update N] [--updates N]\n"
 					"  [--python U:CODE]... [--shot-at U:FILE.ppm]... [--report-party]\n"
-					"  [--report-windows] [--bench] [--shot FILE.ppm]\n");
+					"  [--report-windows] [--bench] [--shot FILE.ppm] [--seat N]\n");
 			return 2;
 		}
 	}

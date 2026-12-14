@@ -102,6 +102,9 @@ def RollPress():
 	SumLabel = AbilityWindow.GetControl (0x10000002)
 	SumLabel.SetText ("0")
 
+	if SessionRoll ():
+		return
+
 	if HasStrExtra:
 		if AllPoints18:
 			e = 100
@@ -145,6 +148,46 @@ def RollPress():
 
 	AllPoints18 = 0
 	return
+
+# a session client (fork/VALHALLA.md, "A new game"): its server rolls, from the simulation's
+# random numbers, and checks the character against the rolls it made (no 18s cheat)
+SessionRollWaiting = None
+
+def SessionRoll():
+	global SessionRollWaiting, AllPoints18
+
+	try:
+		import ValhallaStart
+		if not ValhallaStart.InSessionCharGen ():
+			return False
+	except ImportError:
+		return False
+	AllPoints18 = 0
+	RaceName = GUICommon.GetRaceRowName (MyChar)
+	ClassName = GUICommon.GetClassRowName (MyChar)
+	SessionRollWaiting = GemRB.SessionRollAbilities (RaceName, ClassName, GUICommon.GetKitIndex (MyChar))
+	DoneButton.SetState (IE_GUI_BUTTON_DISABLED)
+	for i in range(6):
+		AbilityWindow.GetControl (0x10000003 + i).SetText ("-")
+	# ValhallaStart's timer calls SessionRollArrived until the roll is here
+	ValhallaStart.StartPolling ()
+	return True
+
+def SessionRollArrived():
+	global SessionRollWaiting
+
+	if SessionRollWaiting is None or not AbilityWindow:
+		return
+	Info = GemRB.GetSessionInfo ()
+	if Info is None or Info["RollSerial"] <= SessionRollWaiting:
+		return
+	SessionRollWaiting = None
+	e = Info["RollStrExtra"] if HasStrExtra else 0
+	GemRB.SetVar ("StrExtra", e)
+	for i in range(6):
+		GemRB.SetVar ("Ability " + str(i), Info["Roll"][i])
+		SetAbilityScoreLabel (i, Info["Roll"][i], e)
+	UpdatePointsLabel (Info["RollTotal"])
 
 def GiveAll18():
 	global AllPoints18

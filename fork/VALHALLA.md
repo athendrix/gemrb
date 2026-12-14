@@ -168,6 +168,9 @@ length (u8 for resource names), cut at a character boundary to fit. `Valhalla::D
 | 17 command rejected | the server, per seat | u16 index in the seat's list, u8 reason (1 malformed, 2 too long, 3 too many, 4 not the seat's actor, 5 refused by the peer check, 6 no such seat), text |
 | 18 events dropped | the server | u32 count (more than 256 simulation events in one tick) |
 | 32 detail | the server, everyone | a chunk of a party member's or the game's detail: u32 subject, u32 version, u16 chunk, u16 chunks, u32 total, u8 kind, payload ([CLIENT.md](CLIENT.md) §5) |
+| 33 save file, 34 save ready | the server | a save folder's files and its end ("Saves" below) |
+| 35 session | the server, per seat | the session's phase, campaign, party and saves ("A new game" below) |
+| 36 ability roll | the server, the seat that asked | a chargen roll ("A new game" below) |
 
 A dialogue choice is answered with a `DialogChoose` command naming the state's serial. A text screen pauses
 the game until a player closes it: the clients show it, and closing it sends the GUI's unpause (a `Pause`
@@ -334,8 +337,9 @@ layer, beside any save runes provide. The client has no layer (`EROFS`) and cann
 - **Starting.** `ValhallaLoadSave = auto`: `SaveGameIterator::LatestSaveFolder(SavePath/save)`: the folder named in
   `save/valhalla-last-save.txt` (written by every save and load in a session) if it is a valid slot, else the save
   with the largest game time (ties: the later name). `ValhallaMasterScript = auto`: BALDUR25,WORLDM25 for a Throne of
-  Bhaal save (the GAM's expansion field), BALDUR,WORLDMAP otherwise. A real game with no save refuses to start with
-  a message; the demo starts its new game.
+  Bhaal save (the GAM's expansion field), BALDUR,WORLDMAP otherwise. A real game with no save starts in the session's
+  start menu (below, "A new game"); so does `ValhallaLoadSave = menu`, which also offers the saves; the demo starts
+  its new game.
 - **Saving and loading are session commands.** In a session's client, `GemRB.SaveGame` (the save window, quick
   save) and `GemRB.LoadGame` (the load window, quick load) don't touch files: they send `CommandVerb::SaveGame`
   (quick: savegame.2da's slot; named: the name and the SaveID it replaces) or `CommandVerb::LoadGame` (the folder
@@ -396,6 +400,89 @@ layer, beside any save runes provide. The client has no layer (`EROFS`) and cann
   session itself (seat 255, applied with the next simulation tick, so replays and other instances agree). The
   view header carries the active seats; each party record its owner. A single player is "the host owns all": no
   assignment, no `game/seats` hash section, the single-player golden hashes unchanged.
+
+### A new game
+
+A session can start a new game instead of a save. The server then has no game until the host chooses one; the
+choices, the characters and the start are session commands that the server runs between ticks, like `SaveGame` and
+`LoadGame`, so every replica does the same thing at the same tick.
+
+- **Phases.** `Server::Phase()`: *lobby* (no game; `ValhallaLoadSave = menu`, or `auto` with no save in a real game),
+  *chargen* (a new game made, no one in it yet) and *playing*. Outside *playing* the server's views are the V2 header
+  only (paused, no area, no party), it takes only session verbs (`CheckSessionCommand`; everything else is a
+  `CommandRejected`), and the state hash is `SessionHash` (the phase, the campaign, the game's hash once there is one,
+  the seats' rolls and waiting characters). In *playing* the hash is the game's as before.
+- **Verbs** (`Command.h`, append-only):
+
+  | verb | who | arguments | what the server does |
+  |---|---|---|---|
+  | 49 `NewGame` | host | `ints[0]` 0 Shadows of Amn, 1 Throne of Bhaal | lobby only. bg2's `Start2.py`: the master script (BALDUR,WORLDMAP or, if WORLDM25 exists, BALDUR25,WORLDM25), `PlayMode`, `oldgame`; `TryLoadGame(nullptr)` (the new game of the game's `START*` settings), deterministic with the session's seed. Phase *chargen* |
+  | 50 `CreateCharacter` | any seat | `text`: a character description (≤ 960 bytes) | checks it (below), makes the character in the first free party slot and gives it to the seat; the host's first one is the protagonist (Player1). In *chargen* a guest's character waits until the host's exists; in *playing* it joins at once beside the protagonist if the party has room (`MaxPartySize`, 6) |
+  | 51 `RollAbilities` | any seat | `text` "RACE,CLASS", `ints[0]` the kit row | `GUICG4.RollPress` with the simulation's dice (`core->Roll`; never the all-18 cheat): an `AbilityRoll` event to that seat; the server keeps the seat's last 32 rolls, and a character's abilities must redistribute one of them |
+  | 52 `StartGame` | host | — | *chargen* only, once the protagonist exists: `EnterGame`, the start of a new game (`SessionCharGen::EnterNewGame`: the start area of the campaign, the ToB upgrades and items, weapons equipped, sorcerers' spells charged), unpaused; a first save "Session Start" so that a joining seat gets the game over the save channel |
+
+  At most 4 saves and loads per tick and 2 chargen requests per seat and tick run, in arrival order; more are a
+  `CommandRejected` (too many), so no seat can crowd out the others.
+- **Events.** `Session` (35, to a seat, sent when it joins and whenever the session changes): u8 phase, u8 campaign,
+  u8 host seat, u8 party size, u8 party max, u16 the seats owning a character, u16 the seats whose character waits,
+  u32 serial, u8 count and that many save folder names (at most 8, newest first, only outside *playing*).
+  `AbilityRoll` (36, to the seat that asked): u32 serial, 6 × u8 scores, u8 exceptional strength, u16 total. A
+  session started from a save never sends these (its events and checkpoints are unchanged).
+- **The description** (`SessionCharGen::Encode`/`Decode`, untrusted text, one `key=value` per line): sex, race,
+  class (classes.2da row, multi-classes and BARBARIAN included), kit (kitlist.2da row), alignment, the six
+  abilities and exceptional strength, the hated race, thief skills (per skills.2da row), proficiency stars
+  per weapprof.2da row, wizard spells (and the priest spells when 5erules.2da's `PREPARED_PRIESTS` is on), the seven
+  colours, the two portrait resrefs, the sound set, the name (≤ 32 bytes) and the biography (≤ 480 bytes). Unknown
+  or repeated keys, numbers out of range, non-resref names and over-long lists are refused.
+- **Validation** (`SessionCharGen::Validate`, the bg2 chargen's own rules, from the same tables its GUI reads): sex 1 or
+  2; the race and class exist and `clsrcreq.2da` allows the class for the race (GUICG2/GUICG10); the kit is one of the
+  class and race's `kittable.2da` list (GUICG22); the alignment exists and `alignmnt.2da` allows it for the kit or class
+  (GUICG3); each ability within GUICG4.CalcLimits' limits (`abracerq`, `abclasrq`, `abclsmod`, the race's adjustment),
+  and the scores a redistribution of one of the seat's server rolls (the same total and exceptional strength, as
+  GUICG4's +/- allows); the hated race one of the class's `HATERACE` table, none for other classes (GUICG15); every
+  thief skill point spent, none on a skill the kit cannot learn (GUICG6's budget); every proficiency point spent, each
+  proficiency between its starting stars (rangers' 2WEAPON) and the class's or kit's maximum (GUICG9); the wizard
+  spells exactly the picks of each level from the spells offered to that school and alignment (GUICG7), priest spells
+  only with 5erules.2da's `PREPARED_PRIESTS`; portraits that exist in the game, a non-empty name (≤ 32 bytes) and a
+  biography (≤ 480 bytes) of valid UTF-8 without control characters (newlines in the biography). The 5e switches that
+  change chargen are followed as the GUI follows them (`MULTICLASS_TOGETHER` levels, `CLASS_BOOKTYPES`,
+  `PREPARED_PRIESTS`, `NO_OPPOSITION`, `NO_SPECIALIST_SLOT`); 5erules.2da has no point buy or race/class
+  switch, so abilities are rolled as in bg2. One character per guest seat (a second is refused); the host's first
+  is the protagonist.
+- **The character** (`SessionCharGen::Create`) is made as the single player chargen makes it, step for step (CharGen.py's
+  `charbase`, GUICG2's class and starting XP, GUICG22's kit, GUICG4's abilities, CharGen6's spell levels and priest
+  spells, GUICG6 skills, GUICG9 proficiencies, CharGenEnd's saving throws, THAC0, lore, hit points, class abilities,
+  the ToB Bhaal powers, starting gold, `FillPlayerInfo`), from the server's dice.
+- **The client.** Without a save to join, `valhalla_init` runs `GUIScripts/ValhallaStart.py` instead of `Start.py`
+  and holds any `Join` save that arrives (`PresentationClient::HoldJoin`) until the player has finished there. It shows
+  the game's start window (`START.CHU`): for the host *Continue* (the newest save), *Load* (the server's saves, one at a
+  time), *New Shadows of Amn game*, *New Throne of Bhaal game* (if the game has WORLDM25); for the others "waiting for
+  the host". In *chargen* and *playing* everyone gets *Create a character* (if they have none and there is room), the
+  host *Start the game* once its protagonist exists. Creating runs bg2's own chargen (`CharGen.py` …) in a local scratch
+  game; `GUICG4`'s Roll asks the server (`SessionRollAbilities`) and shows its roll; `CharGenEnd.py` sends the
+  description (`SessionSubmitCharacter`) instead of finishing the character, and the start screen returns. When the game
+  is running the seat joins it through the save channel (`ValhallaJoin.py`). Import is off in a session chargen.
+- **Seats.** Characters are in join order; each goes to its seat (`AssignSeat`). A guest that leaves keeps its character
+  in the party; it goes back to the host (as for any member, "Seats" above). A late guest can create a character in the
+  running game (beside the protagonist, if the party has fewer than 6) or be handed an existing member by the host.
+- **Tests.** `Test_gemrb_core --gtest_filter='Session*'` from `<build>/gemrb/core`: the verbs host-only and bounded,
+  the description's round trip and 20000 mutated descriptions, the events' decoding; on the demo, a lobby takes only
+  session verbs and two replicas start the same new game at the same tick with equal hashes. With
+  `GEMRB_TEST_BG2EE=<install>` (optionally `GEMRB_TEST_MODPATH`) and `--gtest_filter='SessionRealData*'` (on their
+  own: GemRB keeps values from a game's data in statics, so a real game's engine would change the demo tests after
+  it; otherwise they skip): rolls come from the simulation and repeat, illegal
+  characters (race/class, kit, alignment, abilities, skills, profs, spells, name) are refused, two seats make their
+  characters and the host starts (Player1 the host's, 89000 XP, AR0602, both replicas equal), a ToB start
+  (2500000 XP, BALDUR25, the ToB items), and a late seat's character joining the running game.
+  `client/session-chargen-check.sh SMOKE CLIENT_HOST MANIFEST GEMRBPATH PLUGINSPATH GAMEPATH WORKDIR` compares, on the
+  real data, characters made by single player chargen (`CharGenEnd.py`) with the server's from the same choices
+  (all stats base and modified, spellbooks, inventory, name, portraits, leaving out the rolled HP and gold): a
+  berserker, an elf fighter/mage with spells, a halfling thief, a cleric and a ranger are identical; it also shoots
+  the start screens and the chargen window.
+- **Not yet.** Importing a character (Import is off); the native `GemRBServer`/`ClientPlay` link still starts from
+  a save; 5e chargen beyond the switches above (point buy, free race/class choice, feats, backgrounds) is a TODO for
+  when 5erules.2da gets such switches; `NewGame` while *playing* is refused (load a save instead); a client's
+  `gemrb.cfg` needs `ValhallaLoadSave = menu` (or no join save) to show the start screen.
 
 ### Resource I/O for a large install
 
@@ -535,8 +622,8 @@ cache have to answer. Details: `platforms/wasm/README.md`.
 
 ## Missing on the GemRB side
 
-- Starting a **new** real game in a session (chargen, the start-of-game scripts); a session starts from a save
-  (`ValhallaLoadSave`, above) or the demo.
+- ~~Starting a new real game in a session~~ ("A new game" above); not yet: importing characters, a new game
+  over the native link (`GemRBServer`).
 - A cache in guest memory, and dropping pointer-keyed or address-dependent state from anything a snapshot
   restore could disturb (the S4 risks list).
 - ~~The client module~~ (CLIENT.md M5: `client.wasm` with the GUI, video, input, audio); in the view: equipment appearance, visual effects, area animations; deltas.

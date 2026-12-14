@@ -246,6 +246,31 @@ enum class CommandVerb : uint8_t {
 	/** Load the save folder text (its folder name, e.g. 000000001-Quick-Save) for everyone. Any seat. */
 	LoadGame = 48,
 
+	// --- a new game in a session (fork/VALHALLA.md, "A new game") -----------------------------
+	// Also the session's, run between ticks like the saves: every replica starts the same game,
+	// rolls the same scores and creates the same characters at the same tick.
+
+	/**
+	 * Start a new game for everyone (bg2's Start.py and Start2.NewSingle): ints[0] = 0 a
+	 * Shadows of Amn game (BALDUR, WORLDMAP, PlayMode 0), 1 a Throne of Bhaal game (BALDUR25,
+	 * WORLDM25, PlayMode 2). The seats then create their characters. Host only.
+	 */
+	NewGame = 49,
+	/**
+	 * Create a character for the seat (fork/CLIENT.md §11a): text is its description
+	 * (SessionCharGen::Encode), checked by the rules of single-player chargen. The host's
+	 * first one is the protagonist (Player1). Any seat, at most SessionCharGen::MaxDescription bytes.
+	 */
+	CreateCharacter = 50,
+	/**
+	 * Roll ability scores for the seat (GUICG4.RollPress) from the simulation's RNG: text is
+	 * "RACE,CLASS" (racetext and classes.2da rows), ints[0] the kit (kitlist row, 0 none). The
+	 * server answers with an AbilityRoll event to that seat. Any seat.
+	 */
+	RollAbilities = 51,
+	/** Enter the new game once the protagonist exists (CharGenEnd.RunGame). Host only. */
+	StartGame = 52,
+
 	Count
 };
 
@@ -269,6 +294,9 @@ enum class EffectOp : int32_t {
 	RemoveBySource = 2,
 	Count
 };
+
+/** The longest character description of a CreateCharacter command (Valhalla's command_max is 1024). */
+constexpr size_t MaxCharacterDescription = 960;
 
 /** The longest player note of the journal, in UTF-8 bytes. */
 constexpr size_t MaxJournalNote = 1024;
@@ -454,6 +482,14 @@ GEM_EXPORT int PredictCommand(const Game& game, const Command& cmd);
  * alike. reason, if given, says why a command is refused.
  */
 GEM_EXPORT bool CheckPeerCommand(const Game& game, const Command& cmd, std::string* reason = nullptr);
+/**
+ * The checks of the commands a session's server runs between ticks (SaveGame .. StartGame) that
+ * need no game (a session's start menu has none): their fields and who may send them. True for
+ * every other verb. CheckPeerCommand() runs it for these verbs.
+ */
+GEM_EXPORT bool CheckSessionCommand(const Command& cmd, std::string* reason = nullptr);
+/** Whether verb is one of the session's own (SaveGame, LoadGame, NewGame .. StartGame). */
+GEM_EXPORT bool IsSessionVerb(CommandVerb verb);
 /** The script action names a non-host seat may send in an Action command. */
 GEM_EXPORT bool IsPeerAllowedAction(const std::string& actionName) noexcept;
 
