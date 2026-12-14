@@ -468,7 +468,22 @@ choices, the characters and the start are session commands that the server runs 
   host *Start the game* once its protagonist exists. Creating runs bg2's own chargen (`CharGen.py` …) in a local scratch
   game; `GUICG4`'s Roll asks the server (`SessionRollAbilities`) and shows its roll; `CharGenEnd.py` sends the
   description (`SessionSubmitCharacter`) instead of finishing the character, and the start screen returns. When the game
-  is running the seat joins it through the save channel (`ValhallaJoin.py`). Import is off in a session chargen.
+  is running the seat joins it through the save channel (`ValhallaJoin.py`).
+- **Importing a character.** Chargen's *Import* lists the `.chr` files of the game's own characters folder
+  (`GameCharactersPath` under `GamePath`, never the player's profile; names of at most 8 letters, digits, `_`, `-`, `#`;
+  `GemRB.SessionCharacterFiles`), which the server, reading the same ROM, has too. An imported character keeps only
+  its identity: sex, race, class, kit, alignment, the six abilities and exceptional strength, plus suggestions for
+  name, portraits, colours and sound (`SessionCharGen::ReadCharacterFile`; a dual-classed file is refused). Its
+  experience, levels, items, gold, spells and proficiencies stay behind: the player continues at `CharGen6`
+  (skills, proficiencies, spells, hated race) and then the appearance and name, on a fresh `charbase` with that
+  identity (`GemRB.SessionImportCharacter`, `SessionCharGen::PrepareImport`). The description names the file
+  (`imp=NAME`, description version 2); the server reads its own copy, refuses a file it cannot read, whose identity
+  breaks the chargen rules (`ValidateIdentity`: race/class/kit/alignment, the ability limits, exceptional strength
+  only for its classes) or whose identity differs from the description's, and otherwise validates the rest exactly
+  as for a new character (no roll is needed: the file stands in for it). The character is then made by `Create`, at
+  the campaign's start (its XP, gold and items). Reading the file creates a creature (an actor ID and the
+  creature's saving-throw rolls come from the simulation), deterministically on every replica. A ROM made by the
+  converter has no `characters/` folder: bind the game's folder or add one in a layer.
 - **Seats.** Characters are in join order; each goes to its seat (`AssignSeat`). A guest that leaves keeps its character
   in the party; it goes back to the host (as for any member, "Seats" above). A late guest can create a character in the
   running game (beside the protagonist, if the party has fewer than 6) or be handed an existing member by the host.
@@ -480,16 +495,61 @@ choices, the characters and the start are session commands that the server runs 
   it; otherwise they skip): rolls come from the simulation and repeat, illegal
   characters (race/class, kit, alignment, abilities, skills, profs, spells, name) are refused, two seats make their
   characters and the host starts (Player1 the host's, 89000 XP, AR0602, both replicas equal), a ToB start
-  (2500000 XP, BALDUR25, the ToB items), and a late seat's character joining the running game.
+  (2500000 XP, BALDUR25, the ToB items), a late seat's character joining the running game, and imports (a
+  3 000 000 XP fighter/mage with 50 000 gold and a +2 sword starts at 89 000 XP without them; a file with STR 25, a
+  dual-classed one, a missing one, a description whose abilities or alignment differ from the file's are refused).
   `client/session-chargen-check.sh SMOKE CLIENT_HOST MANIFEST GEMRBPATH PLUGINSPATH GAMEPATH WORKDIR` compares, on the
   real data, characters made by single player chargen (`CharGenEnd.py`) with the server's from the same choices
   (all stats base and modified, spellbooks, inventory, name, portraits, leaving out the rolled HP and gold): a
   berserker, an elf fighter/mage with spells, a halfling thief, a cleric and a ranger are identical; it also shoots
-  the start screens and the chargen window.
-- **Not yet.** Importing a character (Import is off); the native `GemRBServer`/`ClientPlay` link still starts from
+  the start screens and the chargen window; with `compare-tob` the same for a ToB start, and the level-ups
+  ("Level-ups" below).
+- **Not yet.** Importing a character's history (its XP, items, spells: an import is a new character with the file's
+  identity; trusting a peer's history would let it bring anything); the native `GemRBServer`/`ClientPlay` link still starts from
   a save; 5e chargen beyond the switches above (point buy, free race/class choice, feats, backgrounds) is a TODO for
   when 5erules.2da gets such switches; `NewGame` while *playing* is refused (load a save instead); a client's
   `gemrb.cfg` needs `ValhallaLoadSave = menu` (or no join save) to show the start screen.
+
+### Level-ups
+
+A level-up in a session is computed by the server from the player's choices (`LevelUp`, verb 53,
+`core/SessionLevelUp.cpp`), not taken from the client's numbers:
+
+- **The command.** `LevelUp` names one party member of the seat and carries only the choices: the proficiency rows'
+  new stars and the thief/bard skill points spent (`v=1\npf=ROW:STARS,...\nsk=SKILL:POINTS,...\n`, strict: rows 8–255,
+  stars 0–5, points 1–250, at most 64 rows and 16 skills, no repeats, no leading zeros, 512 bytes). It opens the
+  level-up batch (`LevelUp.LevelUpDonePress`: `LevelUp`, then the HLA and spell picks, `LevelUpPicks`).
+- **What the server computes** (`SessionLevelUp::Offered`/`Apply`, the arithmetic of `LevelUp.py`, `LUCommon.py`,
+  `LUProfsSelection.py`, `LUSkillsSelection.py` ported): the levels due for the XP (`GetNextLevels`, multiclass,
+  dual-class with the old class swapped in while it is inactive, 5e `MULTICLASS_TOGETHER`/`DUALCLASS_5E`), the hit
+  points (`hpclass.2da` dice rolled with the simulation's RNG, `hpconbon.2da`, the difficulty's and the "Maximum HP"
+  option's maximum, the 5e multiclass rule), THAC0 and saves (the best of the classes' tables), lore, the proficiency
+  and skill points the levels give (`profs.2da` and `weapprof.2da`'s maximum stars, `skills.2da`/`clskills.2da`/`thiefskl.2da`/`thiefscl.2da`),
+  the number of HLAs the new levels allow (`lunumab.2da`; the `HLA` picks of the batch are counted against it), the new
+  spell slots, and a dual-class's reactivation of its old class. Choices it is not entitled to (a point too many or
+  too few, a proficiency above the class's maximum, a skill the class doesn't have, a level not due, level drain) are
+  refused. `GemRB.SessionLevelUpInfo` gives the client the server's numbers (levels, saves, THAC0, lore, points, HLA
+  count) for the level-up window; the HP gain is the server's roll and shows on the record screen after it.
+- **Peer tightening.** With `LevelUp` available (`SessionLevelUp::Supported`: the BG2/IWD tables, no 3rd edition
+  rules), a peer's `SetStat` may no longer raise HP/max HP, levels, lore or thief skills, lower THAC0 or saves, or
+  raise proficiencies, and a `Proficiency` effect may not go above the base stat: those gains come only from
+  `LevelUp`. Lowering stays allowed (the GUI resets stats before re-applying). Still bounded only: the dual-class
+  window's batch (`DualClass.py`, now one batch, `IE_MC_FLAGS` adding the `MC_WAS_*` bit), the 5e per-class level-up
+  (`PerClassLevelUp.py`, `TakeClassLevel5e`), and the 3rd edition games.
+- **Single player is unchanged:** `LevelUp.py` computes as before outside a session (`ComputedBySession` is false); the
+  ported arithmetic keeps its quirks (a dual-class's HLA rate from the `classes.2da` row at the class ID, a swapped
+  dual-class's proficiencies by the old class, `SetupSavingThrows`' class index, no decrease of a skill below its
+  starting value).
+- **Tests.** `SessionCommands.LevelUpChoicesRoundTripAndFuzz` (round trip, malformed texts, 20000 mutations); with the
+  real data `SessionRealData*.LevelUpsAreComputedFromTheChoices` (a seat's thief at 250 000 XP: raising levels, HP,
+  THAC0, skills, lore or proficiencies by `SetStat`/`Proficiency` refused, wrong choices, another seat's character,
+  `LevelUp` not first in its batch and an HLA not due refused, the right choices give the levels, more HP and the
+  skill points, a second `LevelUp` refused, two replicas equal). `client/session-chargen-check.sh` also runs
+  `client/session-levelup-check.py`: single player `LevelUp.py` (window opened, points spent, Done pressed) against the
+  server's `LevelUp` with the same choices, "Maximum HP" on so the HP compare: a berserker, an elf fighter/mage, a
+  halfling thief, a cleric, a ranger, a fighter→mage dual-class (old class inactive) and a thief→fighter dual-class are
+  identical (all stats, preview of saves/THAC0/lore); and a ToB start (`compare-tob`: single player `FixToBCharacter`
+  against the session's ToB chargen, 2 500 000 XP): the five characters are identical.
 
 ### Resource I/O for a large install
 
@@ -629,7 +689,7 @@ cache have to answer. Details: `platforms/wasm/README.md`.
 
 ## Missing on the GemRB side
 
-- ~~Starting a new real game in a session~~ ("A new game" above); not yet: importing characters, a new game
+- ~~Starting a new real game in a session~~ and ~~importing characters~~ ("A new game" above); not yet: a new game
   over the native link (`GemRBServer`).
 - A cache in guest memory, and dropping pointer-keyed or address-dependent state from anything a snapshot
   restore could disturb (the S4 risks list).

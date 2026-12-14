@@ -252,6 +252,8 @@ def SubmitCharacter (Slot, ClassName):
 
 def BackFromCharGen ():
 	GemRB.SetVar ("ValhallaCharGen", 0)
+	GemRB.SetVar ("ImportedChar", 0)
+	GemRB.SetToken ("ValhallaImport", "")
 	# the scratch game goes; this screen comes back
 	GemRB.QuitGame ()
 	GemRB.SetNextScript ("ValhallaStart")

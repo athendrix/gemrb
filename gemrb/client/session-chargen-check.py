@@ -8,7 +8,11 @@
 # that description in another slot as the session's server does (GemRB.SessionCreateLocal),
 # then compare the two creatures. Rolled values (hit points, gold), the biography's string
 # reference and the reputation (set by the game's difficulty) are left out.
-# Expects CHECK_OUT, the file the result lines go to.
+# Expects CHECK_OUT, the file the result lines go to. With CHECK_TOB = 1 the characters start a
+# Throne of Bhaal game: single player's chargen (oldgame 0) and its start (Game.FixProtagonist:
+# the ToB items and innates; CharGenEnd's postSetup) against the server's ToB character and
+# SessionCharGen::EnterNewGame's part for it. With CHECK_LIBRARY = 1 it only defines the helpers
+# (session-levelup-check.py).
 import GemRB
 import GUICommon
 import CommonTables
@@ -118,6 +122,10 @@ def Check():
 	failed = 0
 	runGame = CharGenEnd.RunGame
 	CharGenEnd.RunGame = lambda pc: None
+	tob = 1 if globals().get ("CHECK_TOB") else 0
+	oldgame = GemRB.GetVar ("oldgame")
+	if tob:
+		GemRB.SetVar ("oldgame", 0) # GameCheck.IsTOB: STARTXP2 and no SoA Bhaal powers
 	try:
 		for n, spec in enumerate(CHARACTERS):
 			single = 1
@@ -128,7 +136,14 @@ def Check():
 			GemRB.SetVar ("ValhallaCharGen", 0)
 			CharGenEnd.OnLoad ()
 			GemRB.SetVar ("ValhallaCharGen", 1)
-			GemRB.SessionCreateLocal (session, text, 0)
+			if tob:
+				# the expansion's start for a fresh ToB game (Game.GameExpansion), then postSetup
+				import Game, Spellbook
+				Game.FixProtagonist (single)
+				# (postSetup's EquipWeapon() is an action: it waits for the game to run)
+				if Spellbook.HasSorcererBook (single):
+					GemRB.ChargeSpells (single)
+			GemRB.SessionCreateLocal (session, text, tob, tob)
 			a = Snapshot (single)
 			b = Snapshot (session)
 			diffs = [k for k in a if a[k] != b[k]]
@@ -136,14 +151,16 @@ def Check():
 				failed += 1
 				lines.append ("DIFF %s: %s" % (spec[0], "; ".join ("%s %s/%s" % (k, a[k], b[k]) for k in diffs[:20])))
 			else:
-				lines.append ("SAME %s (%s, %d values)" % (spec[0], cls, len(a)))
+				lines.append ("SAME %s (%s, %d XP, %d values)" % (spec[0], cls, GemRB.GetPlayerStat (single, IE_XP, 1), len(a)))
 	except Exception as e:
 		import traceback
 		lines.append ("ERROR " + traceback.format_exc ().replace ("\n", " | "))
 		failed += 1
 	CharGenEnd.RunGame = runGame
+	GemRB.SetVar ("oldgame", oldgame)
 	lines.append ("RESULT %s" % ("ok" if not failed else "%d failed" % failed))
 	with open (CHECK_OUT, "w") as f:
 		f.write ("\n".join (lines) + "\n")
 
-Check ()
+if not globals().get ("CHECK_LIBRARY"):
+	Check ()

@@ -26,6 +26,7 @@
 #include "Interface.h"
 #include "Item.h"
 #include "Rules5e.h"
+#include "SessionLevelUp.h"
 #include "Spell.h"
 #include "Spellbook.h"
 #include "TableMgr.h"
@@ -280,6 +281,13 @@ namespace {
 		int level = ClassLevel(actor, caster);
 		for (const Command& part : batch) {
 			if (part.actors.size() != 1 || part.actors[0] != actor->GetGlobalID()) continue;
+			if (caster.levelStat && part.verb == CommandVerb::LevelUp) {
+				const std::array<int, 3> after = SessionLevelUp::LevelStatsAfter(*actor);
+				if (caster.levelStat >= IE_LEVEL && caster.levelStat <= IE_LEVEL3) {
+					level = after[caster.levelStat == IE_LEVEL ? 0 : (caster.levelStat == IE_LEVEL2 ? 1 : 2)];
+				}
+				continue;
+			}
 			if (caster.levelStat && part.verb == CommandVerb::SetStat && part.ints[0] == int32_t(caster.levelStat)) {
 				level = part.ints[1];
 			} else if (!caster.levelStat && part.verb == CommandVerb::TakeClassLevel && part.ints[0] == int32_t(caster.classID)) {
@@ -292,7 +300,7 @@ namespace {
 	bool IsLevelChange(const Command& part, ieDword actor)
 	{
 		if (part.actors.size() != 1 || part.actors[0] != actor) return false;
-		if (part.verb == CommandVerb::TakeClassLevel) return true;
+		if (part.verb == CommandVerb::TakeClassLevel || part.verb == CommandVerb::LevelUp) return true;
 		return part.verb == CommandVerb::SetStat && (part.ints[0] == IE_LEVEL || part.ints[0] == IE_LEVEL2 || part.ints[0] == IE_LEVEL3);
 	}
 

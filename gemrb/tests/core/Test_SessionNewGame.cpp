@@ -12,13 +12,17 @@
 
 #include "LiveGameFixture.h"
 
+#include "../../core/ActorMgr.h"
 #include "../../core/Command.h"
+#include "../../core/CommandVerbs.h"
 #include "../../core/Determinism.h"
 #include "../../core/Game.h"
+#include "../../core/Interface.h"
 #include "../../core/Inventory.h"
 #include "../../core/Map.h"
 #include "../../core/Scriptable/Actor.h"
 #include "../../core/SessionCharGen.h"
+#include "../../core/SessionLevelUp.h"
 #include "../../core/StateHash.h"
 #include "../../core/Streams/FileStream.h"
 #include "../../core/System/VFS.h"
@@ -175,6 +179,7 @@ TEST(SessionCommands, DescriptionRoundTripAndFuzz)
 	d.sound = "MALE001";
 	d.name = "Gr\xc3\xbcnhilde";
 	d.bio = "A wanderer, = and , and ; in the text.\nSecond line.";
+	d.importFrom = "MYHERO";
 	const std::string text = SessionCharGen::Encode(d);
 	EXPECT_LE(text.size(), MaxCharacterDescription);
 	SessionCharGen::Description back;
@@ -183,11 +188,18 @@ TEST(SessionCommands, DescriptionRoundTripAndFuzz)
 	EXPECT_TRUE(back == d);
 
 	// malformed: refused, never a crash
-	const char* bad[] = { "", "v=2", "v=1;sex=3", "v=1;ab=99,1,1,1,1,1", "v=1;name=\x01x", "v=1;ws=1", "v=1;col=1,2", "v=1;pf=8:9", "v=1;name=\xc0\xaf" };
+	const char* bad[] = { "", "v=2", "v=1\nimp=\nsex=1\n", "v=2\nimp=../x\n", "v=2\nimp=TOOLONGNAME\n", "v=2\nimp=a b\n", "v=2\nimp=a.chr\n", "v=1;sex=3", "v=1;ab=99,1,1,1,1,1", "v=1;name=\x01x", "v=1;ws=1", "v=1;col=1,2", "v=1;pf=8:9", "v=1;name=\xc0\xaf" };
 	for (const char* sample : bad) {
 		SessionCharGen::Description out;
 		EXPECT_FALSE(SessionCharGen::Decode(sample, out, &why)) << sample;
 	}
+	for (const char* name : { "", "../X", "A/B", "A\\B", "A.B", "NINECHARS", "A B", ".A" }) {
+		EXPECT_FALSE(SessionCharGen::ValidImportName(name)) << name;
+	}
+	for (const char* name : { "A", "MYHERO", "my_hero", "HERO-2", "#1" }) {
+		EXPECT_TRUE(SessionCharGen::ValidImportName(name)) << name;
+	}
+
 	std::mt19937 rng(1234);
 	for (int i = 0; i < 20000; ++i) {
 		std::string mutated = text;
@@ -215,6 +227,67 @@ TEST(SessionCommands, DescriptionRoundTripAndFuzz)
 			EXPECT_TRUE(SessionCharGen::Decode(again, twice, &why)) << why;
 			EXPECT_TRUE(twice == out);
 		}
+	}
+}
+
+TEST(SessionCommands, LevelUpChoicesRoundTripAndFuzz)
+{
+	SessionLevelUp::Choices choices;
+	choices.profs = { { 9, 2 }, { 14, 5 } };
+	choices.skills = { { "OPEN_LOCKS", 25 }, { "PICK_POCKETS", 10 } };
+	const std::string text = SessionLevelUp::Encode(choices);
+	EXPECT_EQ(text, "v=1\npf=9:2,14:5\nsk=OPEN_LOCKS:25,PICK_POCKETS:10\n");
+	SessionLevelUp::Choices back;
+	std::string why;
+	ASSERT_TRUE(SessionLevelUp::Decode(text, back, &why)) << why;
+	EXPECT_EQ(back, choices);
+	ASSERT_TRUE(SessionLevelUp::Decode("v=1\npf=\nsk=\n", back, &why)) << why;
+	EXPECT_TRUE(back.profs.empty() && back.skills.empty());
+
+	for (const char* bad : { "", "v=1\npf=\nsk=", "v=2\npf=\nsk=\n", "v=1\nsk=\npf=\n", "v=1\npf=\nsk=\nx=1\n", "v=1\npf=7:1\nsk=\n",
+				 "v=1\npf=9:6\nsk=\n", "v=1\npf=9:1,9:2\nsk=\n", "v=1\npf=9:-1\nsk=\n", "v=1\npf=9\nsk=\n", "v=1\npf=256:1\nsk=\n",
+				 "v=1\npf=\nsk=OPEN_LOCKS:0\n", "v=1\npf=\nsk=OPEN_LOCKS:251\n", "v=1\npf=\nsk=open_locks:5\n", "v=1\npf=\nsk=A:1,A:2\n",
+				 "v=1\npf=\nsk=A:1:2\n", "v=1\npf=,\nsk=\n", "v=1\npf=00009:1\nsk=\n", "v=01\npf=\nsk=\n" }) {
+		EXPECT_FALSE(SessionLevelUp::Decode(bad, back, &why)) << bad;
+	}
+	std::string many = "v=1\npf=\nsk=";
+	for (int i = 0; i < 17; ++i) {
+		many += fmt::format("{}S{}:1", i ? "," : "", i);
+	}
+	EXPECT_FALSE(SessionLevelUp::Decode(many + "\n", back, &why)) << "too many skills";
+	EXPECT_FALSE(SessionLevelUp::Decode(std::string(600, 'v'), back, &why)) << "too long";
+
+	// mutated texts: refused or decoded to bounded choices that encode back the same
+	std::mt19937 rng(4321);
+	const std::string alphabet = "v=1pfsk:,\n0123456789ABZ_-x";
+	for (int round = 0; round < 20000; ++round) {
+		std::string mutated = text;
+		const int edits = 1 + int(rng() % 4);
+		for (int e = 0; e < edits; ++e) {
+			const size_t at = mutated.empty() ? 0 : rng() % mutated.size();
+			switch (rng() % 3) {
+				case 0:
+					if (!mutated.empty()) mutated[at] = alphabet[rng() % alphabet.size()];
+					break;
+				case 1:
+					mutated.insert(mutated.begin() + std::ptrdiff_t(at), alphabet[rng() % alphabet.size()]);
+					break;
+				default:
+					if (!mutated.empty()) mutated.erase(at, 1);
+					break;
+			}
+		}
+		SessionLevelUp::Choices decoded;
+		if (!SessionLevelUp::Decode(mutated, decoded, nullptr)) continue;
+		for (const auto& prof : decoded.profs) {
+			EXPECT_TRUE(prof.first >= 8 && prof.first <= 255 && prof.second >= 0 && prof.second <= 5) << mutated;
+		}
+		for (const auto& skill : decoded.skills) {
+			EXPECT_TRUE(skill.second >= 1 && skill.second <= 250 && !skill.first.empty() && skill.first.size() <= 32) << mutated;
+		}
+		SessionLevelUp::Choices again;
+		EXPECT_TRUE(SessionLevelUp::Decode(SessionLevelUp::Encode(decoded), again, nullptr)) << mutated;
+		EXPECT_EQ(again, decoded) << mutated;
 	}
 }
 
@@ -356,8 +429,48 @@ public:
 		return root;
 	}
 
+	static path_t CharactersDir()
+	{
+		return PathJoin(SaveRoot(), "characters");
+	}
+
+	/** Writes a party member as characters/<name>.chr (ExportFile.py's GemRB.SaveCharacter). */
+	static bool Export(const Actor& actor, const char* name)
+	{
+		auto exporter = GetImporter<ActorMgr>(IE_CRE_CLASS_ID);
+		FileStream stream;
+		if (!exporter || !stream.Create(CharactersDir(), name, IE_CHR_CLASS_ID)) return false;
+		return exporter->PutActor(&stream, &actor, true) >= 0;
+	}
+
 	/** GemRB keeps values from the game's data in statics (one game per process), so a real game's
 	 * engine changes the demo tests after it: these tests run only when the filter picks them. */
+	/** to, as a path relative to from (both absolute; no symbolic links resolved). */
+	static std::string RelativePath(const std::string& to, const std::string& from)
+	{
+		auto parts = [](const std::string& path) {
+			std::vector<std::string> list;
+			size_t start = 0;
+			while (start <= path.size()) {
+				size_t end = path.find('/', start);
+				if (end == std::string::npos) end = path.size();
+				std::string part = path.substr(start, end - start);
+				if (!part.empty() && part != ".") list.push_back(part);
+				start = end + 1;
+			}
+			return list;
+		};
+		if (to.empty() || from.empty() || to[0] != '/' || from[0] != '/') return {};
+		const std::vector<std::string> a = parts(to);
+		const std::vector<std::string> b = parts(from);
+		size_t common = 0;
+		while (common < a.size() && common < b.size() && a[common] == b[common]) ++common;
+		std::string result;
+		for (size_t i = common; i < b.size(); ++i) result += "../";
+		for (size_t i = common; i < a.size(); ++i) result += a[i] + (i + 1 < a.size() ? "/" : "");
+		return result;
+	}
+
 	static bool RunAlone()
 	{
 		const std::string filter = GTEST_FLAG_GET(filter);
@@ -377,6 +490,11 @@ public:
 		if (!MakeDirectories(PathJoin(SaveRoot(), "cache"))) return;
 		settings.Set("CachePath", PathJoin(SaveRoot(), "cache"));
 		settings.Set("SavePath", SaveRoot());
+		// the characters folder to import from: a folder of the test's, as the game folder sees it
+		if (!MakeDirectories(CharactersDir())) return;
+		const std::string relative = RelativePath(CharactersDir(), game);
+		if (relative.empty()) return;
+		settings.Set("GameCharactersPath", relative);
 		if (const char* mod = std::getenv("GEMRB_TEST_MODPATH")) settings.Set("ModPath", mod); // the 5e rules' tables
 		ToggleLogging(true);
 		SetMainLogLevel(ERROR);
@@ -760,4 +878,267 @@ TEST_F(SessionRealDataTest, ALateSeatCreatesItsCharacterInTheRunningGame)
 	EXPECT_EQ(server.OwnerOf(pc), int(Game::HostSeat));
 }
 
+
+TEST_F(SessionRealDataTest, ImportedCharactersStartAsNewOnes)
+{
+	// a character played a while: far more experience, gold and an item than a start allows
+	Server first;
+	StartLobby(first);
+	NewCampaign(first, false);
+	const SessionCharGen::Roll roll = RollFor(first, 0, "HALF_ELF", "FIGHTER_MAGE");
+	ASSERT_EQ(Send(first, 0, { Character(Describe("HALF_ELF", "FIGHTER_MAGE", 0x22, roll, false, "Veteran")) }).accepted, 1u);
+	first.SimTick();
+	Actor* veteran = first.GetGame()->FindPC(1);
+	ASSERT_NE(veteran, nullptr);
+	veteran->SetBase(IE_XP, 3000000);
+	veteran->SetBase(IE_GOLD, 50000);
+	veteran->SetBase(IE_LEVEL, 17);
+	veteran->SetBase(IE_LEVEL2, 16);
+	veteran->inventory.AddSlotItemRes(ResRef("SW1H08"), -3, 1); // a long sword +2
+	ASSERT_TRUE(Export(*veteran, "VETERAN"));
+	// one with impossible strength, one dual-classed
+	const ieDword strength = veteran->GetBase(IE_STR);
+	const ieDword veteranClass = veteran->GetBase(IE_CLASS);
+	veteran->SetBase(IE_STR, 25);
+	ASSERT_TRUE(Export(*veteran, "TOOSTRNG"));
+	veteran->SetBase(IE_STR, strength);
+	veteran->SetBase(IE_MC_FLAGS, veteran->GetBase(IE_MC_FLAGS) | MC_WAS_FIGHTER);
+	ASSERT_TRUE(Export(*veteran, "DUALED"));
+	veteran->SetBase(IE_MC_FLAGS, veteran->GetBase(IE_MC_FLAGS) & ~MC_WAS_FIGHTER);
+
+	const std::vector<std::string> files = SessionCharGen::CharacterFiles();
+	EXPECT_NE(std::find(files.begin(), files.end(), "VETERAN"), files.end());
+	std::string why;
+	SessionCharGen::Description file;
+	ASSERT_TRUE(SessionCharGen::ReadCharacterFile("veteran", file, &why)) << why; // any case
+	EXPECT_EQ(file.importFrom, "veteran");
+	EXPECT_EQ(file.race, "HALF_ELF");
+	EXPECT_EQ(file.classRow, "FIGHTER_MAGE");
+	EXPECT_EQ(file.abilities, roll.scores);
+	EXPECT_EQ(file.name, "Veteran");
+	EXPECT_FALSE(file.portraitSmall.IsEmpty());
+	EXPECT_FALSE(SessionCharGen::ReadCharacterFile("DUALED", file, &why));
+	EXPECT_FALSE(SessionCharGen::ReadCharacterFile("NOSUCH", file, &why));
+	EXPECT_FALSE(SessionCharGen::ReadCharacterFile("../cache", file, &why));
+	ASSERT_TRUE(SessionCharGen::ReadCharacterFile("TOOSTRNG", file, &why)) << why;
+	EXPECT_FALSE(SessionCharGen::ValidateIdentity(file, SessionCharGen::Campaign { false }, &why));
+
+	// the client's import: the scratch character has the file's identity at the start's levels
+	ASSERT_TRUE(SessionCharGen::ReadCharacterFile("VETERAN", file, &why)) << why;
+	ASSERT_TRUE(SessionCharGen::ValidateIdentity(file, SessionCharGen::Campaign { false }, &why)) << why;
+	ASSERT_TRUE(SessionCharGen::PrepareImport(*first.GetGame(), file, 2, SessionCharGen::Campaign { false }, &why)) << why;
+	const Actor* scratch = first.GetGame()->FindPC(2);
+	ASSERT_NE(scratch, nullptr);
+	EXPECT_EQ(scratch->GetBase(IE_XP), 89000u);
+	EXPECT_LT(scratch->GetBase(IE_LEVEL), 17u);
+	core->GetTokenDictionary()["ValhallaImport"] = u"VETERAN";
+	core->GetTokenDictionary()["CHARNAME"] = u"Veteran";
+	core->GetTokenDictionary()["LargePortrait"] = StringFromUtf8(file.portraitLarge.c_str());
+	core->GetTokenDictionary()["SmallPortrait"] = StringFromUtf8(file.portraitSmall.c_str());
+	SessionCharGen::Description described;
+	ASSERT_TRUE(SessionCharGen::Describe(*scratch, "FIGHTER_MAGE", described, &why)) << why;
+	core->GetTokenDictionary()["ValhallaImport"] = u"";
+	EXPECT_EQ(described.importFrom, "VETERAN");
+	EXPECT_EQ(described.sex, file.sex);
+	EXPECT_EQ(described.race, file.race);
+	EXPECT_EQ(described.kit, file.kit);
+	EXPECT_EQ(described.alignment, file.alignment);
+	EXPECT_EQ(described.abilities, file.abilities);
+	EXPECT_EQ(described.strExtra, file.strExtra);
+
+	// a new game imports it: no roll, a new character of the start
+	Server server;
+	StartLobby(server);
+	NewCampaign(server, false);
+	SessionCharGen::Description d = file;
+	d.bio = "Back again.";
+	ASSERT_TRUE(SessionCharGen::Complete(d, SessionCharGen::Campaign { false }, &why)) << why;
+	ASSERT_TRUE(server.Rolls(0).empty());
+	ASSERT_TRUE(SessionCharGen::Validate(d, SessionCharGen::Campaign { false }, server.Rolls(0), &why)) << why;
+	// not the file's: refused
+	SessionCharGen::Description wrong = d;
+	wrong.abilities[1] = wrong.abilities[1] > 10 ? wrong.abilities[1] - 1 : wrong.abilities[1] + 1;
+	EXPECT_TRUE(Refused(server, 0, wrong));
+	wrong = d;
+	wrong.alignment = wrong.alignment == 0x22 ? 0x11 : 0x22;
+	EXPECT_TRUE(Refused(server, 0, wrong));
+	wrong = d;
+	wrong.importFrom = "NOSUCH";
+	EXPECT_TRUE(Refused(server, 0, wrong));
+	wrong = d;
+	wrong.importFrom = "TOOSTRNG";
+	EXPECT_TRUE(Refused(server, 0, wrong));
+	wrong = d;
+	wrong.importFrom.clear(); // then it needs a roll
+	EXPECT_TRUE(Refused(server, 0, wrong));
+	// its skills and proficiencies are a new character's
+	wrong = d;
+	wrong.profs.emplace_back(10, 1);
+	EXPECT_TRUE(Refused(server, 0, wrong));
+
+	ASSERT_EQ(Send(server, 0, { Character(d) }).accepted, 1u);
+	server.SimTick();
+	EXPECT_FALSE(HasEvent(server, 0, Valhalla::EventType::CommandRejected));
+	const Actor* pc = server.GetGame()->FindPC(1);
+	ASSERT_NE(pc, nullptr);
+	EXPECT_EQ(pc->GetName(), StringFromUtf8("Veteran"));
+	EXPECT_EQ(pc->GetBase(IE_XP), 89000u);
+	EXPECT_LT(pc->GetBase(IE_LEVEL), 17u);
+	EXPECT_LT(pc->GetBase(IE_GOLD), 50000u);
+	EXPECT_EQ(pc->inventory.FindItem(ResRef("SW1H08"), 0), -1);
+	EXPECT_EQ(pc->GetBase(IE_STR), ieDword(file.abilities[0]));
+	EXPECT_EQ(pc->GetBase(IE_ALIGNMENT), ieDword(file.alignment));
+	EXPECT_EQ(pc->GetBase(IE_CLASS), veteranClass); // veteran was a different game's
+}
+
+namespace {
+
+	Command PeerCommand(CommandVerb verb, ieDword id, int32_t a = 0, int32_t b = 0, int32_t c = 0, int32_t d = 0)
+	{
+		Command cmd(verb);
+		cmd.actors.push_back(id);
+		cmd.seat = 1;
+		cmd.ints = { a, b, c, d };
+		return cmd;
+	}
+
+	Command PeerBatch(const std::vector<Command>& parts)
+	{
+		Command batch(CommandVerb::Batch);
+		const std::vector<uint8_t> bytes = SerializeCommands(parts);
+		batch.text.assign(bytes.begin(), bytes.end());
+		batch.actors = parts.empty() ? std::vector<ieDword>() : parts[0].actors;
+		batch.seat = 1;
+		return batch;
+	}
+
+	Command LevelUpCommand(ieDword id, const SessionLevelUp::Choices& choices)
+	{
+		Command cmd = PeerCommand(CommandVerb::LevelUp, id);
+		cmd.text = SessionLevelUp::Encode(choices);
+		return cmd;
+	}
+
+	// every proficiency point on the first rows that take them
+	SessionLevelUp::Choices SpendAll(const SessionLevelUp::Offer& offer)
+	{
+		SessionLevelUp::Choices choices;
+		int points = offer.profPoints;
+		for (const auto& entry : offer.profMax) {
+			const int base = offer.profBase.at(entry.first);
+			const int add = std::min(points, entry.second - base);
+			if (add <= 0) continue;
+			choices.profs.emplace_back(entry.first, base + add);
+			points -= add;
+		}
+		auto skill = offer.skills.begin();
+		for (int left = offer.skillPoints; left > 0 && skill != offer.skills.end(); ++skill) {
+			const int add = std::min(left, 20);
+			choices.skills.emplace_back(*skill, add);
+			left -= add;
+		}
+		return choices;
+	}
+}
+
+TEST_F(SessionRealDataTest, LevelUpsAreComputedFromTheChoices)
+{
+	uint64_t hashes[2] = {};
+	for (int replica = 0; replica < 2; ++replica) {
+		Server server;
+		StartLobby(server);
+		NewCampaign(server, false);
+		const SessionCharGen::Roll roll0 = RollFor(server, 0, "HUMAN", "MAGE");
+		ASSERT_EQ(Send(server, 0, { Character(Describe("HUMAN", "MAGE", 0x22, roll0, false, "Gorion's Ward")) }).accepted, 1u);
+		const SessionCharGen::Roll roll1 = RollFor(server, 1, "HUMAN", "THIEF");
+		ASSERT_EQ(Send(server, 1, { Character(Describe("HUMAN", "THIEF", 0x33, roll1, false, "Yoshimo II")) }).accepted, 1u);
+		server.SimTick();
+		ASSERT_EQ(Send(server, 0, { Command(CommandVerb::StartGame) }).accepted, 1u);
+		server.SimTick();
+		ASSERT_EQ(server.Phase(), SessionPhase::Playing);
+		Game* game = server.GetGame();
+		Actor* thief = game->FindPC(2);
+		ASSERT_NE(thief, nullptr);
+		ASSERT_EQ(server.OwnerOf(thief), 1);
+		const ieDword id = thief->GetGlobalID();
+		std::string reason;
+
+		// nothing is due yet
+		SessionLevelUp::Offer offer;
+		EXPECT_FALSE(SessionLevelUp::Offered(*thief, offer, &reason));
+		EXPECT_FALSE(CheckPeerCommand(*game, LevelUpCommand(id, {}), &reason));
+		thief->SetBase(IE_XP, 250000); // as the game gives it
+		ASSERT_TRUE(SessionLevelUp::Offered(*thief, offer, &reason)) << reason;
+		const ieDword level = thief->GetBase(IE_LEVEL);
+		EXPECT_GT(offer.levels[0], int(level));
+		EXPECT_GT(offer.skillPoints, 0);
+		EXPECT_FALSE(offer.skills.empty());
+		EXPECT_EQ(offer.hlaCount, 0);
+
+		// the old ways of raising the stats are closed to the seats
+		EXPECT_FALSE(CheckPeerCommand(*game, PeerCommand(CommandVerb::SetStat, id, IE_LEVEL, offer.levels[0]), &reason));
+		EXPECT_FALSE(CheckPeerCommand(*game, PeerCommand(CommandVerb::SetStat, id, IE_MAXHITPOINTS, int32_t(thief->GetBase(IE_MAXHITPOINTS)) + 10), &reason));
+		EXPECT_FALSE(CheckPeerCommand(*game, PeerCommand(CommandVerb::SetStat, id, IE_TOHIT, int32_t(thief->GetBase(IE_TOHIT)) - 1), &reason));
+		EXPECT_FALSE(CheckPeerCommand(*game, PeerCommand(CommandVerb::SetStat, id, IE_LOCKPICKING, int32_t(thief->GetBase(IE_LOCKPICKING)) + 5), &reason));
+		EXPECT_FALSE(CheckPeerCommand(*game, PeerCommand(CommandVerb::SetStat, id, IE_LORE, int32_t(thief->GetBase(IE_LORE)) + 5), &reason));
+		Command fx = PeerCommand(CommandVerb::ApplyEffect, id, int32_t(EffectOp::Apply), 5, IE_PROFICIENCYLONGSWORD, FX_DURATION_INSTANT_PERMANENT_AFTER_BONUSES);
+		fx.text = CommandDetail::MakeEffectText("Proficiency", ResRef(), ResRef(), ResRef());
+		EXPECT_FALSE(CheckPeerCommand(*game, fx, &reason)) << "stars the actor doesn't have";
+		// lowering is still fine (the GUI resets stats)
+		EXPECT_TRUE(CheckPeerCommand(*game, PeerCommand(CommandVerb::SetStat, id, IE_LORE, int32_t(thief->GetBase(IE_LORE))), &reason)) << reason;
+
+		// choices it isn't entitled to
+		const SessionLevelUp::Choices good = SpendAll(offer);
+		SessionLevelUp::Choices bad = good;
+		ASSERT_FALSE(bad.skills.empty());
+		bad.skills[0].second += 1;
+		EXPECT_FALSE(CheckPeerCommand(*game, LevelUpCommand(id, bad), &reason)) << "a point too many";
+		bad = good;
+		bad.skills.emplace_back("NOSUCH", 1);
+		EXPECT_FALSE(CheckPeerCommand(*game, LevelUpCommand(id, bad), &reason)) << "no such skill";
+		bad = good;
+		if (!bad.skills.empty()) {
+			bad.skills.back().second -= 1;
+			EXPECT_FALSE(CheckPeerCommand(*game, LevelUpCommand(id, bad), &reason)) << "a point left";
+		}
+		bad = good;
+		for (const auto& entry : offer.profMax) {
+			if (entry.second < 5) {
+				bad.profs.emplace_back(entry.first, 5);
+				break;
+			}
+		}
+		EXPECT_FALSE(CheckPeerCommand(*game, LevelUpCommand(id, bad), &reason)) << "a proficiency above its limit";
+		Command other = LevelUpCommand(id, good);
+		other.actors[0] = game->FindPC(1)->GetGlobalID();
+		EXPECT_FALSE(CheckPeerCommand(*game, other, &reason)) << "another seat's character";
+		EXPECT_FALSE(CheckPeerCommand(*game, PeerBatch({ PeerCommand(CommandVerb::SetStat, id, IE_LORE, 0), LevelUpCommand(id, good) }), &reason)) << "not opening its batch";
+		Command hla = PeerCommand(CommandVerb::ApplyEffect, id, int32_t(EffectOp::Apply), 1, 0, FX_DURATION_INSTANT_PERMANENT_AFTER_BONUSES);
+		hla.resref = ResRef("SPCL912");
+		hla.text = CommandDetail::MakeEffectText("HLA", ResRef(), ResRef(), ResRef());
+		EXPECT_FALSE(CheckPeerCommand(*game, PeerBatch({ LevelUpCommand(id, good), hla }), &reason)) << "no HLAs at these levels";
+		ASSERT_TRUE(CheckPeerCommand(*game, PeerBatch({ LevelUpCommand(id, good) }), &reason)) << reason;
+
+		// the server levels the thief up
+		const ieDword hp = thief->GetBase(IE_MAXHITPOINTS);
+		const ieDword lockpicking = thief->GetBase(IE_LOCKPICKING);
+		ASSERT_EQ(Send(server, 1, { PeerBatch({ LevelUpCommand(id, good) }) }).accepted, 1u);
+		server.SimTick();
+		server.SimTick();
+		EXPECT_FALSE(HasEvent(server, 1, Valhalla::EventType::CommandRejected));
+		EXPECT_EQ(int(thief->GetBase(IE_LEVEL)), offer.levels[0]);
+		EXPECT_GT(thief->GetBase(IE_MAXHITPOINTS), hp);
+		EXPECT_EQ(thief->GetBase(IE_XP), 250000u);
+		int spentOnLocks = 0;
+		for (const auto& skill : good.skills) {
+			if (skill.first == "OPEN_LOCKS") spentOnLocks = skill.second;
+		}
+		EXPECT_EQ(thief->GetBase(IE_LOCKPICKING), lockpicking + ieDword(spentOnLocks));
+		// and only once
+		EXPECT_FALSE(SessionLevelUp::Offered(*thief, offer, &reason));
+		EXPECT_FALSE(CheckPeerCommand(*game, LevelUpCommand(id, good), &reason));
+		hashes[replica] = server.StateHash();
+	}
+	EXPECT_EQ(hashes[0], hashes[1]);
+}
 }

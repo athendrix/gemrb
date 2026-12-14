@@ -125,6 +125,17 @@ namespace CommandDetail {
 	 */
 	int LevelDue(const Actor* actor, ieDword xp);
 
+	// --- level-ups computed by the simulation (SessionLevelUp; fork/VALHALLA.md "Level-ups") ---
+	/**
+	 * Whether a peer's changes to the actor's levels, hit points, THAC0, saves, lore, thief skills and
+	 * proficiencies are only bounded (the old rules): in games whose level-ups the simulation does
+	 * not compute, for 5erules.2da's per-class level-ups, and in a dual-class batch (DualClass.py).
+	 * Otherwise only a LevelUp command raises them.
+	 */
+	bool LevelUpStatsBounded(const Actor* actor);
+	/** The LevelUp command of the actor among the batch's earlier parts, or nullptr. */
+	const Command* EarlierLevelUp(const Actor* actor, const std::vector<Command>* earlier);
+
 	// CommandSpells.cpp (fork/CLIENT.md §10: what a peer may learn)
 	/** The spell a scroll in the actor's inventory slot teaches (GemRB.GetItem's "Spell"), or none. */
 	GEM_EXPORT ResRef ScrollSpell(const Actor* actor, int slot);

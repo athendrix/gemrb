@@ -500,8 +500,11 @@ Every mutator already produces a `Command` (S3; ARCHITECTURE.md lists them). In 
     ...) is refused. A level gain (a level stat above its value before) needs the experience: at most the
     level `xplevel.2da` gives any of the actor's classes for its XP after the batch's earlier parts
     (`CommandDetail::LevelDue`, `LUCommon.GetNextLevelFromExp` with all the XP, an upper bound for multi-,
-    dual- and 5e classes; no limit without the table). The rest are sanity bounds: the level-up arithmetic
-    (how much HP, THAC0, saves, lore and skill points a level gives) is not recomputed on the server yet;
+    dual- and 5e classes; no limit without the table). Where the game has the tables for it
+    (`SessionLevelUp::Supported`, not 3rd edition), the gains themselves (HP, max HP, levels, lore, thief skills,
+    proficiencies up; THAC0, saves down) are refused from `SetStat`: they come from the `LevelUp` command, which the
+    server computes from the choices (VALHALLA.md "Level-ups"); only the dual-class window's batch and the 5e
+    per-class level-up keep these bounds;
   - **HLAs** (`ApplyEffect HLA`, and the HLA's spell): besides the per-ability rules, all the actor's HLA
     effects and the batch's earlier ones stay below the total its levels allow (`lunumab.2da` as
     `LevelUp.py` counts: every level of each class from `FIRST_LEVEL`, a multiclass's `MULTI<n><CLASS>` rows
@@ -621,14 +624,15 @@ Client-local by design (GUI state, never simulation): selection, `GameControlSet
 `ChargeSpells` at chargen end) do not change the session's game in a client: saving and loading are session
 commands, and the session's start screen (`ValhallaStart.py`) runs bg2's chargen in a local scratch game, whose
 end (`CharGenEnd.py`) sends the character's description (`CreateCharacter`) instead of finishing it; the server
-checks it and makes the character from its own dice (VALHALLA.md, "A new game").
+checks it and makes the character from its own dice (VALHALLA.md, "A new game"). Chargen's *Import* reads a `.chr`
+of the game's characters folder into that scratch game as a new character's identity (`SessionImportCharacter`);
+the description names the file and the server checks it against its own copy.
 
 The M4 left-overs (effects and spells from the GUI, `PrepareSpontaneousCast`, `ConsolidateLoot`, bags, the
 journal's own notes, `LeaveParty`, `EndCutSceneMode`, and the store's gold) are commands now (§10). What
 remains direct or partial: the death window's `EndCutSceneMode` is host
-only; open bags are not saved (they close on load, which is correct: §10); the level-up arithmetic is not recomputed on the server
-(the peer rules bound the stats, check level gains against the experience and HLA picks against the levels'
-total, §10). `LearnSpell` from a peer is limited to what the GUI teaches (§10).
+only; open bags are not saved (they close on load, which is correct: §10); the level-up arithmetic is recomputed on the
+server (`LevelUp`, below) except for the dual-class window and the 5e per-class level-up, which stay bounded (§10). `LearnSpell` from a peer is limited to what the GUI teaches (§10).
 
 Rumours (`GemRB.GetRumour` after a drink or a temple donation, `Interface::GetRumour`) are presentation: only
 the picked state's strref is shown, its actions never run and nothing of it is game state, so the chance roll,
@@ -637,18 +641,14 @@ the state pick (`Dialog::FindRandomState`, used for nothing else) and the `Rando
 simulation's RNG and the state hash are untouched (before, the GUI drew from the simulation's RNG, so a
 single-player replay of the commands diverged after a drink). Each client picks its own rumour.
 
-What remains of the server-side level-up (task: a level-up command computing what the level gives): the hit
-points (`LUCommon.SetupHP`: `hpclass.2da` dice rolled with the simulation's RNG on the GUI side,
-`hpconbon.2da`, the difficulty's maximum HP, the 5e average and CON paths), THAC0 and saves
-(`SetupThaco`/`SetupSavingThrows`: the class tables at the new levels, the best of a multiclass's), lore
-(`SetupLore`), the thief and bard skill points and proficiency points a level gives
-(`LUSkillsSelection`/`LUProfsSelection` allowances) and the spell slot counts (`SaveNewSpells`) are still
-computed by `LevelUp.py`/`PerClassLevelUp.py` and only bounded on the server. The plan: a `LevelUp` verb
-carrying only the choices (the class for a 5e per-class level, the proficiency and skill points spent, the
-spell and HLA picks), the arithmetic ported into the core next to `Multiclass5e`, and a test feeding the
-Python path and the core path the same characters (single, multi, dual, 5e switches) and comparing every
-stat, as `Tests.py`'s `Test_Multiclass5e` does for the 5e XP rules. The HP roll must then come from the
-server's RNG, which changes the level-up's numbers in networked play only.
+The server-side level-up (VALHALLA.md "Level-ups"): `LevelUp.py` in a session (`ComputedBySession`) shows the
+server's numbers (`GemRB.SessionLevelUpInfo`: levels, saves, THAC0, lore, proficiency and skill points, HLA count)
+and sends only the choices (`GemRB.SessionLevelUp`: proficiency stars and skill points spent) as the `LevelUp`
+command opening the level-up batch, the HLA and spell picks after it. The server rolls the HP with the
+simulation's RNG, so the HP in networked play differ from a single-player game of the same commands (the "Maximum
+HP" option aside); the HP gain is not previewed in the window. Still on the old path (bounded stats): the dual-class
+window (`DualClass.py`, one batch now) and the 5e per-class level-up (`PerClassLevelUp.py`).
+`client/session-levelup-check.py` compares single player `LevelUp.py` with the server's `LevelUp` on the real data.
 
 ### GameControl and other C++ GUI code
 

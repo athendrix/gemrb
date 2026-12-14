@@ -20,7 +20,12 @@ def OnLoad():
 	TextAreaControl.SetText(10963)
 
 	TextAreaControl = ImportWindow.GetControl(2)
-	TextAreaControl.ListResources(CHR_EXPORTS)
+	import ValhallaStart
+	if ValhallaStart.InSessionCharGen ():
+		# a session: the game's characters folder only, which the server reads too
+		TextAreaControl.SetOptions (GemRB.SessionCharacterFiles ())
+	else:
+		TextAreaControl.ListResources(CHR_EXPORTS)
  
 	DoneButton = ImportWindow.GetControl(0)
 	DoneButton.SetText(2610)
@@ -45,6 +50,10 @@ def SelectPress():
 def DonePress():
 	FileName = TextAreaControl.QueryText()
 	Slot = GemRB.GetVar("Slot")
+	import ValhallaStart
+	if ValhallaStart.InSessionCharGen ():
+		SessionImport (FileName, Slot)
+		return
 	GemRB.CreatePlayer(FileName, Slot| 0x8000, 1, 11) # 11 = force bg2
 	GemRB.SetToken ("CHARNAME", GemRB.GetPlayerName (Slot))
 	if ImportWindow:
@@ -63,3 +72,25 @@ def CancelPress():
 		ImportWindow.Close ()
 	GemRB.SetNextScript("CharGen")
 	return 
+
+# a session (fork/VALHALLA.md, "A new game"): the file gives the sex, race, class, kit, alignment
+# and abilities of a new character at the campaign's start (its experience, items and gold stay
+# behind); the player then chooses its skills, proficiencies and spells as for a new character,
+# and the server checks the result against its own copy of the file
+def SessionImport (FileName, Slot):
+	Info = GemRB.GetSessionInfo ()
+	ToB = 1 if Info and Info["Campaign"] == 2 else 0
+	try:
+		Found = GemRB.SessionImportCharacter (Slot, FileName, ToB)
+	except RuntimeError as e:
+		ImportWindow.GetControl (4).SetText (str (e))
+		return
+	GemRB.SetToken ("ValhallaImport", FileName)
+	GemRB.SetToken ("CHARNAME", Found["Name"])
+	GemRB.SetToken ("SmallPortrait", Found["SmallPortrait"])
+	GemRB.SetToken ("LargePortrait", Found["LargePortrait"])
+	GemRB.SetVar ("ImportedChar", 1)
+	if ImportWindow:
+		ImportWindow.Close ()
+	# where chargen goes after the abilities (GUICG4.NextPress)
+	GemRB.SetNextScript ("CharGen6")
