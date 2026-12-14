@@ -12,6 +12,7 @@
 
 #include "ie_stats.h"
 
+#include "ActorMgr.h"
 #include "Command.h"
 #include "CommandVerbs.h"
 #include "DisplayMessage.h"
@@ -22,14 +23,18 @@
 #include "Inventory.h"
 #include "Item.h"
 #include "Map.h"
+#include "PluginMgr.h"
 #include "Rules5e.h"
+#include "SessionRules.h"
 #include "Spell.h"
 #include "Spellbook.h"
 #include "TableMgr.h"
 #include "WorldMap.h"
 
 #include "Scriptable/Actor.h"
+#include "Streams/FileStream.h"
 #include "Strings/StringConversion.h"
+#include "System/VFS.h"
 
 #include <algorithm>
 #include <cctype>
@@ -44,277 +49,7 @@ namespace SessionCharGen {
 
 	namespace {
 
-		constexpr std::array<unsigned int, 6> AbilityStats { IE_STR, IE_DEX, IE_CON, IE_INT, IE_WIS, IE_CHR };
-		constexpr unsigned int ProfsTableOffset = 8; // weapprof.2da: bg1's rows first
-		constexpr int LUSkillsMax = 250;
-		constexpr unsigned int CustomBio = 62016; // ieStrRef::BIO_START, one per party slot
-		constexpr unsigned int DefaultBio = 33347;
-
-		bool Fail(std::string* why, std::string text)
-		{
-			if (why) *why = std::move(text);
-			return false;
-		}
-
-		// GemRB.Table.GetValue (..., GTV_INT): a number of any base, 0 when it is none
-		long Num(const std::string& value)
-		{
-			long n = 0;
-			valid_signednumber(value.c_str(), n);
-			return n;
-		}
-
-		bool IsStar(const std::string& value)
-		{
-			return value.empty() || value == "*";
-		}
-
-		// a table, as CommonTables and GemRB.LoadTable give them (missing: every lookup fails)
-		class Table {
-		public:
-			explicit Table(const char* name)
-				: table(gamedata->LoadTable(ResRef(name), true)) {}
-			explicit Table(const ResRef& name)
-				: table(gamedata->LoadTable(name, true)) {}
-			// a name longer than a resref names no table
-			explicit Table(const std::string& name)
-				: table(name.empty() || name.size() > 8 ? nullptr : gamedata->LoadTable(ResRef(name), true)) {}
-			explicit operator bool() const { return bool(table); }
-			const std::string& Get(TableMgr::index_t row, TableMgr::index_t col) const { return table ? table->QueryField(row, col) : Empty(); }
-			const std::string& Get(const std::string& row, const std::string& col) const { return table ? table->QueryField(Row(row), Col(col)) : Empty(); }
-			const std::string& Get(const std::string& row, TableMgr::index_t col) const { return table ? table->QueryField(Row(row), col) : Empty(); }
-			const std::string& Get(TableMgr::index_t row, const std::string& col) const { return table ? table->QueryField(row, Col(col)) : Empty(); }
-			template<typename R, typename C>
-			long Int(const R& row, const C& col) const
-			{
-				return Num(Get(row, col));
-			}
-			TableMgr::index_t Row(const std::string& name) const { return table ? table->GetRowIndex(name) : TableMgr::npos; }
-			TableMgr::index_t Col(const std::string& name) const { return table ? table->GetColumnIndex(name) : TableMgr::npos; }
-			bool HasRow(const std::string& name) const { return Row(name) != TableMgr::npos; }
-			TableMgr::index_t Rows() const { return table ? table->GetRowCount() : 0; }
-			TableMgr::index_t Cols() const { return table ? table->GetColumnCount() : 0; }
-			TableMgr::index_t ColNames() const { return table ? table->GetColNamesCount() : 0; }
-			const std::string& RowName(TableMgr::index_t i) const { return table ? table->GetRowName(i) : Empty(); }
-			const std::string& ColName(TableMgr::index_t i) const { return table ? table->GetColumnName(i) : Empty(); }
-			// Table.FindValue (column, value): the first row whose field is the number value
-			TableMgr::index_t Find(const std::string& col, long value) const
-			{
-				const TableMgr::index_t c = Col(col);
-				for (TableMgr::index_t r = 0; table && c != TableMgr::npos && r < Rows(); ++r) {
-					if (Int(r, c) == value) return r;
-				}
-				return TableMgr::npos;
-			}
-			TableMgr::index_t Find(TableMgr::index_t c, long value) const
-			{
-				for (TableMgr::index_t r = 0; table && r < Rows(); ++r) {
-					if (Int(r, c) == value) return r;
-				}
-				return TableMgr::npos;
-			}
-			TableMgr::index_t FindText(const std::string& col, const std::string& value) const
-			{
-				const TableMgr::index_t c = Col(col);
-				for (TableMgr::index_t r = 0; table && c != TableMgr::npos && r < Rows(); ++r) {
-					if (Get(r, c) == value) return r;
-				}
-				return TableMgr::npos;
-			}
-
-		private:
-			static const std::string& Empty()
-			{
-				static const std::string empty;
-				return empty;
-			}
-			AutoTable table;
-		};
-
-		bool HasTable(const std::string& name)
-		{
-			return !IsStar(name) && name.size() <= 8 && gamedata->Exists(ResRef(name), IE_2DA_CLASS_ID, true);
-		}
-
-		const FifthEditionRules& Rules()
-		{
-			return FifthEditionRules::Active();
-		}
-
-		// 5eclass.2da field of a class (Rules5e.ClassValue)
-		std::string ClassValue5e(const std::string& className, const char* column)
-		{
-			Table table("5eclass");
-			if (!table || className.empty() || !table.HasRow(className)) return "*";
-			return table.Get(className, column);
-		}
-
-		// GUICommon.GetClassRowName (id, "class"): clastext's first row of that CLASSID
-		std::string ClassRowName(long classID)
-		{
-			Table clastext("clastext");
-			const TableMgr::index_t row = clastext.Find("CLASSID", classID);
-			return row == TableMgr::npos ? std::string() : clastext.RowName(row);
-		}
-
-		std::string RaceRowName(long raceID)
-		{
-			Table races("racetext");
-			const TableMgr::index_t row = races.Find("ID", raceID);
-			return row == TableMgr::npos ? std::string() : races.RowName(row);
-		}
-
-		// GUICommon.GetKitIndex
-		int KitIndexOf(ieDword kit)
-		{
-			int index = 0;
-			if ((kit & 0xc000) == 0x4000) index = int(kit & 0xfff);
-			if (index == 0 && kit != 0x4000) {
-				Table kitlist("kitlist");
-				const TableMgr::index_t row = kitlist.Find("UNUSABLE", long(kit));
-				index = row == TableMgr::npos ? 0 : int(row);
-			}
-			return index;
-		}
-
-		// GUICommon.IsMultiClassed (actor, 1)'s classes (by CLASS.IDS), in the class name's order
-		std::vector<long> MultiClasses(long classID)
-		{
-			const std::string name = ClassRowName(classID);
-			Table classes("classes");
-			const long bits = classes.Int(name, "MULTI");
-			if (!bits) return {};
-			std::vector<std::string> names;
-			size_t at = 0;
-			while (at <= name.size()) {
-				size_t bar = name.find('_', at);
-				if (bar == std::string::npos) bar = name.size();
-				names.push_back(name.substr(at, bar - at));
-				at = bar + 1;
-			}
-			std::vector<long> out(3, 0);
-			int count = 0;
-			long mask = 1;
-			for (TableMgr::index_t i = 1; i < classes.Rows(); ++i) {
-				if (!(bits & mask)) {
-					mask = 1L << i;
-					continue;
-				}
-				const std::string current = ClassRowName(long(i));
-				if (current == "*") break;
-				for (size_t j = 0; j < names.size() && j < 3; ++j) {
-					if (names[j] == current) out[j] = long(i);
-				}
-				++count;
-				mask = 1L << i;
-			}
-			if (count < 2) return {};
-			out.resize(size_t(std::min(count, 3)));
-			return out;
-		}
-
-		// what a GUI step reads back from the actor (GemRB.GetPlayerStat (pc, stat, 1))
-		long Base(const Actor& actor, unsigned int stat)
-		{
-			return long(actor.GetBase(stat));
-		}
-
-		// --- the GUI's commands, applied at once with the session's trust ----------------------
-
-		class Steps {
-		public:
-			Steps(Game& game, Actor& actor)
-				: game(game), actor(actor) {}
-
-			int Apply(Command cmd)
-			{
-				cmd.seat = game.GetCommandQueue().hostSeat;
-				cmd.tick = game.RealTime;
-				if (cmd.actors.empty()) cmd.actors.push_back(actor.GetGlobalID());
-				int value = 0;
-				ApplyCommand(game, cmd, &value);
-				return value;
-			}
-			Command Make(CommandVerb verb, int32_t a = 0, int32_t b = 0, int32_t c = 0, int32_t d = 0) const
-			{
-				Command cmd(verb);
-				cmd.actors.push_back(actor.GetGlobalID());
-				cmd.ints[0] = a;
-				cmd.ints[1] = b;
-				cmd.ints[2] = c;
-				cmd.ints[3] = d;
-				return cmd;
-			}
-			// GemRB.SetPlayerStat (pc, stat, value)
-			void Stat(unsigned int stat, long value)
-			{
-				Apply(Make(CommandVerb::SetStat, int32_t(stat), int32_t(value), 0));
-			}
-			// GemRB.SetMemorizableSpellsCount (pc, value, type, level)
-			void Slots(int type, int level, int value)
-			{
-				Apply(Make(CommandVerb::SetStat, int32_t(CommandDetail::MemorizableSlotsStat | unsigned(type) << 4 | unsigned(level)), value, 1));
-			}
-			// GemRB.LearnSpell (pc, ref, flags, booktype)
-			int Learn(const ResRef& ref, int flags = 0, int bookType = -1)
-			{
-				Command cmd = Make(CommandVerb::LearnSpell, flags, bookType, -1);
-				cmd.resref = ref;
-				return Apply(std::move(cmd));
-			}
-			void Memorize(int type, int level, int index, int enabled)
-			{
-				Apply(Make(CommandVerb::MemorizeSpell, type, level, index, enabled));
-			}
-			void RemoveSpell(const ResRef& ref)
-			{
-				Command cmd = Make(CommandVerb::RemoveSpell);
-				cmd.resref = ref;
-				Apply(std::move(cmd));
-			}
-			void ApplySpell(const ResRef& ref)
-			{
-				Command cmd = Make(CommandVerb::ApplySpell);
-				cmd.resref = ref;
-				Apply(std::move(cmd));
-			}
-			// GemRB.ApplyEffect (pc, opcode, param1, param2) and GemRB.DispelEffect (pc, opcode, param2)
-			void Effect(const char* opcode, int param1, int param2)
-			{
-				Command cmd = Make(CommandVerb::ApplyEffect, int32_t(EffectOp::Apply), param1, param2, FX_DURATION_INSTANT_PERMANENT_AFTER_BONUSES);
-				cmd.text = CommandDetail::MakeEffectText(opcode, ResRef(), ResRef(), ResRef());
-				Apply(std::move(cmd));
-			}
-			void Dispel(const char* opcode, int param2)
-			{
-				Command cmd = Make(CommandVerb::ApplyEffect, int32_t(EffectOp::Dispel), 0, param2);
-				cmd.text = opcode;
-				Apply(std::move(cmd));
-			}
-			void Sound(const std::string& folder)
-			{
-				Command cmd = Make(CommandVerb::PlayerSetting, 1);
-				cmd.text = folder;
-				Apply(std::move(cmd));
-			}
-			void Execute(const std::string& action)
-			{
-				Command cmd(CommandVerb::Script);
-				cmd.ints[0] = int32_t(ScriptOp::ExecuteString);
-				cmd.target = actor.GetGlobalID();
-				cmd.actors.push_back(actor.GetGlobalID());
-				cmd.text = action;
-				Apply(std::move(cmd));
-			}
-			// GemRB.ChangeItemFlag (pc, slot, flags, OP_OR)
-			void ItemFlag(int slot, int flags)
-			{
-				Apply(Make(CommandVerb::InventoryItem, int32_t(core->QuerySlot(slot)), flags, int32_t(BitOp::OR), 0));
-			}
-
-			Game& game;
-			Actor& actor;
-		};
+		using namespace SessionRules;
 
 		// --- what a description implies ---------------------------------------------------------
 
@@ -419,81 +154,6 @@ namespace SessionCharGen {
 			const TableMgr::index_t alignRow = aligns.Find("VALUE", d.alignment);
 			c.alignRow = alignRow == TableMgr::npos ? -1 : int(alignRow);
 			return true;
-		}
-
-		// Spellbook.GetPriestSpellTable
-		std::string PriestSpellTable(const std::string& name)
-		{
-			if (name == "MXSPLDRU" && !HasTable(name)) return "MXSPLPRS";
-			return name;
-		}
-
-		// Spellbook.GetSpellLearningTable
-		std::string SpellLearningTable(const std::string& table, const std::string& className)
-		{
-			const std::string known = ClassValue5e(className, "KNOWN");
-			if (!IsStar(known) && HasTable(known)) return known;
-			if (table == "MXSPLSOR" || table == "MXSPLSRC") return "SPLSRCKN";
-			if (table == "MXSPLBRD") return "SPLBRDKN";
-			if (table == "MXSPLSHM") return "SPLSHMKN";
-			if (table == "MXSPLWIZ") return "SPLWIZKN";
-			return table;
-		}
-
-		// Spellbook.GetClassFlag
-		long ClassFlag(const std::string& table)
-		{
-			if (table == "MXSPLPRS" || table == "MXSPLPAL") return 0x4000;
-			if (table == "MXSPLDRU" || table == "MXSPLRAN" || table == "MXSPLSHM") return 0x8000;
-			return 0;
-		}
-
-		// the wizard spells GUICG7 offers (Spellbook.GetMageSpells): those it lets the player pick
-		std::vector<ResRef> MageSpells(long kitMask, long alignment, int level)
-		{
-			Table aligns("aligns");
-			const TableMgr::index_t v = aligns.Find(3, alignment);
-			long usability = aligns.Int(v, 5);
-			if (Rules().noOppositionSchools) kitMask &= ~0x3FC0L;
-			usability |= kitMask;
-			Table spells("spells");
-			Table hidden("hidespl");
-			long count = spells.Int("MAGE", std::to_string(level));
-			if (hidden) count = 99;
-			std::vector<ResRef> out;
-			for (long i = 0; i < count; ++i) {
-				const ResRef name(fmt::format("SPWI{}{:02d}", level, i + 1));
-				if (hidden && hidden.Int(name.c_str(), "IS_HIDDEN")) continue;
-				const Spell* spell = gamedata->GetSpell(name, true);
-				if (!spell) continue;
-				const bool excluded = (usability & spell->ExclusionSchool) != 0;
-				gamedata->FreeSpell(spell, name, false);
-				if (!excluded) out.push_back(name);
-			}
-			return out;
-		}
-
-		// Spellbook.GetLearnablePriestSpells
-		std::vector<ResRef> PriestSpells(long mask, long alignment, int level)
-		{
-			Table aligns("aligns");
-			const TableMgr::index_t v = aligns.Find(3, alignment);
-			const long usability = aligns.Int(v, 5);
-			Table spells("spells");
-			Table hidden("hidespl");
-			long count = spells.Int("PRIEST", std::to_string(level));
-			if (hidden) count = 99;
-			std::vector<ResRef> out;
-			for (long i = 0; i < count; ++i) {
-				const ResRef name(fmt::format("SPPR{}{:02d}", level, i + 1));
-				if (hidden && hidden.Int(name.c_str(), "IS_HIDDEN")) continue;
-				const Spell* spell = gamedata->GetSpell(name, true);
-				if (!spell) continue;
-				const bool skip = (mask & spell->PriestType) || (usability & spell->ExclusionSchool);
-				gamedata->FreeSpell(spell, name, false);
-				if (!skip) out.push_back(name);
-			}
-			return out;
 		}
 
 		// Spellbook.HasSorcererBook (pc) == 3 and PREPARED_PRIESTS (Spellbook.HasPreparedPriestBook)
@@ -827,14 +487,14 @@ namespace SessionCharGen {
 		return sex == o.sex && race == o.race && classRow == o.classRow && kit == o.kit && alignment == o.alignment && abilities == o.abilities &&
 			strExtra == o.strExtra && hatedRace == o.hatedRace && skills == o.skills && profs == o.profs && wizardSpells == o.wizardSpells &&
 			priestSpells == o.priestSpells && colors == o.colors && portraitLarge == o.portraitLarge && portraitSmall == o.portraitSmall &&
-			sound == o.sound && name == o.name && bio == o.bio;
+			sound == o.sound && name == o.name && bio == o.bio && importFrom == o.importFrom;
 	}
 
 	// --- the wire form ----------------------------------------------------------------------------
 
 	std::string Encode(const Description& d)
 	{
-		std::string out = fmt::format("v={}\nsex={}\nrace={}\nclass={}\nkit={}\nalign={}\nab={},{},{},{},{},{}\nstrx={}\nhate={}\n", DescriptionVersion, d.sex, d.race,
+		std::string out = fmt::format("v={}\nimp={}\nsex={}\nrace={}\nclass={}\nkit={}\nalign={}\nab={},{},{},{},{},{}\nstrx={}\nhate={}\n", DescriptionVersion, d.importFrom, d.sex, d.race,
 					      d.classRow, d.kit, d.alignment, d.abilities[0], d.abilities[1], d.abilities[2], d.abilities[3], d.abilities[4], d.abilities[5],
 					      d.strExtra, d.hatedRace);
 		std::string list;
@@ -862,7 +522,7 @@ namespace SessionCharGen {
 	{
 		out = Description();
 		if (text.size() > MaxCharacterDescription) return Fail(why, "the description is too long");
-		static const std::vector<std::string> keys { "v", "sex", "race", "class", "kit", "align", "ab", "strx", "hate", "sk", "pf", "ws", "ps", "col", "pl", "ps2", "snd", "name", "bio" };
+		static const std::vector<std::string> keys { "v", "imp", "sex", "race", "class", "kit", "align", "ab", "strx", "hate", "sk", "pf", "ws", "ps", "col", "pl", "ps2", "snd", "name", "bio" };
 		size_t at = 0;
 		for (const std::string& key : keys) {
 			if (text.compare(at, key.size() + 1, key + "=") != 0) return Fail(why, "expected " + key);
@@ -880,6 +540,9 @@ namespace SessionCharGen {
 			long n = 0;
 			if (key == "v") {
 				if (!ParseInt(value, DescriptionVersion, DescriptionVersion, n)) return Fail(why, "unknown description version");
+			} else if (key == "imp") {
+				if (!value.empty() && !ValidImportName(value)) return Fail(why, "bad character file name");
+				out.importFrom = value;
 			} else if (key == "sex") {
 				if (!ParseInt(value, 1, 2, n)) return Fail(why, "bad sex");
 				out.sex = int(n);
@@ -999,7 +662,7 @@ namespace SessionCharGen {
 
 	// --- validation -------------------------------------------------------------------------------
 
-	bool Validate(const Description& d, const Campaign& campaign, const std::vector<Roll>& rolls, std::string* why)
+	bool ValidateIdentity(const Description& d, const Campaign& campaign, std::string* why)
 	{
 		Character c;
 		if (!Derive(d, campaign, c, why)) return false;
@@ -1031,19 +694,42 @@ namespace SessionCharGen {
 			return Fail(why, "the alignment is not allowed for the class");
 		}
 
-		// GUICG4: every score within the limits, the scores the redistribution of one of the
-		// seat's rolls (the same total, the same exceptional strength)
-		int total = 0;
+		// GUICG4: every score within the limits
 		for (size_t i = 0; i < 6; ++i) {
 			int minimum = 0;
 			int maximum = 0;
 			int add = 0;
 			CalcLimits(c.raceName, c.kitName, i, minimum, maximum, add);
 			if (d.abilities[i] < minimum || d.abilities[i] > std::max(minimum, maximum)) return Fail(why, fmt::format("ability {} out of its limits", i));
-			total += d.abilities[i];
 		}
-		const bool rolled = std::any_of(rolls.begin(), rolls.end(), [&](const Roll& roll) { return roll.total == total && roll.strExtra == d.strExtra; });
-		if (!rolled) return Fail(why, "the ability scores are not those of a roll");
+		Table classes("classes");
+		if (d.strExtra && classes.Int(c.className, "STREXTRA") == 0) return Fail(why, "exceptional strength for a class without it");
+		return true;
+	}
+
+	bool Validate(const Description& d, const Campaign& campaign, const std::vector<Roll>& rolls, std::string* why)
+	{
+		if (!ValidateIdentity(d, campaign, why)) return false;
+		Character c;
+		if (!Derive(d, campaign, c, why)) return false;
+		if (d.importFrom.empty()) {
+			// GUICG4: the scores the redistribution of one of the seat's rolls (the same total, the
+			// same exceptional strength)
+			int total = 0;
+			for (int score : d.abilities) {
+				total += score;
+			}
+			const bool rolled = std::any_of(rolls.begin(), rolls.end(), [&](const Roll& roll) { return roll.total == total && roll.strExtra == d.strExtra; });
+			if (!rolled) return Fail(why, "the ability scores are not those of a roll");
+		} else {
+			// an import: the identity of the file in the server's own characters folder
+			Description file;
+			if (!ReadCharacterFile(d.importFrom, file, why)) return false;
+			if (file.sex != d.sex || file.race != d.race || file.classRow != d.classRow || file.kit != d.kit || file.alignment != d.alignment) {
+				return Fail(why, "not the imported character's sex, race, class, kit or alignment");
+			}
+			if (file.abilities != d.abilities || file.strExtra != d.strExtra) return Fail(why, "not the imported character's ability scores");
+		}
 
 		// GUICG15: a hated race of the class's table
 		Table clskills("clskills");
@@ -1539,6 +1225,48 @@ namespace SessionCharGen {
 			return c;
 		}
 
+
+		// chargen's first steps on the base creature: GUICG1, GUICG8 (sex), race, GUICG2.SetClass
+		// (class, experience, levels), GUICG22.NextPress (kit), GUICG3, GUICG4.NextPress
+		void ApplyIdentity(Steps& steps, const Description& d, const Character& c)
+		{
+			steps.Stat(IE_SEX, d.sex);
+			steps.Stat(IE_RACE, c.raceID);
+			steps.Stat(IE_CLASS, c.classID);
+			Table classes("classes");
+			steps.Stat(IE_HITPOINTS, long(classes.Row(d.classRow)));
+			steps.Stat(IE_XP, long(c.xp));
+			steps.Stat(IE_LEVEL, c.levels[0]);
+			const size_t classCount = std::max<size_t>(1, c.multi.size());
+			for (size_t i = 1; i < classCount && i <= 2; ++i) {
+				steps.Stat(unsigned(IE_LEVEL2 + i - 1), c.levels[i]);
+			}
+			// (and SetClass's school for a multiclass)
+			steps.Stat(IE_KIT, long(c.kitValue));
+			steps.Stat(IE_ALIGNMENT, d.alignment);
+			for (size_t i = 0; i < 6; ++i) {
+				steps.Stat(AbilityStats[i], d.abilities[i]);
+			}
+			steps.Stat(IE_STREXTRA, d.strExtra);
+		}
+
+		// CharGen.py's CreatePlayer ("charbase", slot | 0x8000, 0, 11): the slot's character replaced
+		Actor* NewBase(Game& game, unsigned int slot, std::string* why)
+		{
+			const int index = game.FindPlayer(slot);
+			if (index >= 0) {
+				Actor* old = game.GetPC(size_t(index), false);
+				if (old && old->GetCurrentArea()) old->GetCurrentArea()->RemoveActor(old);
+				game.DelPC(unsigned(index), true);
+			}
+			if (gamedata->LoadCreature(ResRef(BaseCreature), slot, false, static_cast<CREVersion>(11)) < 0) {
+				Fail(why, "no chargen base creature (charbase.cre)");
+				return nullptr;
+			}
+			Actor* actor = game.FindPC(slot);
+			if (!actor) Fail(why, "the character did not join the party");
+			return actor;
+		}
 	}
 
 	Actor* Create(Game& game, const Description& d, unsigned int slot, const Campaign& campaign, std::string* why)
@@ -1560,28 +1288,7 @@ namespace SessionCharGen {
 			return nullptr;
 		}
 		Steps steps(game, *actor);
-		// GUICG1, GUICG8
-		steps.Stat(IE_SEX, d.sex);
-		steps.Stat(IE_RACE, c.raceID);
-		// GUICG2.SetClass
-		steps.Stat(IE_CLASS, c.classID);
-		Table classes("classes");
-		steps.Stat(IE_HITPOINTS, long(classes.Row(d.classRow)));
-		steps.Stat(IE_XP, long(c.xp));
-		steps.Stat(IE_LEVEL, c.levels[0]);
-		const size_t classCount = std::max<size_t>(1, c.multi.size());
-		for (size_t i = 1; i < classCount && i <= 2; ++i) {
-			steps.Stat(unsigned(IE_LEVEL2 + i - 1), c.levels[i]);
-		}
-		// GUICG22.NextPress (and SetClass's school for a multiclass)
-		steps.Stat(IE_KIT, long(c.kitValue));
-		// GUICG3
-		steps.Stat(IE_ALIGNMENT, d.alignment);
-		// GUICG4.NextPress
-		for (size_t i = 0; i < 6; ++i) {
-			steps.Stat(AbilityStats[i], d.abilities[i]);
-		}
-		steps.Stat(IE_STREXTRA, d.strExtra);
+		ApplyIdentity(steps, d, c);
 
 		// CharGen6: skills nullified, no spells, the spell slots
 		Table skills("skills");
@@ -1951,8 +1658,137 @@ namespace SessionCharGen {
 			d.bio.resize(keep);
 		}
 		if (d.name.size() > MaxName) return Fail(why, "the name is too long");
+		// ImportFile.py in a session: the imported file
+		d.importFrom = token("ValhallaImport");
+		if (!d.importFrom.empty() && !ValidImportName(d.importFrom)) return Fail(why, "bad character file name");
 		return true;
 	}
 
+
+	// --- importing a character --------------------------------------------------------------------
+
+	bool ValidImportName(const std::string& name)
+	{
+		return !name.empty() && name.size() <= MaxImportName && ResourceName(name, MaxImportName);
+	}
+
+	namespace {
+
+		std::string Lower(std::string text)
+		{
+			std::transform(text.begin(), text.end(), text.begin(), [](char ch) { return char(std::tolower(uint8_t(ch))); });
+			return text;
+		}
+
+		// the game folder's characters/*.chr whose names a session takes: stem -> file name
+		// (the smallest of names that differ in case only, so every machine picks the same)
+		std::map<std::string, std::string> CharacterFolder()
+		{
+			std::map<std::string, std::string> out;
+			const path_t dir = PathJoin(core->config.GamePath, core->config.GameCharactersPath);
+			DirectoryIterator it(dir);
+			it.SetFlags(DirectoryIterator::Files, true);
+			if (!it) return out;
+			do {
+				const std::string file = it.GetName();
+				if (file.size() < 5 || file[0] == '.' || Lower(file.substr(file.size() - 4)) != ".chr") continue;
+				const std::string stem = file.substr(0, file.size() - 4);
+				if (!ValidImportName(stem)) continue;
+				auto at = out.find(Lower(stem));
+				if (at == out.end()) {
+					out.emplace(Lower(stem), file);
+				} else if (file < at->second) {
+					at->second = file;
+				}
+			} while (++it);
+			return out;
+		}
+
+		bool PortraitExists(const ResRef& ref)
+		{
+			return !ref.IsEmpty() && gamedata->Exists(ref, IE_BMP_CLASS_ID, true);
+		}
+
+	}
+
+	std::vector<std::string> CharacterFiles()
+	{
+		std::vector<std::string> out;
+		for (const auto& entry : CharacterFolder()) {
+			out.push_back(entry.second.substr(0, entry.second.size() - 4));
+		}
+		std::sort(out.begin(), out.end());
+		return out;
+	}
+
+	bool ReadCharacterFile(const std::string& name, Description& d, std::string* why)
+	{
+		d = Description();
+		if (!ValidImportName(name)) return Fail(why, "bad character file name");
+		const std::map<std::string, std::string> folder = CharacterFolder();
+		const auto at = folder.find(Lower(name));
+		if (at == folder.end()) return Fail(why, "no such character file in the game's characters folder");
+		const path_t path = PathJoin(core->config.GamePath, core->config.GameCharactersPath, at->second);
+		auto importer = GetImporter<ActorMgr>(IE_CRE_CLASS_ID, FileStream::OpenFile(path));
+		if (!importer) return Fail(why, "the character file cannot be read");
+		std::unique_ptr<Actor> actor(importer->GetActor(0));
+		if (!actor) return Fail(why, "the character file holds no character");
+		if (actor->GetBase(IE_MC_FLAGS) & MC_WAS_ANY) return Fail(why, "a dual-classed character cannot start a new game (dual-class it in the game)");
+		const std::string classRow = ClassRowName(long(actor->GetBase(IE_CLASS)));
+		if (classRow.empty()) return Fail(why, "the character's class is unknown");
+		d.importFrom = name;
+		d.sex = int(actor->GetBase(IE_SEX));
+		d.race = RaceRowName(long(actor->GetBase(IE_RACE)));
+		d.classRow = classRow;
+		const Character c = CharacterOf(*actor);
+		d.kit = IsMultiRow(classRow) ? 0 : c.kitIndex;
+		d.alignment = int(actor->GetBase(IE_ALIGNMENT));
+		for (size_t i = 0; i < 6; ++i) {
+			d.abilities[i] = int(actor->GetBase(AbilityStats[i]));
+		}
+		d.strExtra = int(actor->GetBase(IE_STREXTRA));
+		// the suggestions: the player may change them in the appearance and name steps
+		for (size_t i = 0; i < d.colors.size(); ++i) {
+			d.colors[i] = int(actor->GetBase(unsigned(IE_METAL_COLOR + i)) & 0xFF);
+		}
+		// ImportFile.DonePress: the small portrait, and the medium one next to it
+		const std::string small = actor->SmallPortrait.c_str();
+		if (PortraitExists(actor->SmallPortrait)) {
+			d.portraitSmall = actor->SmallPortrait;
+			for (const char* suffix : { "M", "L" }) {
+				const ResRef large(small.substr(0, small.size() - 1) + suffix);
+				if (PortraitExists(large)) {
+					d.portraitLarge = large;
+					break;
+				}
+			}
+			if (d.portraitLarge.IsEmpty() && PortraitExists(actor->LargePortrait)) d.portraitLarge = actor->LargePortrait;
+			if (d.portraitLarge.IsEmpty()) d.portraitSmall.Reset();
+		}
+		if (actor->PCStats) {
+			const std::string sound = MBStringFromString(actor->PCStats->SoundFolder);
+			if (ResourceName(sound, MaxSound)) d.sound = sound;
+		}
+		std::string longName = MBStringFromString(actor->GetName());
+		if (longName.size() > MaxName || !ValidUtf8(longName, false)) longName.clear();
+		d.name = longName;
+		return true;
+	}
+
+	bool PrepareImport(Game& game, const Description& d, unsigned int slot, const Campaign& campaign, std::string* why)
+	{
+		Character c;
+		if (!Derive(d, campaign, c, why)) return false;
+		if (slot < 1 || slot > 255) return Fail(why, "no such party slot");
+		Actor* actor = NewBase(game, slot, why);
+		if (!actor) return false;
+		Steps steps(game, *actor);
+		ApplyIdentity(steps, d, c);
+		for (size_t i = 0; i < d.colors.size(); ++i) {
+			steps.Stat(unsigned(IE_METAL_COLOR + i), d.colors[i]);
+		}
+		if (!d.sound.empty()) steps.Sound(d.sound);
+		return true;
+	}
 }
 }

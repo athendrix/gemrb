@@ -461,7 +461,22 @@ choices, the characters and the start are session commands that the server runs 
   host *Start the game* once its protagonist exists. Creating runs bg2's own chargen (`CharGen.py` …) in a local scratch
   game; `GUICG4`'s Roll asks the server (`SessionRollAbilities`) and shows its roll; `CharGenEnd.py` sends the
   description (`SessionSubmitCharacter`) instead of finishing the character, and the start screen returns. When the game
-  is running the seat joins it through the save channel (`ValhallaJoin.py`). Import is off in a session chargen.
+  is running the seat joins it through the save channel (`ValhallaJoin.py`).
+- **Importing a character.** Chargen's *Import* lists the `.chr` files of the game's own characters folder
+  (`GameCharactersPath` under `GamePath`, never the player's profile; names of at most 8 letters, digits, `_`, `-`, `#`;
+  `GemRB.SessionCharacterFiles`), which the server, reading the same ROM, has too. An imported character keeps only
+  its identity: sex, race, class, kit, alignment, the six abilities and exceptional strength, plus suggestions for
+  name, portraits, colours and sound (`SessionCharGen::ReadCharacterFile`; a dual-classed file is refused). Its
+  experience, levels, items, gold, spells and proficiencies stay behind: the player continues at `CharGen6`
+  (skills, proficiencies, spells, hated race) and then the appearance and name, on a fresh `charbase` with that
+  identity (`GemRB.SessionImportCharacter`, `SessionCharGen::PrepareImport`). The description names the file
+  (`imp=NAME`, description version 2); the server reads its own copy, refuses a file it cannot read, whose identity
+  breaks the chargen rules (`ValidateIdentity`: race/class/kit/alignment, the ability limits, exceptional strength
+  only for its classes) or whose identity differs from the description's, and otherwise validates the rest exactly
+  as for a new character (no roll is needed: the file stands in for it). The character is then made by `Create`, at
+  the campaign's start (its XP, gold and items). Reading the file creates a creature (an actor ID and the
+  creature's saving-throw rolls come from the simulation), deterministically on every replica. A ROM made by the
+  converter has no `characters/` folder: bind the game's folder or add one in a layer.
 - **Seats.** Characters are in join order; each goes to its seat (`AssignSeat`). A guest that leaves keeps its character
   in the party; it goes back to the host (as for any member, "Seats" above). A late guest can create a character in the
   running game (beside the protagonist, if the party has fewer than 6) or be handed an existing member by the host.
@@ -473,13 +488,16 @@ choices, the characters and the start are session commands that the server runs 
   it; otherwise they skip): rolls come from the simulation and repeat, illegal
   characters (race/class, kit, alignment, abilities, skills, profs, spells, name) are refused, two seats make their
   characters and the host starts (Player1 the host's, 89000 XP, AR0602, both replicas equal), a ToB start
-  (2500000 XP, BALDUR25, the ToB items), and a late seat's character joining the running game.
+  (2500000 XP, BALDUR25, the ToB items), a late seat's character joining the running game, and imports (a
+  3 000 000 XP fighter/mage with 50 000 gold and a +2 sword starts at 89 000 XP without them; a file with STR 25, a
+  dual-classed one, a missing one, a description whose abilities or alignment differ from the file's are refused).
   `client/session-chargen-check.sh SMOKE CLIENT_HOST MANIFEST GEMRBPATH PLUGINSPATH GAMEPATH WORKDIR` compares, on the
   real data, characters made by single player chargen (`CharGenEnd.py`) with the server's from the same choices
   (all stats base and modified, spellbooks, inventory, name, portraits, leaving out the rolled HP and gold): a
   berserker, an elf fighter/mage with spells, a halfling thief, a cleric and a ranger are identical; it also shoots
   the start screens and the chargen window.
-- **Not yet.** Importing a character (Import is off); the native `GemRBServer`/`ClientPlay` link still starts from
+- **Not yet.** Importing a character's history (its XP, items, spells: an import is a new character with the file's
+  identity; trusting a peer's history would let it bring anything); the native `GemRBServer`/`ClientPlay` link still starts from
   a save; 5e chargen beyond the switches above (point buy, free race/class choice, feats, backgrounds) is a TODO for
   when 5erules.2da gets such switches; `NewGame` while *playing* is refused (load a save instead); a client's
   `gemrb.cfg` needs `ValhallaLoadSave = menu` (or no join save) to show the start screen.
@@ -622,7 +640,7 @@ cache have to answer. Details: `platforms/wasm/README.md`.
 
 ## Missing on the GemRB side
 
-- ~~Starting a new real game in a session~~ ("A new game" above); not yet: importing characters, a new game
+- ~~Starting a new real game in a session~~ and ~~importing characters~~ ("A new game" above); not yet: a new game
   over the native link (`GemRBServer`).
 - A cache in guest memory, and dropping pointer-keyed or address-dependent state from anything a snapshot
   restore could disturb (the S4 risks list).

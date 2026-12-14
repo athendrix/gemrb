@@ -964,6 +964,80 @@ static PyObject* GemRB_SessionCreateLocal(PyObject* /*self*/, PyObject* args)
 	Py_RETURN_NONE;
 }
 
+PyDoc_STRVAR(GemRB_SessionCharacterFiles__doc,
+	     "===== SessionCharacterFiles =====\n\
+\n\
+**Prototype:** GemRB.SessionCharacterFiles ()\n\
+\n\
+**Description:** The characters a session may import: the .chr files of the \n\
+game's own characters folder (which the session's server reads too; not the \n\
+user's profile), with names of at most 8 letters, digits, _, - or #.\n\
+\n\
+**Parameters:** N/A\n\
+\n\
+**Return value:** a sorted list of names (without .chr)");
+
+static PyObject* GemRB_SessionCharacterFiles(PyObject* /*self*/, PyObject* /*args*/)
+{
+	PyObject* list = PyList_New(0);
+	for (const std::string& name : SessionCharGen::CharacterFiles()) {
+		PyObject* item = SessionText(name);
+		PyList_Append(list, item);
+		Py_DECREF(item);
+	}
+	return list;
+}
+
+PyDoc_STRVAR(GemRB_SessionImportCharacter__doc,
+	     "===== SessionImportCharacter =====\n\
+\n\
+**Prototype:** GemRB.SessionImportCharacter (slot, name, tob)\n\
+\n\
+**Description:** A session's character import (ImportFile.py): reads \n\
+characters/<name>.chr of the game folder, checks that its sex, race, class, \n\
+kit, alignment and abilities make a legal new character, and makes party slot \n\
+slot of the local scratch game the chargen base creature with them (the \n\
+campaign's starting experience and levels), its colours and sound set. The \n\
+player then picks skills, proficiencies and spells as for a new character; \n\
+the description names the file (the ValhallaImport token), and the server \n\
+compares it with its own copy.\n\
+\n\
+**Parameters:**\n\
+  * slot - the party slot\n\
+  * name - a name of SessionCharacterFiles\n\
+  * tob - 1 for a Throne of Bhaal game\n\
+\n\
+**Return value:** a dict: 'Name', 'SmallPortrait', 'LargePortrait' (empty \n\
+if the game has no such portraits)");
+
+static PyObject* GemRB_SessionImportCharacter(PyObject* /*self*/, PyObject* args)
+{
+	int slot = 0;
+	PyObject* pyName = nullptr;
+	int tob = 0;
+	PARSE_ARGS(args, "iO|i", &slot, &pyName, &tob);
+	GET_GAME();
+	const std::string name = MBStringFromString(PyString_AsStringObj(pyName));
+	SessionCharGen::Description identity;
+	SessionCharGen::Campaign campaign;
+	campaign.tob = tob != 0;
+	std::string why;
+	if (!SessionCharGen::ReadCharacterFile(name, identity, &why)) return RuntimeError(why);
+	if (!SessionCharGen::ValidateIdentity(identity, campaign, &why)) return RuntimeError(why);
+	if (!SessionCharGen::PrepareImport(*game, identity, unsigned(slot), campaign, &why)) return RuntimeError(why);
+	PyObject* dict = PyDict_New();
+	PyObject* value = SessionText(identity.name);
+	PyDict_SetItemString(dict, "Name", value);
+	Py_DECREF(value);
+	value = SessionText(identity.portraitSmall.c_str());
+	PyDict_SetItemString(dict, "SmallPortrait", value);
+	Py_DECREF(value);
+	value = SessionText(identity.portraitLarge.c_str());
+	PyDict_SetItemString(dict, "LargePortrait", value);
+	Py_DECREF(value);
+	return dict;
+}
+
 PyDoc_STRVAR(GemRB_SessionHold__doc,
 	     "===== SessionHold =====\n\
 \n\
@@ -13045,6 +13119,8 @@ static PyMethodDef GemRBMethods[] = {
 	METHOD(SessionSubmitCharacter, METH_VARARGS),
 	METHOD(SessionCreateLocal, METH_VARARGS),
 	METHOD(SessionHold, METH_VARARGS),
+	METHOD(SessionCharacterFiles, METH_NOARGS),
+	METHOD(SessionImportCharacter, METH_VARARGS),
 	METHOD(SetToken, METH_VARARGS),
 	METHOD(SetVar, METH_VARARGS),
 	METHOD(SetupMaze, METH_VARARGS),

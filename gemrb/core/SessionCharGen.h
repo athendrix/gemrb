@@ -34,7 +34,8 @@ class Game;
 
 namespace SessionCharGen {
 
-	constexpr int DescriptionVersion = 1;
+	/** 2: the imp key (an imported character's file). */
+	constexpr int DescriptionVersion = 2;
 	/** Bytes of UTF-8. */
 	constexpr size_t MaxName = 32;
 	constexpr size_t MaxBio = 480;
@@ -46,6 +47,8 @@ namespace SessionCharGen {
 	constexpr size_t MaxRolls = 32;
 	/** The chargen base creature (bg2's CharGen.py: CreatePlayer ("charbase", ...)). */
 	constexpr const char* BaseCreature = "charbase";
+	/** The longest name of a character file (characters/<name>.chr) a session imports. */
+	constexpr size_t MaxImportName = 8;
 
 	/** What the player chose in the chargen GUI. */
 	struct Description {
@@ -67,6 +70,12 @@ namespace SessionCharGen {
 		std::string sound; // the sound set's folder
 		std::string name; // UTF-8
 		std::string bio; // UTF-8, empty: the default biography
+		/**
+		 * An imported character: the name of its file in the game's characters folder (the ROM's,
+		 * which the server reads too), "" for a new one. Its sex, race, class, kit, alignment and
+		 * abilities are the file's (the server reads them from its own copy), instead of a roll.
+		 */
+		std::string importFrom;
 
 		GEM_EXPORT bool operator==(const Description& other) const;
 	};
@@ -147,6 +156,35 @@ namespace SessionCharGen {
 	 */
 	GEM_EXPORT bool Describe(const Actor& actor, const std::string& classRow, Description& out, std::string* why);
 
+	// --- importing a character (fork/VALHALLA.md, "A new game") ---------------------------------
+
+	/** A name ImportFile may offer and the server reads: 1..MaxImportName of [A-Za-z0-9_#-]. */
+	GEM_EXPORT bool ValidImportName(const std::string& name);
+	/** The importable character files of the game's characters folder (no profile folder): their names, sorted. */
+	GEM_EXPORT std::vector<std::string> CharacterFiles();
+	/**
+	 * Reads characters/<name>.chr of the game folder (never the user's profile, which a
+	 * server does not share): the identity a session takes from it, sex, race, class row
+	 * (by CLASS.IDS), kit, alignment, abilities and exceptional strength, and the
+	 * suggestions the player may keep or change, the colours, sound set, name and portraits
+	 * (those that exist in the game). A dual-classed character is refused: a new game starts
+	 * at its campaign's experience, where it has not dual-classed. Loading the creature
+	 * makes an actor (a global ID, its saving throw rolls: the same on every replica).
+	 */
+	GEM_EXPORT bool ReadCharacterFile(const std::string& name, Description& out, std::string* why);
+	/**
+	 * The part of Validate() that an import's identity must pass on its own: the race, class,
+	 * kit and alignment legal together and every ability within its limits (no roll).
+	 */
+	GEM_EXPORT bool ValidateIdentity(const Description& description, const Campaign& campaign, std::string* why);
+	/**
+	 * The client's import (ImportFile.py in a session): party slot `slot` of the scratch game
+	 * becomes the chargen base creature with the identity of an imported description, as
+	 * chargen's first five steps set it (GUICG1..GUICG4: sex, race, class with its starting
+	 * experience and levels, kit, alignment, abilities) and the file's colours and sound set;
+	 * the player then chooses skills, proficiencies and spells as a new character does.
+	 */
+	GEM_EXPORT bool PrepareImport(Game& game, const Description& identity, unsigned int slot, const Campaign& campaign, std::string* why);
 }
 }
 

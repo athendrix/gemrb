@@ -12,9 +12,11 @@
 
 #include "LiveGameFixture.h"
 
+#include "../../core/ActorMgr.h"
 #include "../../core/Command.h"
 #include "../../core/Determinism.h"
 #include "../../core/Game.h"
+#include "../../core/Interface.h"
 #include "../../core/Inventory.h"
 #include "../../core/Map.h"
 #include "../../core/Scriptable/Actor.h"
@@ -175,6 +177,7 @@ TEST(SessionCommands, DescriptionRoundTripAndFuzz)
 	d.sound = "MALE001";
 	d.name = "Gr\xc3\xbcnhilde";
 	d.bio = "A wanderer, = and , and ; in the text.\nSecond line.";
+	d.importFrom = "MYHERO";
 	const std::string text = SessionCharGen::Encode(d);
 	EXPECT_LE(text.size(), MaxCharacterDescription);
 	SessionCharGen::Description back;
@@ -183,11 +186,18 @@ TEST(SessionCommands, DescriptionRoundTripAndFuzz)
 	EXPECT_TRUE(back == d);
 
 	// malformed: refused, never a crash
-	const char* bad[] = { "", "v=2", "v=1;sex=3", "v=1;ab=99,1,1,1,1,1", "v=1;name=\x01x", "v=1;ws=1", "v=1;col=1,2", "v=1;pf=8:9", "v=1;name=\xc0\xaf" };
+	const char* bad[] = { "", "v=2", "v=1\nimp=\nsex=1\n", "v=2\nimp=../x\n", "v=2\nimp=TOOLONGNAME\n", "v=2\nimp=a b\n", "v=2\nimp=a.chr\n", "v=1;sex=3", "v=1;ab=99,1,1,1,1,1", "v=1;name=\x01x", "v=1;ws=1", "v=1;col=1,2", "v=1;pf=8:9", "v=1;name=\xc0\xaf" };
 	for (const char* sample : bad) {
 		SessionCharGen::Description out;
 		EXPECT_FALSE(SessionCharGen::Decode(sample, out, &why)) << sample;
 	}
+	for (const char* name : { "", "../X", "A/B", "A\\B", "A.B", "NINECHARS", "A B", ".A" }) {
+		EXPECT_FALSE(SessionCharGen::ValidImportName(name)) << name;
+	}
+	for (const char* name : { "A", "MYHERO", "my_hero", "HERO-2", "#1" }) {
+		EXPECT_TRUE(SessionCharGen::ValidImportName(name)) << name;
+	}
+
 	std::mt19937 rng(1234);
 	for (int i = 0; i < 20000; ++i) {
 		std::string mutated = text;
@@ -356,8 +366,48 @@ public:
 		return root;
 	}
 
+	static path_t CharactersDir()
+	{
+		return PathJoin(SaveRoot(), "characters");
+	}
+
+	/** Writes a party member as characters/<name>.chr (ExportFile.py's GemRB.SaveCharacter). */
+	static bool Export(const Actor& actor, const char* name)
+	{
+		auto exporter = GetImporter<ActorMgr>(IE_CRE_CLASS_ID);
+		FileStream stream;
+		if (!exporter || !stream.Create(CharactersDir(), name, IE_CHR_CLASS_ID)) return false;
+		return exporter->PutActor(&stream, &actor, true) >= 0;
+	}
+
 	/** GemRB keeps values from the game's data in statics (one game per process), so a real game's
 	 * engine changes the demo tests after it: these tests run only when the filter picks them. */
+	/** to, as a path relative to from (both absolute; no symbolic links resolved). */
+	static std::string RelativePath(const std::string& to, const std::string& from)
+	{
+		auto parts = [](const std::string& path) {
+			std::vector<std::string> list;
+			size_t start = 0;
+			while (start <= path.size()) {
+				size_t end = path.find('/', start);
+				if (end == std::string::npos) end = path.size();
+				std::string part = path.substr(start, end - start);
+				if (!part.empty() && part != ".") list.push_back(part);
+				start = end + 1;
+			}
+			return list;
+		};
+		if (to.empty() || from.empty() || to[0] != '/' || from[0] != '/') return {};
+		const std::vector<std::string> a = parts(to);
+		const std::vector<std::string> b = parts(from);
+		size_t common = 0;
+		while (common < a.size() && common < b.size() && a[common] == b[common]) ++common;
+		std::string result;
+		for (size_t i = common; i < b.size(); ++i) result += "../";
+		for (size_t i = common; i < a.size(); ++i) result += a[i] + (i + 1 < a.size() ? "/" : "");
+		return result;
+	}
+
 	static bool RunAlone()
 	{
 		const std::string filter = GTEST_FLAG_GET(filter);
@@ -377,6 +427,11 @@ public:
 		if (!MakeDirectories(PathJoin(SaveRoot(), "cache"))) return;
 		settings.Set("CachePath", PathJoin(SaveRoot(), "cache"));
 		settings.Set("SavePath", SaveRoot());
+		// the characters folder to import from: a folder of the test's, as the game folder sees it
+		if (!MakeDirectories(CharactersDir())) return;
+		const std::string relative = RelativePath(CharactersDir(), game);
+		if (relative.empty()) return;
+		settings.Set("GameCharactersPath", relative);
 		if (const char* mod = std::getenv("GEMRB_TEST_MODPATH")) settings.Set("ModPath", mod); // the 5e rules' tables
 		ToggleLogging(true);
 		SetMainLogLevel(ERROR);
@@ -760,4 +815,116 @@ TEST_F(SessionRealDataTest, ALateSeatCreatesItsCharacterInTheRunningGame)
 	EXPECT_EQ(server.OwnerOf(pc), int(Game::HostSeat));
 }
 
+
+TEST_F(SessionRealDataTest, ImportedCharactersStartAsNewOnes)
+{
+	// a character played a while: far more experience, gold and an item than a start allows
+	Server first;
+	StartLobby(first);
+	NewCampaign(first, false);
+	const SessionCharGen::Roll roll = RollFor(first, 0, "HALF_ELF", "FIGHTER_MAGE");
+	ASSERT_EQ(Send(first, 0, { Character(Describe("HALF_ELF", "FIGHTER_MAGE", 0x22, roll, false, "Veteran")) }).accepted, 1u);
+	first.SimTick();
+	Actor* veteran = first.GetGame()->FindPC(1);
+	ASSERT_NE(veteran, nullptr);
+	veteran->SetBase(IE_XP, 3000000);
+	veteran->SetBase(IE_GOLD, 50000);
+	veteran->SetBase(IE_LEVEL, 17);
+	veteran->SetBase(IE_LEVEL2, 16);
+	veteran->inventory.AddSlotItemRes(ResRef("SW1H08"), -3, 1); // a long sword +2
+	ASSERT_TRUE(Export(*veteran, "VETERAN"));
+	// one with impossible strength, one dual-classed
+	const ieDword strength = veteran->GetBase(IE_STR);
+	const ieDword veteranClass = veteran->GetBase(IE_CLASS);
+	veteran->SetBase(IE_STR, 25);
+	ASSERT_TRUE(Export(*veteran, "TOOSTRNG"));
+	veteran->SetBase(IE_STR, strength);
+	veteran->SetBase(IE_MC_FLAGS, veteran->GetBase(IE_MC_FLAGS) | MC_WAS_FIGHTER);
+	ASSERT_TRUE(Export(*veteran, "DUALED"));
+	veteran->SetBase(IE_MC_FLAGS, veteran->GetBase(IE_MC_FLAGS) & ~MC_WAS_FIGHTER);
+
+	const std::vector<std::string> files = SessionCharGen::CharacterFiles();
+	EXPECT_NE(std::find(files.begin(), files.end(), "VETERAN"), files.end());
+	std::string why;
+	SessionCharGen::Description file;
+	ASSERT_TRUE(SessionCharGen::ReadCharacterFile("veteran", file, &why)) << why; // any case
+	EXPECT_EQ(file.importFrom, "veteran");
+	EXPECT_EQ(file.race, "HALF_ELF");
+	EXPECT_EQ(file.classRow, "FIGHTER_MAGE");
+	EXPECT_EQ(file.abilities, roll.scores);
+	EXPECT_EQ(file.name, "Veteran");
+	EXPECT_FALSE(file.portraitSmall.IsEmpty());
+	EXPECT_FALSE(SessionCharGen::ReadCharacterFile("DUALED", file, &why));
+	EXPECT_FALSE(SessionCharGen::ReadCharacterFile("NOSUCH", file, &why));
+	EXPECT_FALSE(SessionCharGen::ReadCharacterFile("../cache", file, &why));
+	ASSERT_TRUE(SessionCharGen::ReadCharacterFile("TOOSTRNG", file, &why)) << why;
+	EXPECT_FALSE(SessionCharGen::ValidateIdentity(file, SessionCharGen::Campaign { false }, &why));
+
+	// the client's import: the scratch character has the file's identity at the start's levels
+	ASSERT_TRUE(SessionCharGen::ReadCharacterFile("VETERAN", file, &why)) << why;
+	ASSERT_TRUE(SessionCharGen::ValidateIdentity(file, SessionCharGen::Campaign { false }, &why)) << why;
+	ASSERT_TRUE(SessionCharGen::PrepareImport(*first.GetGame(), file, 2, SessionCharGen::Campaign { false }, &why)) << why;
+	const Actor* scratch = first.GetGame()->FindPC(2);
+	ASSERT_NE(scratch, nullptr);
+	EXPECT_EQ(scratch->GetBase(IE_XP), 89000u);
+	EXPECT_LT(scratch->GetBase(IE_LEVEL), 17u);
+	core->GetTokenDictionary()["ValhallaImport"] = u"VETERAN";
+	core->GetTokenDictionary()["CHARNAME"] = u"Veteran";
+	core->GetTokenDictionary()["LargePortrait"] = StringFromUtf8(file.portraitLarge.c_str());
+	core->GetTokenDictionary()["SmallPortrait"] = StringFromUtf8(file.portraitSmall.c_str());
+	SessionCharGen::Description described;
+	ASSERT_TRUE(SessionCharGen::Describe(*scratch, "FIGHTER_MAGE", described, &why)) << why;
+	core->GetTokenDictionary()["ValhallaImport"] = u"";
+	EXPECT_EQ(described.importFrom, "VETERAN");
+	EXPECT_EQ(described.sex, file.sex);
+	EXPECT_EQ(described.race, file.race);
+	EXPECT_EQ(described.kit, file.kit);
+	EXPECT_EQ(described.alignment, file.alignment);
+	EXPECT_EQ(described.abilities, file.abilities);
+	EXPECT_EQ(described.strExtra, file.strExtra);
+
+	// a new game imports it: no roll, a new character of the start
+	Server server;
+	StartLobby(server);
+	NewCampaign(server, false);
+	SessionCharGen::Description d = file;
+	d.bio = "Back again.";
+	ASSERT_TRUE(SessionCharGen::Complete(d, SessionCharGen::Campaign { false }, &why)) << why;
+	ASSERT_TRUE(server.Rolls(0).empty());
+	ASSERT_TRUE(SessionCharGen::Validate(d, SessionCharGen::Campaign { false }, server.Rolls(0), &why)) << why;
+	// not the file's: refused
+	SessionCharGen::Description wrong = d;
+	wrong.abilities[1] = wrong.abilities[1] > 10 ? wrong.abilities[1] - 1 : wrong.abilities[1] + 1;
+	EXPECT_TRUE(Refused(server, 0, wrong));
+	wrong = d;
+	wrong.alignment = wrong.alignment == 0x22 ? 0x11 : 0x22;
+	EXPECT_TRUE(Refused(server, 0, wrong));
+	wrong = d;
+	wrong.importFrom = "NOSUCH";
+	EXPECT_TRUE(Refused(server, 0, wrong));
+	wrong = d;
+	wrong.importFrom = "TOOSTRNG";
+	EXPECT_TRUE(Refused(server, 0, wrong));
+	wrong = d;
+	wrong.importFrom.clear(); // then it needs a roll
+	EXPECT_TRUE(Refused(server, 0, wrong));
+	// its skills and proficiencies are a new character's
+	wrong = d;
+	wrong.profs.emplace_back(10, 1);
+	EXPECT_TRUE(Refused(server, 0, wrong));
+
+	ASSERT_EQ(Send(server, 0, { Character(d) }).accepted, 1u);
+	server.SimTick();
+	EXPECT_FALSE(HasEvent(server, 0, Valhalla::EventType::CommandRejected));
+	const Actor* pc = server.GetGame()->FindPC(1);
+	ASSERT_NE(pc, nullptr);
+	EXPECT_EQ(pc->GetName(), StringFromUtf8("Veteran"));
+	EXPECT_EQ(pc->GetBase(IE_XP), 89000u);
+	EXPECT_LT(pc->GetBase(IE_LEVEL), 17u);
+	EXPECT_LT(pc->GetBase(IE_GOLD), 50000u);
+	EXPECT_EQ(pc->inventory.FindItem(ResRef("SW1H08"), 0), -1);
+	EXPECT_EQ(pc->GetBase(IE_STR), ieDword(file.abilities[0]));
+	EXPECT_EQ(pc->GetBase(IE_ALIGNMENT), ieDword(file.alignment));
+	EXPECT_EQ(pc->GetBase(IE_CLASS), veteranClass); // veteran was a different game's
+}
 }

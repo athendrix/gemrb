@@ -621,7 +621,9 @@ Client-local by design (GUI state, never simulation): selection, `GameControlSet
 `ChargeSpells` at chargen end) do not change the session's game in a client: saving and loading are session
 commands, and the session's start screen (`ValhallaStart.py`) runs bg2's chargen in a local scratch game, whose
 end (`CharGenEnd.py`) sends the character's description (`CreateCharacter`) instead of finishing it; the server
-checks it and makes the character from its own dice (VALHALLA.md, "A new game").
+checks it and makes the character from its own dice (VALHALLA.md, "A new game"). Chargen's *Import* reads a `.chr`
+of the game's characters folder into that scratch game as a new character's identity (`SessionImportCharacter`);
+the description names the file and the server checks it against its own copy.
 
 The M4 left-overs (effects and spells from the GUI, `PrepareSpontaneousCast`, `ConsolidateLoot`, bags, the
 journal's own notes, `LeaveParty`, `EndCutSceneMode`, and the store's gold) are commands now (§10). What

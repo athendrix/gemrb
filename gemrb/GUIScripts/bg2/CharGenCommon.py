@@ -101,10 +101,6 @@ def DisplayOverview(step):
 	ImportButton.SetText (13955)
 	ImportButton.SetState (IE_GUI_BUTTON_ENABLED)
 	ImportButton.OnPress (ImportPress)
-	# a session's server makes characters from their description only (no imports yet)
-	import ValhallaStart
-	if ValhallaStart.InSessionCharGen ():
-		ImportButton.SetState (IE_GUI_BUTTON_DISABLED)
 
 	CancelButton = CharGenWindow.GetControl (15)
 	if step == 1:
@@ -303,9 +299,11 @@ def CancelPress():
 def ImportPress():
 	"""Opens the character import window."""
 
-	# a session's server makes characters from their description only (no imports yet)
+	# a session imports from the game's characters folder only, which its server reads too
+	# (ImportFile.py; fork/VALHALLA.md, "A new game"), never from a saved game
 	import ValhallaStart
 	if ValhallaStart.InSessionCharGen ():
+		GemRB.SetNextScript ("ImportFile")
 		return
 
 	step = GemRB.GetVar ("Step")
