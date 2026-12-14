@@ -19,7 +19,12 @@
 #      ROM (pack-rom.sh), and `valhalla check` passes on the split one;
 #   4. what it refuses: no chitin.key, another game (engine.lua, no BG2 resources), the classic
 #      layout, a missing or damaged archive, a KEY naming a path out of the game, a truncated KEY;
-#      and what Valhalla refuses before the converter runs: names that differ only in case.
+#      and what Valhalla refuses before the converter runs: names that differ only in case;
+#   5. a mod as a layer (make-mod-layer.py, fork/VALHALLA.md "Mods"): a synthetic "mod" installed
+#      into a copy (files added to and changed in override/, one deleted, dialog.tlk changed,
+#      WeiDU's own files beside the game), layered on the split game: only GemRB's files are in
+#      the layer, it plays, it is the same rune twice, and a whiteout reaches GemRB (a layer
+#      deleting the start area's override/ar0100.tis changes how the game starts).
 #
 # Environment: VALHALLA (the CLI, required), FRAMES (default 60), KEEP (keep the files there).
 set -euo pipefail
@@ -146,6 +151,44 @@ rm -rf "$WORK/v-evil" && python3 -I "$HERE/make-bif-install.py" "$SRC/demo" "$WO
 	refused evil-key "outside the game folder" "$WORK/v-evil"
 v="$(variant case)" && cp "$v/override/$(ls "$v/override" | head -1)" "$v/override/$(ls "$v/override" | head -1 | tr '[:lower:]' '[:upper:]')" 2> /dev/null &&
 	refused case-clash "case" "$v"
+
+echo "== 5. a mod as a layer"
+rm -rf "$WORK/modded"
+cp -R "$WORK/a" "$WORK/modded"
+m="$WORK/modded"
+printf '2DA V1.0\n0\n        VALUE\nTEST    1\n' > "$m/override/b5test.2da"
+printf '\n' >> "$m/keymap.ini"
+rm "$m/override/btnpress.ogg"
+printf 'TLK padding' >> "$m/lang/en_US/dialog.tlk"
+mkdir -p "$m/bg5e/backup/0" "$m/weidu_external"
+printf 'weidu' > "$m/weidu.log"
+printf 'backup' > "$m/bg5e/backup/0/UNINSTALL.0"
+printf 'setup' > "$m/setup-bg5e"
+python3 -I "$VH/make-mod-layer.py" "$WORK/a" "$m" "$WORK/mod" --base converted > "$WORK/mod.log" 2>&1 || { cat "$WORK/mod.log"; fail "make-mod-layer.py"; }
+sed 's/^/  /' "$WORK/mod.log"
+expected="$(printf '%s\n' .wh.btnpress.ogg b5test.2da dialog.tlk game.toml keymap.ini | sort)"
+got="$(cd "$WORK/mod" && find . -type f -printf '%f\n' | sort)"
+[ "$got" = "$expected" ] || fail "the mod layer holds '$(echo $got)', expected '$(echo $expected)'"
+modrune() { "$VALHALLA" rune build "$WORK/mod" --parent "$WORK/split-a-data.rune" -o "$1" > "$1.log" 2>&1 || { cat "$1.log"; fail "building $1"; }; }
+modrune "$WORK/mod-1.rune"
+modrune "$WORK/mod-2.rune"
+[ -f "$WORK/mod-1.rune" ] && [ "$(hash "$WORK/mod-1.rune")" = "$(hash "$WORK/mod-2.rune")" ] && echo "mod layer: the same rune twice ($(hash "$WORK/mod-1.rune"))" ||
+	fail "the mod layer is not reproducible"
+"$VALHALLA" rune info "$WORK/mod-1.rune" | grep -E '^(files|game|stack) ' | sed 's/^/  /'
+(cd "$WORK" && "$VALHALLA" run mod-1.rune --frames "$FRAMES" > run-mod.log 2>&1) || fail "valhalla run mod-1.rune"
+grep -q "server start failed" "$WORK/run-mod.log" && { grep "server start failed" "$WORK/run-mod.log"; fail "the modded game did not start"; }
+[ -n "$(state "$WORK/run-mod.log")" ] && echo "the modded game plays (game state $(state "$WORK/run-mod.log" | grep -o '0x[0-9A-F]*' | tail -1) at the end)"
+rm -rf "$WORK/mod-wh"
+mkdir -p "$WORK/mod-wh/server/game/override"
+: > "$WORK/mod-wh/game.toml"
+: > "$WORK/mod-wh/server/game/override/.wh.ar0100.tis"
+"$VALHALLA" rune build "$WORK/mod-wh" --parent "$WORK/split-a-data.rune" -o "$WORK/mod-wh.rune" > "$WORK/mod-wh.log" 2>&1 || { cat "$WORK/mod-wh.log"; fail "building the whiteout layer"; }
+(cd "$WORK" && "$VALHALLA" run mod-wh.rune --frames "$FRAMES" > run-mod-wh.log 2>&1) || true
+if grep -q "server start failed" "$WORK/run-mod-wh.log" || [ "$(state "$WORK/run-mod-wh.log")" != "$(state "$WORK/run-split-a.hall.log")" ]; then
+	echo "a whiteout reaches GemRB: $(grep -m1 -i 'ar0100\|server start failed' "$WORK/run-mod-wh.log" | cut -c1-110)"
+else
+	fail "deleting override/ar0100.tis in a layer changed nothing"
+fi
 
 [ $status = 0 ] && echo "converter test: ok" || echo "converter test: FAILED"
 exit $status
