@@ -1,0 +1,26 @@
+# The BG2:EE converter rune's manifest (pack-converter.sh, fork/VALHALLA.md "Converter"; Valhalla
+# docs/SPEC.md §28.8). The rune holds convert.wasm and the engine (engine/: the modules, GemRB's
+# data, CPython's library, the configs and the game's manifest); `valhalla convert` or the
+# launcher's "Convert files..." runs convert.wasm on the player's BG2:EE files and the output is
+# the game's base rune: the engine with the game's files under server/game. BG2:EE's data/ folder
+# is larger than a converter's inputs may be (2 GiB): it goes on top as a layer
+# (`valhalla rune build GAME/data --parent`, fork/VALHALLA.md "Converter").
+[rom]
+id = "org.gemrb.bg2ee.converter"
+name = "Baldur's Gate II: EE for GemRB co-op (converter)"
+version = "0.2.0"
+abi = "0.1"
+license = "GPL-2.0-or-later"
+author = "Contributors to the GemRB project"
+description = "Makes a co-op GemRB game of your own Baldur's Gate II: Enhanced Edition install. Choose chitin.key, engine.lua and the folders lang/en_US, music and scripts; then add the data folder as a layer (see the guide)."
+
+[converter]
+entry = "convert.wasm"
+# the game's folder (or an archive of it), or chitin.key, engine.lua and the game's folders
+accepts = ["folder", "key", "lua", "ini"]
+# the converter streams files through a 1 MiB buffer: little memory of its own
+memory_mb = 128
+# copying a few GB through the sandbox
+budget_s = 3600
+# the engine (about 40 MB) and what GemRB reads of at most 2 GiB of input; Valhalla holds it in memory
+max_output_mb = 2200

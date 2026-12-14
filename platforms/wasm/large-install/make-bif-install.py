@@ -6,7 +6,7 @@
 """Turns GemRB's demo game into a synthetic "large install": its override files packed into the
 three BIF formats behind a new chitin.key, as a real Infinity Engine install keeps them.
 
-    make-bif-install.py DEMO_DIR OUT_DIR [--filler-mib N]
+    make-bif-install.py DEMO_DIR OUT_DIR [--filler-mib N] [--bg2ee [--no-bg2-resources] [--evil-key]]
 
 OUT_DIR is made afresh:
 
@@ -23,6 +23,20 @@ OUT_DIR is made afresh:
 
 The golden scenarios give the same state hashes on this install as on the demo when every
 resource is read back correctly from the archives.
+
+--bg2ee shapes it like a Baldur's Gate II: Enhanced Edition install, for the converter
+(valhalla/converter, run-converter-test.sh): what the converter checks and what it must leave out
+
+  lang/en_US/dialog.tlk   the demo's dialog.tlk (none next to chitin.key: the EE layout), with a
+                          lang/en_US/movies/ it leaves out
+  lang/de_DE/dialog.tlk   a second language (the converter takes en_US)
+  engine.lua              engine_name = "Baldur's Gate II - Enhanced Edition"
+  chitin.key              also names AR0602.ARE and BALDUR25.BCS (BIF-less, as the demo's own
+                          entries: never read), BG2's markers; --no-bg2-resources leaves them out
+  Movies/, Manuals/, Baldur.exe, baldur.ini, lang/de_DE/   what GemRB does not read
+
+--evil-key names the first archive ..\\data\\big.bif in chitin.key (a path out of the game folder,
+which the converter refuses).
 """
 
 import os
@@ -90,6 +104,28 @@ def key(bifs, resources):
     return b"KEY V1  " + struct.pack("<IIII", len(bifs), len(resources), bif_at, res_at) + bif_table + names + res_table
 
 
+def write(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as f:
+        f.write(data)
+
+
+def bg2ee_layout(out):
+    """The Enhanced Edition's folders around the packed demo (see --bg2ee)."""
+    lang = os.path.join(out, "lang", "en_US")
+    os.makedirs(lang)
+    shutil.move(os.path.join(out, "dialog.tlk"), os.path.join(lang, "dialog.tlk"))
+    write(os.path.join(lang, "movies", "intro.wbm"), b"\x1aE\xdf\xa3 not a movie")
+    german = os.path.join(out, "lang", "de_DE")
+    os.makedirs(german)
+    shutil.copy(os.path.join(lang, "dialog.tlk"), os.path.join(german, "dialog.tlk"))
+    write(os.path.join(out, "engine.lua"), b'engine_name = "Baldur\'s Gate II - Enhanced Edition"\nengine_mode = 1\n')
+    write(os.path.join(out, "Movies", "logo.wbm"), b"\x1aE\xdf\xa3 not a movie either")
+    write(os.path.join(out, "Manuals", "manual.pdf"), b"%PDF-1.4 not a manual")
+    write(os.path.join(out, "Baldur.exe"), b"MZ not a program")
+    write(os.path.join(out, "baldur.ini"), b"[Program Options]\nVolume Music=40\n")
+
+
 def main():
     args = sys.argv[1:]
     filler_mib = 6
@@ -97,6 +133,8 @@ def main():
         i = args.index("--filler-mib")
         filler_mib = int(args[i + 1])
         del args[i:i + 2]
+    flags = {f: f in args for f in ("--bg2ee", "--no-bg2-resources", "--evil-key")}
+    args = [a for a in args if a not in flags]
     if len(args) != 2:
         sys.exit(__doc__)
     demo, out = args
@@ -144,7 +182,7 @@ def main():
 
     os.makedirs(os.path.join(out, "data"), exist_ok=True)
     files = [
-        ("data/BIG.BIF", "data\\big.bif", archives[0]),
+        ("data/BIG.BIF", "..\\data\\big.bif" if flags["--evil-key"] else "data\\big.bif", archives[0]),
         ("data/blocks.cbf", "data\\blocks.bif", bifc(archives[1])),
         ("data/zlib.bif", "data\\zlib.bif", bif_zlib(archives[2], "zlib.bif")),
     ]
@@ -162,8 +200,12 @@ def main():
         resref = raw.rstrip(b"\0").decode("latin-1")
         if resref and (resref.upper(), rtype) not in ours:
             key_entries.append((resref, rtype, NO_BIF))
+    if flags["--bg2ee"] and not flags["--no-bg2-resources"]:
+        key_entries += [("AR0602", TYPES["are"], NO_BIF), ("BALDUR25", TYPES["bcs"], NO_BIF)]
     with open(os.path.join(out, "chitin.key"), "wb") as f:
         f.write(key([(k, len(d)) for _, k, d in files], key_entries))
+    if flags["--bg2ee"]:
+        bg2ee_layout(out)
 
     total = sum(len(d) for _, _, d in files)
     print("packed %d resources into 3 BIFs (%.1f MiB: %s)" % (len(packable), total / (1 << 20),
