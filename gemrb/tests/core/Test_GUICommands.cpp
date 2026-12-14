@@ -13,6 +13,7 @@
 
 #include "DeterminismHarness.h"
 #include "LiveGameFixture.h"
+#include "ValhallaSeats.h"
 
 #include "../../client/ClientLink.h"
 #include "../../client/ClientProtocol.h"
@@ -249,6 +250,7 @@ protected:
 		std::string error;
 		EXPECT_TRUE(server.Start(Config(), &error)) << error;
 		if (!server.Started()) return hashes;
+		HandOutParty(server);
 		if (setup) setup(server);
 		LinkServer host(server);
 		std::vector<std::unique_ptr<LinkClient>> links;

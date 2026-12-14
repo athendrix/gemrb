@@ -69,6 +69,8 @@ struct StateHashSection {
  *   (item, amount in stock, infinite supply, charges, flags) and purchased categories. Stores
  *   are written to the cache and dropped from memory on every save (and when the next game
  *   loads), and the cached copies are not hashed;
+ * - game/seats: only while a party member is assigned to another seat than the host's
+ *   (Game::SeatOf): the assignments by global ID;
  * - every loaded map, in load order, "map NAME" with the parts
  *   - core: name, area flags; doors (name, flags, open state, trap state, key), containers
  *     (name, flags, trap state, inventory), info points: trigger regions, traps and travel

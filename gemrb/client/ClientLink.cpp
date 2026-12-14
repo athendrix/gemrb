@@ -71,6 +71,13 @@ void LinkServer::Poll()
 			Handle(client, message);
 		}
 	}
+	for (Client& client : clients) {
+		// a seat whose client went away leaves the session: the host gets its party members back
+		if (client.joined && !client.transport->IsOpen()) {
+			client.joined = false;
+			server.SetSeatActive(client.seat, false);
+		}
+	}
 	clients.erase(std::remove_if(clients.begin(), clients.end(), [](const Client& c) { return !c.transport->IsOpen(); }), clients.end());
 }
 
@@ -109,6 +116,8 @@ void LinkServer::Handle(Client& client, const Message& message)
 				}
 				client.seat = uint8_t(seat);
 				client.welcomed = true;
+				client.joined = true;
+				server.SetSeatActive(client.seat, true, false); // the details follow below
 				const auto& config = server.Config();
 				client.transport->Send(Encode(ClientNet::Welcome(client.seat, seats, config.viewVersion,
 										 uint8_t(std::min(config.hostTicksPerSimTick, 255u)), config.seed)));

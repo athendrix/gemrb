@@ -340,6 +340,8 @@ namespace {
 
 bool CheckPeerCommand(const Game& game, const Command& cmd, std::string* reason)
 {
+	// a session server's seats command only their own party members (fork/CLIENT.md §10a)
+	if (game.GetCommandQueue().seatOwnership && !CommandDetail::CheckSeatOwnership(game, cmd, reason)) return false;
 	return CheckPeer(game, cmd, nullptr, reason);
 }
 
@@ -394,6 +396,10 @@ namespace {
 					return Refuse(reason, "savegame folder name");
 				}
 				return true;
+			case CommandVerb::AssignSeat:
+				// the host hands party members to the seats; a leaving seat's go back (the session's own)
+				if (cmd.seat != Game::HostSeat && cmd.seat != CommandQueue::SessionSeat) return Refuse(reason, "host only");
+				return CommandDetail::CheckAssignSeat(game, cmd, reason);
 			case CommandVerb::LeaveParty:
 			case CommandVerb::EndCutScene:
 				// they change the party and the game flow for every seat (fork/CLIENT.md §10)

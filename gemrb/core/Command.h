@@ -223,6 +223,14 @@ enum class CommandVerb : uint8_t {
 	 * no-op, so it cannot lift a pause another player set since. Any seat (co-op: the first Done).
 	 */
 	DismissTextScreen = 45,
+	/**
+	 * Party members change hands (fork/CLIENT.md §10a): actors (party members, at least one)
+	 * are commanded by seat ints[0] from now on (Game::HostSeat: the host's again). Without
+	 * actors, every party member of seat ints[1] goes back to the host (ints[0] must be
+	 * Game::HostSeat): a seat that left the session, the server's own command. Host only:
+	 * refused from every seat but Game::HostSeat and the session's own.
+	 */
+	AssignSeat = 46,
 
 	// --- session saves (fork/VALHALLA.md, "Saves") -------------------------------------------
 	// Not applied by the game: a session's server (Valhalla::Server) takes them out of the
@@ -398,6 +406,22 @@ public:
 	 * of other seats are checked by CheckPeerCommand() when applied, on every machine alike.
 	 */
 	uint8_t hostSeat = 0;
+	/** The session's own seat (a server's commands: the auto-unpause, a leaving seat's party). */
+	static constexpr uint8_t SessionSeat = 255;
+	/**
+	 * Party members answer only to the seat they are assigned to (Game::SeatOf): peers'
+	 * commands naming another seat's are refused (CheckPeerCommand). Set by a session server
+	 * (fork/VALHALLA.md); off for lockstep play and single player, where every seat commands
+	 * the whole party.
+	 */
+	bool seatOwnership = false;
+	/**
+	 * The player seats in the session now, a bit per seat (a client's mirror: from its views,
+	 * for the GUI's party control); 0 outside a multi-seat session. Presentation only.
+	 */
+	uint16_t sessionSeats = 0;
+	/** This machine's seat in that session (a client's: its views'). Presentation only. */
+	uint8_t sessionSeat = 0;
 
 private:
 	std::vector<Command> pending; // sorted by AppliesBefore

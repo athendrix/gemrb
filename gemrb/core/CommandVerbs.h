@@ -81,6 +81,15 @@ namespace CommandDetail {
 	bool ApplyJournalEntry(Game& game, const Command& cmd);
 	bool ApplyLeaveParty(Game& game, const Command& cmd);
 	bool ApplyEndCutScene(const Command& cmd);
+	/** AssignSeat's arguments: a seat in range, party members (each once), or a seat to release. */
+	GEM_EXPORT bool CheckAssignSeat(const Game& game, const Command& cmd, std::string* reason);
+	bool ApplyAssignSeat(Game& game, const Command& cmd, int& changed);
+	/**
+	 * Whether cmd.seat commands every actor cmd names (CommandQueue::seatOwnership): party members
+	 * assigned to it (Game::SeatOf), charmed creatures and summons; a DropItem's giver, both of
+	 * SwapPCs' slots, a batch's parts alike. AssignSeat names other seats' party members: exempt.
+	 */
+	GEM_EXPORT bool CheckSeatOwnership(const Game& game, const Command& cmd, std::string* reason);
 	/** The GUI's dragged item shows what the local seat holds. */
 	void ShowHeldItem(const Game& game);
 

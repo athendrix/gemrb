@@ -8,6 +8,7 @@
 
 #include "ie_stats.h"
 
+#include "CommandVerbs.h"
 #include "Determinism.h"
 #include "DialogHandler.h"
 #include "Game.h"
@@ -148,15 +149,14 @@ namespace Valhalla {
 			return bytes;
 		}
 
-		const Actor* FirstOwnedOrFirst(const Game& game, const std::map<ieDword, uint8_t>& owners, uint8_t seat)
+		const Actor* FirstOwnedOrFirst(const Game& game, uint8_t seat)
 		{
 			const Actor* first = nullptr;
 			for (int i = 0; i < game.GetPartySize(false); ++i) {
 				const Actor* pc = game.GetPC(size_t(i), false);
 				if (!pc) continue;
 				if (!first) first = pc;
-				auto it = owners.find(pc->GetGlobalID());
-				if (it != owners.end() && it->second == seat) return pc;
+				if (game.SeatOf(pc) == seat) return pc;
 			}
 			return first;
 		}
@@ -368,8 +368,8 @@ namespace Valhalla {
 		hash = 0;
 		simTicks = 0;
 		hostTicks = 0;
-		owners.clear();
 		accepted.clear();
+		active.assign(config.seats, true); // until the host says otherwise (SetSeatActive)
 		pendingEvents.clear();
 		events.clear();
 		simEvents = 0;
@@ -385,8 +385,10 @@ namespace Valhalla {
 		config.viewVersion = config.viewVersion == ViewVersion ? ViewVersion : ViewVersion2;
 
 		CommandQueue& queue = game->GetCommandQueue();
-		// every player seat is a peer: CheckPeerCommand() runs again when commands apply
+		// every player seat is a peer: CheckPeerCommand() runs again when commands apply, and
+		// a seat commands only the party members the host gave it (Game::SeatOf)
 		queue.hostSeat = config.hostSeat;
+		queue.seatOwnership = true;
 		queue.recorder = [this](const Command& cmd) {
 			applied.push_back({ cmd.tick, cmd.seat, cmd.sequence, cmd.verb });
 			if (cmd.seat < lastSequence.size()) lastSequence[cmd.seat] = std::max(lastSequence[cmd.seat], cmd.sequence + 1);
@@ -403,7 +405,6 @@ namespace Valhalla {
 		};
 		SetPresentationSink(this);
 
-		AssignOwners();
 		hash = ComputeStateHash(*game);
 		cameraAreas.assign(config.seats, ResRef());
 		BuildViews();
@@ -411,93 +412,70 @@ namespace Valhalla {
 		return true;
 	}
 
-	void Server::AssignOwners()
-	{
-		// party members nobody owns yet go round-robin by party slot (deterministic)
-		for (int i = 0; i < game->GetPartySize(false); ++i) {
-			const Actor* pc = game->GetPC(size_t(i), false);
-			if (!pc) continue;
-			owners.emplace(pc->GetGlobalID(), uint8_t(i % config.seats));
-		}
-	}
-
 	void Server::SetOwner(const Actor* actor, uint8_t seat)
 	{
-		if (actor && seat < config.seats) owners[actor->GetGlobalID()] = seat;
+		// what an AssignSeat command does, at once (tests and scripted hosts set a session up)
+		if (actor && actor->InParty && seat < config.seats) game->AssignSeat(actor->GetGlobalID(), seat);
 	}
 
 	int Server::OwnerOf(const Actor* actor) const
 	{
-		if (!actor || !actor->InParty) return -1;
-		auto it = owners.find(actor->GetGlobalID());
-		return it == owners.end() ? -1 : it->second;
+		if (!actor || !actor->InParty || !game) return -1;
+		return game->SeatOf(actor);
 	}
 
-	bool Server::OwnsActorID(ieDword id, uint8_t seat, std::string* why) const
+	bool Server::SeatActive(uint8_t seat) const
 	{
-		const Actor* actor = game->GetActorByGlobalID(id);
-		if (!actor) {
-			*why = fmt::format("no actor {}", id);
-			return false;
+		return seat < active.size() && active[seat];
+	}
+
+	uint16_t Server::ActiveSeats() const
+	{
+		uint16_t mask = 0;
+		for (size_t seat = 0; seat < active.size() && seat < 16; ++seat) {
+			if (active[seat]) mask |= uint16_t(1u << seat);
 		}
-		if (actor->InParty) {
-			if (OwnerOf(actor) == seat) return true;
-			*why = fmt::format("actor {} belongs to another seat", id);
-			return false;
+		return mask;
+	}
+
+	void Server::SetSeatActive(uint8_t seat, bool on, bool sendDetails)
+	{
+		if (!game || seat >= config.seats || active[seat] == on) return;
+		active[seat] = on;
+		if (on) {
+			if (!sendDetails) return;
+			for (std::vector<uint8_t>& event : DetailsForJoin(seat)) {
+				AddEvent(seat, std::move(event));
+			}
+			return;
 		}
-		// charmed creatures and summons answer to every seat
-		if (actor->GetStat(IE_EA) <= EA_CHARMED) return true;
-		*why = fmt::format("actor {} is not under the players' control", id);
-		return false;
+		if (seat == Game::HostSeat) return;
+		// a seat that left: its party members go back to the host, by a command of the session's
+		// own seat for the coming tick (recorded and replayed like any command)
+		bool owns = false;
+		for (int i = 0; i < game->GetPartySize(false); ++i) {
+			owns = owns || game->SeatOf(game->GetPC(size_t(i), false)) == seat;
+		}
+		if (!owns) return;
+		Command cmd(CommandVerb::AssignSeat);
+		cmd.seat = ServerSeat;
+		cmd.tick = game->RealTime;
+		cmd.ints[0] = Game::HostSeat;
+		cmd.ints[1] = seat;
+		accepted.push_back(std::move(cmd));
 	}
 
 	bool Server::CheckOwnership(const Command& cmd, uint8_t seat, std::string* why) const
 	{
-		for (ieDword id : cmd.actors) {
-			if (!OwnsActorID(id, seat, why)) return false;
-		}
-		switch (cmd.verb) {
-			case CommandVerb::DropItem:
-				// the party member handing the item over
-				if (cmd.target && !OwnsActorID(cmd.target, seat, why)) return false;
-				break;
-			case CommandVerb::SwapPCs:
-				for (int i = 0; i < 2; ++i) {
-					const int slot = cmd.ints[size_t(i)];
-					const Actor* pc = slot >= 0 && slot < game->GetPartySize(false) ? game->GetPC(size_t(slot), false) : nullptr;
-					if (!pc || OwnerOf(pc) != seat) {
-						*why = fmt::format("party slot {} is not this seat's", slot);
-						return false;
-					}
-				}
-				break;
-			case CommandVerb::Batch:
-				{
-					std::vector<uint8_t> bytes(cmd.text.begin(), cmd.text.end());
-					std::vector<Command> parts;
-					if (!DeserializeCommands(bytes, parts)) {
-						*why = "malformed batch";
-						return false;
-					}
-					for (const Command& part : parts) {
-						if (part.verb == CommandVerb::Batch) {
-							*why = "nested batch";
-							return false;
-						}
-						if (!CheckOwnership(part, seat, why)) return false;
-					}
-					break;
-				}
-			default:
-				break;
-		}
-		return true;
+		Command stamped = cmd;
+		stamped.seat = seat;
+		return CommandDetail::CheckSeatOwnership(*game, stamped, why);
 	}
 
 	SubmitResult Server::Submit(uint8_t seat, const uint8_t* data, size_t length)
 	{
 		SubmitResult result;
-		if (!game || seat >= config.seats) {
+		if (!game || seat >= config.seats || !active[seat]) {
 			result.rejected = 1;
 			return result;
 		}
@@ -615,7 +593,6 @@ namespace Valhalla {
 		}
 		++simTicks;
 
-		AssignOwners();
 		OpenDialogue();
 		AnnounceSequencerOffers();
 		hash = ComputeStateHash(*game);
@@ -982,7 +959,7 @@ namespace Valhalla {
 	std::vector<Map*> Server::SeatAreas(uint8_t seat) const
 	{
 		std::vector<Map*> areas;
-		const Actor* camera = FirstOwnedOrFirst(*game, owners, seat);
+		const Actor* camera = FirstOwnedOrFirst(*game, seat);
 		Map* first = camera ? camera->GetCurrentArea() : game->GetCurrentArea();
 		if (first) areas.push_back(first);
 		for (int i = 0; i < game->GetPartySize(false); ++i) {
@@ -1049,7 +1026,7 @@ namespace Valhalla {
 		w.U32(game->PartyGold);
 		w.U8(uint8_t(std::min(config.hostTicksPerSimTick, 255u)));
 		w.U8(config.seats);
-		w.U16(0);
+		w.U16(ActiveSeats());
 
 		// the party (always complete: at most 255 × 16 bytes, well inside the smallest view_max)
 		for (int i = 0; i < partySize; ++i) {

@@ -10,6 +10,7 @@
 #include "ie_stats.h"
 
 #include "LiveGameFixture.h"
+#include "ValhallaSeats.h"
 
 #include "../../core/ActorMgr.h"
 #include "../../core/Command.h"
@@ -62,6 +63,7 @@ protected:
 	{
 		std::string error;
 		ASSERT_TRUE(server.Start(config, &error)) << error;
+		HandOutParty(server);
 	}
 
 	static ieDword PC(const Server& server, size_t slot)

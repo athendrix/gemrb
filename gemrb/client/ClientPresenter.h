@@ -47,6 +47,8 @@ public:
 	 * party, doors, fog, pause and time. Positions are the latest; Interpolate() moves them.
 	 */
 	void Apply(const ClientWorld& world, Game& game);
+	/** The seats in the session and the party's assignment, from a view (what the portraits show). */
+	void SyncSeats(Game& game, const Valhalla::ViewData& view) const;
 	/**
 	 * Completed details (ClientWorld::TakeChangedDetails()): a party member's CHR becomes its
 	 * mirror (inventory, spellbook, effects, portraits: what the GUI reads), with the server's

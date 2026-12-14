@@ -323,19 +323,32 @@ namespace Valhalla {
 		size_t SavesDone() const noexcept { return savesDone; }
 		size_t LoadsDone() const noexcept { return loadsDone; }
 
-		/** Party member actor is commanded by seat from now on. */
+		/**
+		 * Party member actor is commanded by seat from now on, at once (what the host's
+		 * AssignSeat command does; for tests and scripted hosts setting a session up).
+		 */
 		void SetOwner(const Actor* actor, uint8_t seat);
-		/** The seat commanding actor: a party member's owner, -1 for nobody. */
+		/** The seat commanding actor: a party member's (Game::SeatOf, the host's unless assigned), -1 for others. */
 		int OwnerOf(const Actor* actor) const;
+		/**
+		 * Seat joined or left the session (Valhalla's player_active, a link client's
+		 * connection). Every seat is in it after Start(). A seat that leaves gives its party
+		 * members back to the host (an AssignSeat command of the session for the coming tick);
+		 * one that joins needs DetailsForJoin(), queued with the next tick's events for it
+		 * (sendDetails; a transport that sends them itself passes false), and a key view,
+		 * which its transport sends. Input of a seat that is not in the session is refused.
+		 */
+		void SetSeatActive(uint8_t seat, bool active, bool sendDetails = true);
+		bool SeatActive(uint8_t seat) const;
+		/** The seats in the session, a bit per seat below 16 (the views' header carries it). */
+		uint16_t ActiveSeats() const;
 
 	private:
 		void Emit(const PresentationEvent& event) override;
-		void AssignOwners();
 		void OpenDialogue();
 		void AnnounceSequencerOffers();
 		std::map<ieDword, std::tuple<ResRef, ieDword, ieDword>> announcedOffers; // the offers seats were told of
 		bool CheckOwnership(const Command& cmd, uint8_t seat, std::string* why) const;
-		bool OwnsActorID(ieDword id, uint8_t seat, std::string* why) const;
 		std::vector<Map*> SeatAreas(uint8_t seat) const;
 		void BuildViews();
 		void BuildView(uint8_t seat, std::vector<uint8_t>& out) const;
@@ -356,7 +369,7 @@ namespace Valhalla {
 		uint64_t hash = 0;
 		uint32_t simTicks = 0;
 		uint64_t hostTicks = 0;
-		std::map<ieDword, uint8_t> owners; // party member global ID → seat
+		std::vector<bool> active; // per seat: in the session (SetSeatActive)
 		std::vector<Command> accepted; // waiting for the next simulation tick
 		std::vector<OutEvent> pendingEvents; // rejections reported before the next tick
 		std::vector<OutEvent> events; // the last tick's
@@ -512,6 +525,7 @@ namespace Valhalla {
 		uint32_t partyGold = 0;
 		uint8_t hostTicksPerSimTick = 0;
 		uint8_t seats = 0;
+		uint16_t activeSeats = 0; // the seats in the session, a bit per seat (0 from older servers)
 		std::vector<ViewPartyMember> party;
 		std::vector<ViewArea> areas;
 		// version 2

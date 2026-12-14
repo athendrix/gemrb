@@ -16,7 +16,13 @@
 // - it reports what a test checks: the presented frame's size, where the GUI sees the mouse, the
 //   open windows' frames against the screen, the game's viewport over time.
 
+#include "ie_stats.h"
+
+#include "Game.h"
 #include "Interface.h"
+#include "Inventory.h"
+#include "ScriptEngine.h"
+#include "Spellbook.h"
 #include "ValhallaDisplay.h"
 #include "ValhallaServer.h"
 
@@ -25,6 +31,7 @@
 #include "GUI/GameControl.h"
 #include "GUI/Window.h"
 #include "GUI/WindowManager.h"
+#include "Scriptable/Actor.h"
 #include "Video/Video.h"
 
 #include <algorithm>
@@ -62,6 +69,16 @@ struct PointerAt {
 	double x = 0;
 	double y = 0;
 	uint8_t buttons = 0;
+};
+
+struct PythonAt {
+	unsigned long update = 0;
+	std::string code;
+};
+
+struct ShotAt {
+	unsigned long update = 0;
+	std::string file;
 };
 
 struct ResizeAt {
@@ -155,6 +172,40 @@ void Put16(uint8_t* at, int v)
 	at[1] = uint8_t(v >> 8);
 }
 
+// what the mirror holds of the party: what the windows show (fork/CLIENT.md §9)
+void ReportParty()
+{
+	const Game* game = core->GetGame();
+	if (!game) return;
+	fmt::print("party {}, gold {}, reputation {}, journal {} entries\n", game->GetPartySize(false), game->PartyGold, game->Reputation,
+		   game->GetJournalCount());
+	for (int i = 0; i < game->GetPartySize(false); ++i) {
+		const Actor* pc = game->GetPC(size_t(i), false);
+		if (!pc) continue;
+		fmt::print("pc {} id {} {}: class {} levels {}/{}/{} xp {} hp {}/{} str {} dex {} int {} wis {} ac {} thac0 {}\n", i, pc->GetGlobalID(),
+			   fmt::WideToChar { pc->GetName() }, pc->GetStat(IE_CLASS), pc->GetStat(IE_LEVEL), pc->GetStat(IE_LEVEL2), pc->GetStat(IE_LEVEL3),
+			   pc->GetStat(IE_XP), int(pc->GetStat(IE_HITPOINTS)), int(pc->GetStat(IE_MAXHITPOINTS)), pc->GetStat(IE_STR), pc->GetStat(IE_DEX),
+			   pc->GetStat(IE_INT), pc->GetStat(IE_WIS), pc->AC.GetTotal(), pc->ToHit.GetTotal());
+		std::string items;
+		int count = 0;
+		for (int slot = 0; slot < int(pc->inventory.GetSlotCount()); ++slot) {
+			const CREItem* item = pc->inventory.GetSlotItem(ieDword(slot));
+			if (!item) continue;
+			++count;
+			items += fmt::format(" {}:{}", slot, item->ItemResRef);
+		}
+		fmt::print("   items {} (equipped {}):{}\n", count, pc->inventory.GetEquipped(), items);
+		for (int type = 0; type < 2; ++type) {
+			const int book = type == 0 ? IE_SPELL_TYPE_WIZARD : IE_SPELL_TYPE_PRIEST;
+			unsigned int known = 0;
+			for (unsigned int level = 0; level < 9; ++level) {
+				known += pc->spellbook.GetKnownSpellsCount(book, level);
+			}
+			fmt::print("   {} spells: {} known, {} memorised\n", type == 0 ? "wizard" : "priest", known, pc->spellbook.GetMemorizedSpellsCount(book, false));
+		}
+	}
+	fflush(stdout);
+}
 }
 
 // the client's imports (Valhalla guest/sdk-c/valhalla.h), as a host gives them; declared by
@@ -260,6 +311,9 @@ int main(int argc, char* argv[])
 	std::vector<ResizeAt> resizes;
 	std::vector<PointerAt> pointers;
 	std::vector<unsigned long> viewportAt;
+	std::vector<PythonAt> pythons;
+	std::vector<ShotAt> shots;
+	bool reportParty = false;
 	unsigned long rendersPerUpdate = 4;
 	unsigned long updates = 0;
 	bool reportWindows = false;
@@ -289,6 +343,20 @@ int main(int argc, char* argv[])
 			ok = n >= 3;
 			p.buttons = uint8_t(buttons);
 			pointers.push_back(p);
+		} else if (arg == "--python" && hasValue) {
+			// U:CODE: GUIScript run after update U (opens windows, as a player's clicks would)
+			const std::string v = argv[++i];
+			const size_t colon = v.find(':');
+			ok = colon != std::string::npos;
+			if (ok) pythons.push_back({ std::strtoul(v.c_str(), nullptr, 10), v.substr(colon + 1) });
+		} else if (arg == "--shot-at" && hasValue) {
+			// U:FILE.ppm: the frame presented after update U's renders
+			const std::string v = argv[++i];
+			const size_t colon = v.find(':');
+			ok = colon != std::string::npos;
+			if (ok) shots.push_back({ std::strtoul(v.c_str(), nullptr, 10), v.substr(colon + 1) });
+		} else if (arg == "--report-party") {
+			reportParty = true;
 		} else if (arg == "--viewport-at" && hasValue) {
 			viewportAt.push_back(std::strtoul(argv[++i], nullptr, 10));
 		} else if (arg == "--renders-per-update" && hasValue) {
@@ -307,6 +375,7 @@ int main(int argc, char* argv[])
 		if (!ok) {
 			fprintf(stderr, "usage: gemrb-valhalla-client-host --rom DIR --views FILE [--display WxH] [--resize-at R:WxH]\n"
 					"  [--pointer U:X,Y[,BUTTONS]]... [--viewport-at U]... [--renders-per-update N] [--updates N]\n"
+					"  [--python U:CODE]... [--shot-at U:FILE.ppm]... [--report-party]\n"
 					"  [--report-windows] [--bench] [--shot FILE.ppm]\n");
 			return 2;
 		}
@@ -347,6 +416,13 @@ int main(int argc, char* argv[])
 			}
 		}
 		valhalla_update();
+		for (const PythonAt& p : pythons) {
+			if (p.update != u) continue;
+			if (!core->GetGUIScriptEngine() || !core->GetGUIScriptEngine()->ExecString(p.code)) {
+				fprintf(stderr, "gemrb-valhalla-client-host: update %lu: the GUIScript failed: %s\n", u, p.code.c_str());
+				status = 4;
+			}
+		}
 		for (unsigned long r = 0; r < rendersPerUpdate; ++r) {
 			for (const ResizeAt& resize : resizes) {
 				if (resize.render == renders) host.display = resize.size;
@@ -356,29 +432,33 @@ int main(int argc, char* argv[])
 			renderMs.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
 			++renders;
 		}
+		for (const ShotAt& shotAt : shots) {
+			if (shotAt.update == u) WritePPM(shotAt.file);
+		}
 		for (unsigned long at : viewportAt) {
 			const GameControl* gc = core->GetGameControl();
-			if (at == u && gc) printf("viewport %lu %d %d\n", u, gc->Viewport().x, gc->Viewport().y);
+			if (at == u && gc) fprintf(stdout, "viewport %lu %d %d\n", u, gc->Viewport().x, gc->Viewport().y);
 		}
 	}
 
 	const Size screen = VideoDriver ? VideoDriver->GetScreenSize() : Size();
-	printf("display %dx%d screen %dx%d presented %dx%d (%lu frames)\n", host.display.w, host.display.h, screen.w, screen.h,
-	       host.presented.w, host.presented.h, host.presents);
+	fprintf(stdout, "display %dx%d screen %dx%d presented %dx%d (%lu frames)\n", host.display.w, host.display.h, screen.w, screen.h,
+		host.presented.w, host.presented.h, host.presents);
 	const Point mouse = EventMgr::MousePos();
-	printf("mouse %d %d\n", mouse.x, mouse.y);
+	fprintf(stdout, "mouse %d %d\n", mouse.x, mouse.y);
+	if (reportParty) ReportParty();
 	if (reportWindows && core->GetWindowManager()) {
 		const Region whole(Point(), screen);
 		for (const Window* win : core->GetWindowManager()->OpenWindows()) {
 			const Region& f = win->Frame();
 			if (!win->IsVisible()) {
-				printf("window (hidden) at %d,%d %dx%d\n", f.x, f.y, f.w, f.h);
+				fprintf(stdout, "window (hidden) at %d,%d %dx%d\n", f.x, f.y, f.w, f.h);
 				continue;
 			}
 			const auto* ref = win->GetScriptingRef();
 			const bool inside = whole.RectInside(f);
-			printf("window %s %lu at %d,%d %dx%d %s\n", ref ? ref->ScriptingGroup().c_str() : "-", ref ? (unsigned long) ref->Id : 0ul,
-			       f.x, f.y, f.w, f.h, inside ? "inside" : "OUTSIDE");
+			fprintf(stdout, "window %s %lu at %d,%d %dx%d %s\n", ref ? ref->ScriptingGroup().c_str() : "-", ref ? (unsigned long) ref->Id : 0ul,
+				f.x, f.y, f.w, f.h, inside ? "inside" : "OUTSIDE");
 			if (!inside) status = 3;
 		}
 	}
@@ -390,8 +470,8 @@ int main(int argc, char* argv[])
 		for (double v : late) {
 			sum += v;
 		}
-		printf("render: mean %.3f ms, median %.3f ms, p95 %.3f ms (%zu late renders of %zu)\n", sum / double(late.size()),
-		       late[late.size() / 2], late[late.size() * 95 / 100], late.size(), renderMs.size());
+		fprintf(stdout, "render: mean %.3f ms, median %.3f ms, p95 %.3f ms (%zu late renders of %zu)\n", sum / double(late.size()),
+			late[late.size() / 2], late[late.size() * 95 / 100], late.size(), renderMs.size());
 	}
 	if (!shot.empty()) WritePPM(shot);
 	fflush(stdout);

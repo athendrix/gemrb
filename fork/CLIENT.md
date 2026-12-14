@@ -194,7 +194,7 @@ Design rules, for low-end devices and for Valhalla's host transport, which alrea
 | 32 | u32 party gold |
 | 36 | u8 host ticks per sim tick, u8 seats, u16 section flags (1: fog of the camera area follows the areas) |
 | 40 | u32 the newest sequence number of this seat's commands applied so far (+1; 0 none) |
-| 44 | i16 reputation (×10 as the game keeps it), u16 reserved |
+| 44 | i16 reputation (×10 as the game keeps it), u16 the seats in the session (bit `p`: seat `p` has joined; §10a) |
 
 Then the party: 16 bytes per member, as v1.
 
@@ -537,6 +537,39 @@ Every mutator already produces a `Command` (S3; ARCHITECTURE.md lists them). In 
   spells again) is refused; the host seat keeps full rights (the console);
 - verbs that apply locally without a game (chargen) are not available in a client (a "join with this
   character" command is future work, as for lockstep).
+
+## 10a. Seats: who commands which party member
+
+- The **host** (seat 0) commands every party member by default. `player_count()` (`features.max_players`) only caps
+  how many people can join; people join and leave whenever they like (Valhalla's `player_active`, SPEC §24.18;
+  natively a link client's hello and disconnect).
+- `AssignSeat` (verb 46) hands party members to a seat: `actors` (party members, each once) → seat `ints[0]`
+  (0–15; 0 gives them back to the host). Without actors it gives everything seat `ints[1]` holds back to the host
+  (`ints[0]` must be 0): what the server itself sends, as seat 255, when a seat leaves. Only the host seat (and
+  the session) may send it; `CheckPeerCommand()` refuses it from any other seat. The assignment is simulation
+  state: `Game::SeatOf()`, the `game/seats` state hash section (only when something is assigned, so single
+  player keeps its hashes) and the sidecar's `SEAT` chunk (party slot, seat, scripting name; a slot whose
+  member changed is skipped).
+- **Ownership checks** (`CommandDetail::CheckSeatOwnership`, run by the server at intake and again by
+  `CheckPeerCommand()` at apply time when the queue's `seatOwnership` is on, i.e. in a session): a seat's
+  commands may name only the party members assigned to it (plus charmed and summoned creatures, which answer to
+  everyone), in actions, `DropItem`'s handing member, both `SwapPCs` slots and every part of a batch. A command
+  queued before a reassignment that applies in the same tick is refused when it applies. Lockstep netplay and
+  single player keep the old rule (every seat commands the party).
+- **Joining mid-session:** the joiner gets a key view (Valhalla, or the link's welcome) and every party
+  member's details (`Server::SetSeatActive()` → `DetailsForJoin()`; the link sends them with the welcome).
+  **Leaving:** the seat's input is no longer accepted and its members return to the host with the next tick.
+- **On the client** the presenter copies the owners from the view's party records into its mirror
+  (`Game::SetSeatAssignments`) and the active seats into the queue (`sessionSeats`, `sessionSeat`); members a
+  seat gains are selected and those it loses deselected. GUIScript: `GemRB.GetSessionSeats()` (None outside a
+  session, else `{Seats, Seat, Host}`), `GemRB.GetPlayerSeat(pc)`, `GemRB.AssignPlayerSeat(pc, seat)`.
+- **GUI** (`GUIScripts/PartyControl.py`): once a second player joined (or a member is assigned), each portrait
+  shows a small badge with its seat's number (1 the host) in the seat's colour; nothing in single player or
+  while the host is alone. Then, for the host, right-clicking a portrait (B in controller mode) opens the Party
+  control window instead of the usual right-click action; it is also on the `Party_Control` key
+  (`keymap.2da`). It lists the
+  party, one button per member that cycles host → joined seats (left click forward, right click back; D-pad and
+  A in controller mode); Escape or Done closes it.
 
 ## 11. Inventory: direct reads of simulation objects
 

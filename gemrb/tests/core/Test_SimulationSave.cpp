@@ -287,6 +287,8 @@ TEST_F(SimulationSaveTest, SidecarKeepsSimulationClocksAndOptions)
 	game->GetPC(0, false)->SetStanceTicks(stanceTicks[0]);
 	game->GetPC(1, false)->SetStanceTicks(stanceTicks[1]);
 	const ieDword pcID = game->GetPC(0, false)->GetGlobalID();
+	// a session's seat assignment (Game::AssignSeat) is simulation state too
+	game->AssignSeat(game->GetPC(1, false)->GetGlobalID(), 3);
 
 	const path_t root = SaveRoot();
 	const path_t folder = Save(root);
@@ -307,6 +309,9 @@ TEST_F(SimulationSaveTest, SidecarKeepsSimulationClocksAndOptions)
 	EXPECT_EQ(loaded->GetPC(0, false)->GetGlobalID(), pcID);
 	EXPECT_EQ(loaded->GetPC(0, false)->GetStanceTicks(), stanceTicks[0]);
 	EXPECT_EQ(loaded->GetPC(1, false)->GetStanceTicks(), stanceTicks[1]);
+	EXPECT_EQ(loaded->SeatOf(loaded->GetPC(0, false)), uint8_t(Game::HostSeat));
+	EXPECT_EQ(loaded->SeatOf(loaded->GetPC(1, false)), 3);
+	EXPECT_EQ(loaded->GetSeatAssignments().size(), 1u);
 	loaded->SetRestingUntilHealed(false);
 	core->timer.SetSimState(timerBefore);
 
@@ -330,6 +335,7 @@ TEST_F(SimulationSaveTest, SidecarKeepsSimulationClocksAndOptions)
 	EXPECT_EQ(loaded->ruleOptions.boredTimeout, Game::RuleOptions::FromConfig().boredTimeout);
 	EXPECT_FALSE(loaded->IsRestingUntilHealed());
 	EXPECT_EQ(loaded->GetPC(0, false)->GetStanceTicks(), 0u);
+	EXPECT_TRUE(loaded->GetSeatAssignments().empty());
 
 	// and a truncated chunk is ignored without harm
 	bytes[4] = 2;
@@ -556,6 +562,19 @@ TEST_F(StateHashCoverageTest, PCStats)
 	EXPECT_TRUE(OnlyChanged({ ActorSection(pc, "pcstats") }));
 	pc->PCStats->QuickSpells[0] = "spwi112";
 	EXPECT_TRUE(OnlyChanged({ ActorSection(pc, "pcstats") }));
+}
+
+TEST_F(StateHashCoverageTest, SeatAssignments)
+{
+	// no section while the host owns everyone (single player keeps its hashes)
+	EXPECT_FALSE(before.count("game/seats"));
+	game->AssignSeat(pc->GetGlobalID(), 2);
+	EXPECT_TRUE(OnlyChanged({ "game/seats" }));
+	game->AssignSeat(pc->GetGlobalID(), 1);
+	EXPECT_TRUE(OnlyChanged({ "game/seats" }));
+	EXPECT_EQ(game->ReleaseSeat(1), 1u);
+	EXPECT_TRUE(OnlyChanged({ "game/seats" }));
+	EXPECT_FALSE(before.count("game/seats"));
 }
 
 TEST_F(StateHashCoverageTest, Journal)

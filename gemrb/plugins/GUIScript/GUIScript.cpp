@@ -646,6 +646,103 @@ static PyObject* GemRB_DismissTextScreen(PyObject* /*self*/, PyObject* args)
 	Py_RETURN_NONE;
 }
 
+PyDoc_STRVAR(GemRB_GetSessionSeats__doc,
+	     "===== GetSessionSeats =====\n\
+\n\
+**Prototype:** GemRB.GetSessionSeats ()\n\
+\n\
+**Description:** The player seats of a multi-seat session (a Valhalla or \n\
+native client; fork/CLIENT.md 10a): this machine's seat and the seats in the \n\
+session now. Seat 0 is the host, who commands every party member it has not \n\
+handed to another seat.\n\
+\n\
+**Parameters:** N/A\n\
+\n\
+**Return value:** None outside a session (single player), else a dict: \n\
+'Seat' (this machine's), 'Seats' (a list of the seats in the session, \n\
+ascending), 'Host' (True if this machine is the host)\n\
+\n\
+**See also:** [GetPlayerSeat](GetPlayerSeat.md), [AssignPlayerSeat](AssignPlayerSeat.md)\n\
+");
+
+static PyObject* GemRB_GetSessionSeats(PyObject* /*self*/, PyObject* /*args*/)
+{
+	const Game* game = core->GetGame();
+	if (!game || !game->GetCommandQueue().sessionSeats) Py_RETURN_NONE;
+	const CommandQueue& queue = game->GetCommandQueue();
+	PyObject* seats = PyList_New(0);
+	for (uint8_t seat = 0; seat < 16; ++seat) {
+		if (!(queue.sessionSeats & (1u << seat))) continue;
+		PyObject* n = PyLong_FromLong(seat);
+		PyList_Append(seats, n);
+		Py_DECREF(n);
+	}
+	PyObject* dict = PyDict_New();
+	PyDict_SetItemString(dict, "Seats", seats);
+	Py_DECREF(seats);
+	PyObject* own = PyLong_FromLong(queue.sessionSeat);
+	PyDict_SetItemString(dict, "Seat", own);
+	Py_DECREF(own);
+	PyDict_SetItemString(dict, "Host", queue.sessionSeat == Game::HostSeat ? Py_True : Py_False);
+	return dict;
+}
+
+PyDoc_STRVAR(GemRB_GetPlayerSeat__doc,
+	     "===== GetPlayerSeat =====\n\
+\n\
+**Prototype:** GemRB.GetPlayerSeat (partyID)\n\
+\n\
+**Description:** The seat commanding a party member: 0 (the host) unless the \n\
+host handed it to another seat (AssignPlayerSeat).\n\
+\n\
+**Parameters:**\n\
+  * partyID - party ID or global ID of the actor\n\
+\n\
+**Return value:** int\n\
+");
+
+static PyObject* GemRB_GetPlayerSeat(PyObject* /*self*/, PyObject* args)
+{
+	int globalID = 0;
+	PARSE_ARGS(args, "i", &globalID);
+	GET_GAME();
+	GET_ACTOR_GLOBAL();
+	return PyLong_FromLong(game->SeatOf(actor));
+}
+
+PyDoc_STRVAR(GemRB_AssignPlayerSeat__doc,
+	     "===== AssignPlayerSeat =====\n\
+\n\
+**Prototype:** GemRB.AssignPlayerSeat (partyID, seat)\n\
+\n\
+**Description:** The host hands a party member to a seat (0: back to the \n\
+host). A command (AssignSeat), refused from every seat but the host's; the \n\
+portraits show the change when it has applied.\n\
+\n\
+**Parameters:**\n\
+  * partyID - party ID or global ID of the party member\n\
+  * seat - the seat (0 the host)\n\
+\n\
+**Return value:** N/A\n\
+\n\
+**See also:** [GetSessionSeats](GetSessionSeats.md)\n\
+");
+
+static PyObject* GemRB_AssignPlayerSeat(PyObject* /*self*/, PyObject* args)
+{
+	int globalID = 0;
+	int seat = 0;
+	PARSE_ARGS(args, "ii", &globalID, &seat);
+	GET_GAME();
+	GET_ACTOR_GLOBAL();
+	if (seat < 0 || seat >= Game::MaxSeats || !actor->InParty) return RuntimeError("No such seat or party member!\n");
+	Command cmd(CommandVerb::AssignSeat);
+	cmd.actors.push_back(actor->GetGlobalID());
+	cmd.ints[0] = seat;
+	SubmitPlayerCommand(std::move(cmd));
+	Py_RETURN_NONE;
+}
+
 PyDoc_STRVAR(GemRB_EndCutSceneMode__doc,
 	     "===== EndCutSceneMode =====\n\
 \n\
@@ -12558,6 +12655,9 @@ static PyMethodDef GemRBMethods[] = {
 	METHOD(DumpActor, METH_VARARGS),
 	METHOD(EnableCheatKeys, METH_VARARGS),
 	METHOD(DismissTextScreen, METH_VARARGS),
+	METHOD(GetSessionSeats, METH_NOARGS),
+	METHOD(GetPlayerSeat, METH_VARARGS),
+	METHOD(AssignPlayerSeat, METH_VARARGS),
 	METHOD(EndCutSceneMode, METH_NOARGS),
 	METHOD(EnterGame, METH_NOARGS),
 	METHOD(EnterStore, METH_VARARGS),
