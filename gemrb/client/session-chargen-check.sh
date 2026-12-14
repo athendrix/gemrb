@@ -7,8 +7,10 @@
 # (fork/VALHALLA.md, "A new game"): a server (gemrb-valhalla-smoke) starts a new Shadows of Amn
 # game from its start menu, and a client (gemrb-valhalla-client-host on its views) opens the
 # chargen of its start screen and runs session-chargen-check.py, which makes characters both ways
-# (CharGenEnd.py and the server's SessionCharGen::Create) and compares them. Also writes shots of
-# the host's start screen, a guest's, and the chargen window.
+# (CharGenEnd.py and the server's SessionCharGen::Create) and compares them, for a Shadows of Amn
+# and a Throne of Bhaal start, then session-levelup-check.py, which levels characters up both ways
+# (LevelUp.py and the server's SessionLevelUp). Also writes shots of the host's start screen, a
+# guest's, and the chargen window.
 # usage: session-chargen-check.sh SMOKE CLIENT_HOST MANIFEST GEMRBPATH PLUGINSPATH GAMEPATH WORKDIR
 set -eu
 smoke=$1 host=$2 manifest=$3 gemrbpath=$4 pluginspath=$5 gamepath=$6 work=$7
@@ -49,5 +51,16 @@ run start-seat1 --views "$work/lobby.gvd" --seat 1 --updates 30 --shot-at "25:$w
 run compare --views "$work/chargen.gvd" --updates 60 --python "30:import ValhallaStart; ValhallaStart.CreateCharacter()" \
 	--shot-at "40:$work/chargen.ppm" \
 	--python "45:CHECK_OUT='$work/compare.txt'; exec(open('$here/session-chargen-check.py').read())"
-cat "$work/compare.txt"
-grep -qx "RESULT ok" "$work/compare.txt"
+# the same characters starting a Throne of Bhaal game
+run compare-tob --views "$work/chargen.gvd" --updates 60 --python "30:import ValhallaStart; ValhallaStart.CreateCharacter()" \
+	--python "45:CHECK_OUT='$work/compare-tob.txt'; CHECK_TOB=1; exec(open('$here/session-chargen-check.py').read())"
+# level-ups: single player's LevelUp.py against the server's SessionLevelUp
+run levelup --views "$work/chargen.gvd" --updates 60 --python "30:import ValhallaStart; ValhallaStart.CreateCharacter()" \
+	--python "45:CHECK_OUT='$work/levelup.txt'; CHECKS_DIR='$here'; exec(open('$here/session-levelup-check.py').read())"
+status=0
+for result in compare compare-tob levelup; do
+	echo "== $result"
+	cat "$work/$result.txt"
+	grep -qx "RESULT ok" "$work/$result.txt" || status=1
+done
+exit $status

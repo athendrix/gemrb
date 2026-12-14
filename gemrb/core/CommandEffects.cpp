@@ -20,6 +20,7 @@
 #include "GameData.h"
 #include "Interface.h"
 #include "Map.h"
+#include "SessionLevelUp.h"
 #include "Spell.h"
 #include "Spellbook.h"
 #include "TableMgr.h"
@@ -197,6 +198,8 @@ namespace {
 			levels[i] = int(actor->GetBase(stats[i]));
 		}
 		if (!earlier) return levels;
+		// a LevelUp opens its batch
+		if (CommandDetail::EarlierLevelUp(actor, earlier)) levels = SessionLevelUp::LevelStatsAfter(*actor);
 		for (const Command& part : *earlier) {
 			if (part.verb != CommandVerb::SetStat || part.actors.size() != 1 || part.actors[0] != actor->GetGlobalID()) continue;
 			for (size_t i = 0; i < stats.size(); ++i) {
@@ -462,9 +465,12 @@ namespace {
 		const int32_t timing = cmd.ints[3];
 		const std::string& op = text.opcode;
 		if (SameName(op, "Proficiency")) { // LUProfsSelection, LevelUp
-			if (!ProficiencyStat(p2) || p1 < 0 || p1 > 5 || !NoResources(cmd, text) || timing != FX_DURATION_INSTANT_PERMANENT_AFTER_BONUSES) {
+			if (!ProficiencyStat(p2) || p1 < 0 || p1 > 0x3f || !NoResources(cmd, text) || timing != FX_DURATION_INSTANT_PERMANENT_AFTER_BONUSES) {
 				return Refuse(reason, "proficiency out of range");
 			}
+			// where the simulation computes level-ups, no more stars than the actor has (the GUI reapplies them)
+			if (!CommandDetail::LevelUpStatsBounded(actor) && ieDword(p1) > actor->GetBase(ieDword(p2))) return Refuse(reason, "a level-up's gains come from the LevelUp command");
+			if ((p1 & 7) > 5 || ((p1 >> 3) & 7) > 5) return Refuse(reason, "proficiency out of range");
 			return true;
 		}
 		if (SameName(op, "HLA")) { // LUHLASelection: the count of the ability picked so far
@@ -472,6 +478,19 @@ namespace {
 				return Refuse(reason, "HLA parameters");
 			}
 			if (!HLAEntitled(actor, cmd.resref, earlier, reason)) return false;
+			if (SessionLevelUp::Supported() && !PerClassLevels(actor, earlier)) {
+				// the HLAs of the level-up that opens the batch (LevelUp.py's HLACount)
+				const Command* levelUp = CommandDetail::EarlierLevelUp(actor, earlier);
+				SessionLevelUp::Offer offer;
+				if (!levelUp || !SessionLevelUp::Offered(*actor, offer, nullptr)) return Refuse(reason, "HLAs come with a level-up");
+				int picked = 0;
+				for (const Command& part : *earlier) {
+					EffectText parsed;
+					if (part.verb != CommandVerb::ApplyEffect || part.ints[0] != int32_t(EffectOp::Apply) || part.actors.size() != 1 || part.actors[0] != actor->GetGlobalID()) continue;
+					if (CommandDetail::ParseEffectText(part.text, parsed) && SameName(parsed.opcode, "HLA")) ++picked;
+				}
+				if (picked >= offer.hlaCount) return Refuse(reason, "no HLA picks left");
+			}
 			// the total the levels allow (LevelUp.py's HLACount summed over the level-ups)
 			const int allowance = HLAAllowance(actor, earlier);
 			if (allowance >= 0 && int(HLATotal(actor, earlier)) >= allowance) return Refuse(reason, "no HLA picks left");

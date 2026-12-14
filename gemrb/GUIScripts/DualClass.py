@@ -159,6 +159,10 @@ def DCMainDonePress ():
 	# and the XP counts on (the new class's levels follow the total character level)
 	Dual5e = Rules5e.DualClass5e ()
 
+	# one player command (fork/ARCHITECTURE.md, S3): a session's server sees the whole dual-class
+	# (fork/VALHALLA.md, "Level-ups": only such a batch may change these stats directly)
+	GemRB.BeginCommandBatch ()
+
 	# save our proficiencies
 	LUProfsSelection.ProfsSave (pc, LUProfsSelection.LUPROFS_TYPE_DUALCLASS)
 
@@ -247,6 +251,8 @@ def DCMainDonePress ():
 		SavesTable = GemRB.LoadTable (SavesTable)
 		for i in range (5):
 			GemRB.SetPlayerStat (pc, IE_SAVEVSDEATH+i, SavesTable.GetValue (i, 0))
+
+	GemRB.EndCommandBatch ()
 
 	# dump any equipped items that are now unusable
 	DumpUnusableItems (pc)

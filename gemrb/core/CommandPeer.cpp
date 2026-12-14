@@ -14,6 +14,7 @@
 #include "Interface.h"
 #include "Map.h"
 #include "Rules5e.h"
+#include "SessionLevelUp.h"
 #include "Spellbook.h"
 #include "TileMap.h"
 
@@ -177,6 +178,37 @@ namespace {
 		return Refuse(reason, "variable not allowed: " + cmd.text);
 	}
 
+	// the whole batch being checked (CheckBatchPart's), for the rules that look past the earlier parts
+	const std::vector<Command>*& CheckedBatch()
+	{
+		static const std::vector<Command>* batch = nullptr;
+		return batch;
+	}
+
+	// DualClass.DCMainDonePress as one batch: it marks the actor's (first) old class
+	bool DualClassBatch(const Actor* actor)
+	{
+		const std::vector<Command>* batch = CheckedBatch();
+		if (!batch || (actor->GetBase(IE_MC_FLAGS) & MC_WAS_ANY)) return false;
+		return std::any_of(batch->begin(), batch->end(), [actor](const Command& part) {
+			return part.verb == CommandVerb::SetStat && part.actors.size() == 1 && part.actors[0] == actor->GetGlobalID() &&
+				part.ints[0] == int32_t(IE_MC_FLAGS) && (ieDword(part.ints[1]) & MC_WAS_ANY);
+		});
+	}
+
+	bool CheckPeerLevelUp(const Game& game, const Command& cmd, const std::vector<Command>* earlier, std::string* reason)
+	{
+		const Actor* actor = cmd.actors.size() == 1 ? CommandDetail::FindCommandable(game, cmd.actors[0]) : nullptr;
+		if (!actor || !actor->InParty) return Refuse(reason, "not a party member under the players' control");
+		if (cmd.target || !cmd.resref.IsEmpty() || cmd.ints[0] || cmd.ints[1] || cmd.ints[2] || cmd.ints[3]) return Refuse(reason, "level-up arguments");
+		// it opens its batch: the spells and HLAs picked follow it
+		if (earlier && !earlier->empty()) return Refuse(reason, "the level-up must open its batch");
+		SessionLevelUp::Choices choices;
+		std::string why;
+		if (!SessionLevelUp::Decode(cmd.text, choices, &why) || !SessionLevelUp::Check(*actor, choices, &why)) return Refuse(reason, "level-up: " + why);
+		return true;
+	}
+
 	// the stat's base value before cmd: what an earlier part of its batch set, else the actor's
 	ieDword PreviousStat(const Actor* actor, unsigned int stat, const std::vector<Command>* earlier)
 	{
@@ -224,19 +256,26 @@ namespace {
 
 		const bool thirdEdition = core->HasFeature(GFFlags::RULES_3ED);
 		const ieDword previous = PreviousStat(actor, stat, earlier);
+		// where the simulation computes level-ups (LevelUp), a peer may not improve these itself
+		const bool bounded = CommandDetail::LevelUpStatsBounded(actor);
+		const bool gain = int64_t(value) > int64_t(previous);
+		const char* computed = "a level-up's gains come from the LevelUp command";
 		switch (stat) {
 			case IE_HITPOINTS:
 			case IE_MAXHITPOINTS:
 				// a level's (or toughness') gain, or less
 				if (value < 0 || int64_t(value) > int64_t(previous) + 255) return Refuse(reason, "hit points out of range");
+				if (gain && !bounded) return Refuse(reason, computed);
 				return true;
 			case IE_TOHIT:
+				if (!bounded && int64_t(value) < int64_t(previous)) return Refuse(reason, computed);
 				return InRange(value, 0, 40, reason);
 			case IE_SAVEVSDEATH:
 			case IE_SAVEVSWANDS:
 			case IE_SAVEVSPOLY:
 			case IE_SAVEVSBREATH:
 			case IE_SAVEVSSPELL:
+				if (!bounded && int64_t(value) < int64_t(previous)) return Refuse(reason, computed);
 				return InRange(value, 0, 40, reason);
 			case IE_LEVEL:
 			case IE_LEVEL2:
@@ -244,6 +283,7 @@ namespace {
 				{
 					if (!InRange(value, 0, 50, reason)) return false;
 					if (ieDword(value) <= previous) return true;
+					if (!bounded) return Refuse(reason, computed);
 					// a gain: only to a level the experience makes due (XP after the batch's earlier parts)
 					ieDword xp = PreviousStat(actor, IE_XP, earlier);
 					if (core->HasFeature(GFFlags::PST_STATE_FLAGS)) {
@@ -262,6 +302,7 @@ namespace {
 			case IE_HIDEINSHADOWS:
 			case IE_DETECTILLUSIONS:
 			case IE_SETTRAPS:
+				if (gain && !bounded) return Refuse(reason, computed);
 				return InRange(value, 0, 255, reason);
 			case IE_FREESLOTS: // pst's proficiency points
 				return InRange(value, 0, 255, reason);
@@ -277,6 +318,10 @@ namespace {
 				// dual-classing marks the old class
 				if ((ieDword(value) & previous) != previous || (ieDword(value) & ~previous & ~ieDword(MC_WAS_ANY))) {
 					return Refuse(reason, "only an old class may be marked");
+				}
+				// one old class: a character dual-classes once
+				if ((ieDword(value) & ~previous & MC_WAS_ANY) && ((previous & MC_WAS_ANY) || actor->GetBase(IE_MC_FLAGS) & MC_WAS_ANY)) {
+					return Refuse(reason, "already dual-classed");
 				}
 				return true;
 			case IE_CLASS:
@@ -299,7 +344,9 @@ namespace {
 				break;
 		}
 		if (stat >= IE_PROFICIENCYBASTARDSWORD && stat <= IE_PROFICIENCYCLUB && !thirdEdition) {
-			return InRange(value, 0, 5, reason);
+			// bg2 keeps the old class's stars in bits 3-5 (LUProfsSelection.ProfsSave)
+			if (gain && !bounded) return Refuse(reason, computed);
+			return InRange(value, 0, DualClassBatch(actor) ? 0x3f : 5, reason);
 		}
 		if (stat >= IE_METAL_COLOR && stat <= IE_HAIR_COLOR) { // the paper doll's colours
 			return InRange(value, 0, 255, reason);
@@ -321,6 +368,29 @@ namespace {
 			}
 		}
 		return Refuse(reason, "stat not changed by the GUI in play");
+	}
+}
+
+namespace CommandDetail {
+
+	bool LevelUpStatsBounded(const Actor* actor)
+	{
+		if (!SessionLevelUp::Supported() || DualClassBatch(actor)) return true;
+		// PerClassLevelUp.Eligible: single classes (and per-class characters) level up in the GUI
+		if (FifthEditionRules::Active().perClassLevels) {
+			if (!actor->CurrentClassLevels5e().Taken().empty()) return true;
+			if (Actor::ClassMultiMask(actor->GetBase(IE_CLASS)) == 0 && !(actor->GetBase(IE_MC_FLAGS) & MC_WAS_ANY)) return true;
+		}
+		return false;
+	}
+
+	const Command* EarlierLevelUp(const Actor* actor, const std::vector<Command>* earlier)
+	{
+		if (!earlier || !actor) return nullptr;
+		for (const Command& part : *earlier) {
+			if (part.verb == CommandVerb::LevelUp && part.actors.size() == 1 && part.actors[0] == actor->GetGlobalID()) return &part;
+		}
+		return nullptr;
 	}
 }
 
@@ -350,6 +420,7 @@ namespace {
 	bool CheckPeer(const Game& game, const Command& cmd, const std::vector<Command>* earlier, std::string* reason)
 	{
 		if (cmd.text.size() > MaxPeerText && cmd.verb != CommandVerb::Batch && cmd.verb != CommandVerb::JournalEntry) return Refuse(reason, "text too long");
+		static_assert(SessionLevelUp::MaxChoices <= MaxPeerText, "a level-up's choices fit a peer's text");
 		switch (cmd.verb) {
 			case CommandVerb::Action:
 				return CheckPeerAction(game, cmd, reason);
@@ -443,6 +514,8 @@ namespace {
 					return true;
 				}
 				return Refuse(reason, "unknown setting");
+			case CommandVerb::LevelUp:
+				return CheckPeerLevelUp(game, cmd, earlier, reason);
 			case CommandVerb::TakeClassLevel:
 				// the level-up rules (switch, prerequisites, caps, XP) are checked when applied
 				if (cmd.ints[0] <= 0 || !FifthEditionRules::IsPerClassClass(ieDword(cmd.ints[0]))) {
@@ -461,10 +534,14 @@ namespace {
 						if (part.verb == CommandVerb::Batch) return Refuse(reason, "nested batch");
 						part.seat = cmd.seat;
 					}
-					for (size_t i = 0; i < parts.size(); ++i) {
-						if (!CheckBatchPart(game, parts, i, reason)) return false;
+					const std::vector<Command>* outer = CheckedBatch();
+					CheckedBatch() = &parts;
+					bool ok = true;
+					for (size_t i = 0; i < parts.size() && ok; ++i) {
+						ok = CheckBatchPart(game, parts, i, reason);
 					}
-					return true;
+					CheckedBatch() = outer;
+					return ok;
 				}
 			case CommandVerb::None:
 			case CommandVerb::Count:

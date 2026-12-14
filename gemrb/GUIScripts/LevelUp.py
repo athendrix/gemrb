@@ -50,6 +50,7 @@ NewDSpells = [0]*7	# << new divine spells per level
 NewWSpells = [0]*9	# << new wizard spells per level
 DeltaDSpells = 0	# << total new divine spells
 DeltaWSpells = 0	# << total new wizard spells
+SessionInfo = None	# << a session's preview of the level-up (GemRB.SessionLevelUpInfo)
 
 def OpenLevelUpWindow():
 	"""Sets up the level up window."""
@@ -202,9 +203,15 @@ def OpenLevelUpWindow():
 	print("LevelDiffs: " + str(LevelDiff) + "\tActor LevelDiffs: " + str(actor.LevelDiffs()))
 
 	#update our saves, thaco, hp and lore
+	global SessionInfo
+	SessionInfo = None
 	if PerClass:
 		# hit points with the level (GemRB.TakeClassLevel5e)
 		PerClassLevelUp.SetupStats (pc)
+	elif ComputedBySession ():
+		# a session's server works out the stats when the level-up is done (fork/VALHALLA.md,
+		# "Level-ups"); the news shows what it will give (the hit points are rolled there)
+		SessionInfo = GemRB.SessionLevelUpInfo (pc)
 	else:
 		LUCommon.SetupSavingThrows (pc, Level)
 		LUCommon.SetupThaco (pc, Level)
@@ -314,6 +321,22 @@ def OpenLevelUpWindow():
 			# closes itself when the known spells table gives nothing new at this level)
 			OpenPriestSpellsWindow (pc, ClassName, Level[c], LevelDiff[c])
 
+def ComputedBySession ():
+	"""A session (GemRB.GetSessionSeats): the server levels the character up from the choices
+	(GemRB.SessionLevelUp) instead of taking the stats this window works out."""
+	return GemRB.GetSessionSeats () is not None and not PerClassLevelUp.Active (pc)
+
+def NewBaseStat (stat):
+	"""A stat after the level-up as the news shows it: the server's preview in a session."""
+	if SessionInfo:
+		if stat == IE_TOHIT:
+			return SessionInfo["Thac0"]
+		if stat == IE_LORE:
+			return SessionInfo["Lore"]
+		if IE_SAVEVSDEATH <= stat < IE_SAVEVSDEATH + 5:
+			return SessionInfo["Saves"][stat - IE_SAVEVSDEATH]
+	return GemRB.GetPlayerStat (pc, stat, 1)
+
 def OpenPriestSpellsWindow (pc, ClassName, level, diff):
 	ClericTable = CommonTables.ClassSkills.GetValue (ClassName, "CLERICSPELL", GTV_STR)
 	DruidTable = CommonTables.ClassSkills.GetValue (ClassName, "DRUIDSPELL", GTV_STR)
@@ -419,7 +442,7 @@ def GetLevelUpNews():
 	# include in news if the save is updated
 	Changed = 0
 	for i in range (5):
-		CurrentSave = GemRB.GetPlayerStat (pc, IE_SAVEVSDEATH+i, 1)
+		CurrentSave = NewBaseStat (IE_SAVEVSDEATH+i)
 		SaveString = 5277+i
 		if i == 3:
 			SaveString = 5282
@@ -434,7 +457,7 @@ def GetLevelUpNews():
 
 	# 5305 - THAC0 Reduced by
 	# only output if there is a change in thaco
-	NewThaco = GemRB.GetPlayerStat (pc, IE_TOHIT, 1)
+	NewThaco = NewBaseStat (IE_TOHIT)
 	if (NewThaco < OldThaco):
 		News += GemRB.GetString (5305) + ": " + str(OldThaco-NewThaco) + '\n\n'
 
@@ -480,7 +503,7 @@ def GetLevelUpNews():
 
 	# 5377 - Lore Increased by
 	# add the lore gain if we haven't done so already
-	NewLore = GemRB.GetPlayerStat (pc, IE_LORE, 1)
+	NewLore = NewBaseStat (IE_LORE)
 	if NewLore > OldLore:
 		News += GemRB.GetString (5377) + ": " + str(NewLore-OldLore) + '\n\n'
 
@@ -516,6 +539,9 @@ def LevelUpDonePress():
 
 	# all the changes are one player command (fork/ARCHITECTURE.md, S3)
 	GemRB.BeginCommandBatch ()
+	if ComputedBySession ():
+		SessionLevelUpDone ()
+		return
 
 	# proficiencies
 	LUProfsSelection.ProfsSave (pc)
@@ -570,6 +596,46 @@ def LevelUpDonePress():
 	PortraitWindow.UpdatePortraitWindow()
 	GUIREC.UpdateActorDescription (GemRB.GetView ("WIN_TOP"))
 	return
+
+def SessionChoices ():
+	"""The player's choices in the windows: {weapprof.2da row: stars} of the proficiencies raised
+	and {skills.2da row: points spent} (GemRB.SessionLevelUp)."""
+	Profs = {}
+	Offset = LUProfsSelection.ProfsTableOffset
+	ProfsTable = GemRB.LoadTable ("weapprof")
+	for i in range (ProfsTable.GetRowCount () - Offset):
+		Stars = GemRB.GetVar ("Prof " + str(i)) or 0
+		if Stars != (GemRB.GetVar ("ProfBase " + str(i)) or 0):
+			Profs[i + Offset] = Stars
+	Skills = {}
+	if LUSkillsSelection.SkillsAssignable:
+		SkillsTable = GemRB.LoadTable ("skills")
+		for i in range (SkillsTable.GetRowCount ()):
+			Spent = (GemRB.GetVar ("Skill " + str(i)) or 0) - (GemRB.GetVar ("SkillBase " + str(i)) or 0) - (GemRB.GetVar ("SkillDisplayMod " + str(i)) or 0)
+			if Spent > 0:
+				Skills[SkillsTable.GetRowName (i)] = Spent
+	return Profs, Skills
+
+def SessionLevelUpDone ():
+	"""A session's level-up: the choices go to the server (GemRB.SessionLevelUp), which works out
+	the rest; the spells and HLAs picked follow in the same batch."""
+	import PortraitWindow
+	import GUIREC
+	Profs, Skills = SessionChoices ()
+	GemRB.SessionLevelUp (pc, Profs, Skills)
+	PerClassLevelUp.ClearChoice ()
+	Picks = LUSpellSelection.LevelUpPicks or []
+	LUSpellSelection.LevelUpPicks = None
+	if GameCheck.HasTOB():
+		Picks = Picks + (LUHLASelection.LevelUpPicks or [])
+		LUHLASelection.LevelUpPicks = None
+	for function, args in Picks:
+		function (*args)
+	GemRB.EndCommandBatch ()
+	if LevelUpWindow:
+		LevelUpWindow.Close()
+	PortraitWindow.UpdatePortraitWindow()
+	GUIREC.UpdateActorDescription (GemRB.GetView ("WIN_TOP"))
 
 def LevelUpHLAPress ():
 	"""Opens the HLA selection window."""

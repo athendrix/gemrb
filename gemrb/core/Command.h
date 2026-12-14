@@ -271,6 +271,15 @@ enum class CommandVerb : uint8_t {
 	/** Enter the new game once the protagonist exists (CharGenEnd.RunGame). Host only. */
 	StartGame = 52,
 
+	/**
+	 * Level up actors[0] (fork/VALHALLA.md, "Level-ups"): text holds the player's choices
+	 * (SessionLevelUp::Encode: proficiency stars, thief skill points); the simulation works out the
+	 * rest (hit points from its dice, THAC0, saves, lore, levels, spell slots, priest spells) as
+	 * LevelUp.py does and refuses choices the character is not entitled to. The spells and HLAs
+	 * picked follow in the same batch, which it must open.
+	 */
+	LevelUp = 53,
+
 	Count
 };
 

@@ -28,6 +28,7 @@
 #include "RNG.h"
 #include "SaveGameIterator.h"
 #include "SessionCharGen.h"
+#include "SessionLevelUp.h"
 #include "Spell.h"
 #include "TileMap.h"
 #include "Timer.h"
@@ -935,16 +936,20 @@ static PyObject* GemRB_SessionSubmitCharacter(PyObject* /*self*/, PyObject* args
 PyDoc_STRVAR(GemRB_SessionCreateLocal__doc,
 	     "===== SessionCreateLocal =====\n\
 \n\
-**Prototype:** GemRB.SessionCreateLocal (slot, description, tob)\n\
+**Prototype:** GemRB.SessionCreateLocal (slot, description, tob[, start])\n\
 \n\
 **Description:** Makes a described character in a free party slot of the \n\
 local game as a session's server does (tests: the server's character next \n\
-to the one single player chargen made). It is not checked against the rules.\n\
+to the one single player chargen made; it replaces a character in that slot). \n\
+It is not checked against the rules.\n\
 \n\
 **Parameters:**\n\
   * slot - a free party slot\n\
   * description - SessionDescribe's text\n\
   * tob - 1 for a Throne of Bhaal start\n\
+  * start - 1: also what the start of the game gives the character \n\
+(SessionCharGen::EnterNewGame: the Throne of Bhaal items and innates, the \n\
+weapon equipped, a sorcerer's spells charged)\n\
 \n\
 **Return value:** N/A");
 
@@ -953,14 +958,27 @@ static PyObject* GemRB_SessionCreateLocal(PyObject* /*self*/, PyObject* args)
 	int slot = 0;
 	PyObject* text = nullptr;
 	int tob = 0;
-	PARSE_ARGS(args, "iO|i", &slot, &text, &tob);
+	int start = 0;
+	PARSE_ARGS(args, "iO|ii", &slot, &text, &tob, &start);
 	GET_GAME();
 	SessionCharGen::Description description;
 	std::string why;
 	if (!SessionCharGen::Decode(MBStringFromString(PyString_AsStringObj(text)), description, &why)) return RuntimeError(why);
 	SessionCharGen::Campaign campaign;
 	campaign.tob = tob != 0;
-	if (!SessionCharGen::Create(*game, description, unsigned(slot), campaign, &why)) return RuntimeError(why);
+	// a test's helper: it replaces what the slot held
+	const int index = game->FindPlayer(unsigned(slot));
+	if (index >= 0) {
+		Actor* old = game->GetPC(size_t(index), false);
+		if (old && old->GetCurrentArea()) old->GetCurrentArea()->RemoveActor(old);
+		game->DelPC(unsigned(index), true);
+	}
+	Actor* actor = SessionCharGen::Create(*game, description, unsigned(slot), campaign, &why);
+	if (!actor) return RuntimeError(why);
+	if (start) {
+		if (campaign.tob && game->Expansion < 5) SessionCharGen::FixToBCharacter(*game, *actor);
+		SessionCharGen::FinishCharacter(*game, *actor, campaign);
+	}
 	Py_RETURN_NONE;
 }
 
@@ -1035,6 +1053,92 @@ static PyObject* GemRB_SessionImportCharacter(PyObject* /*self*/, PyObject* args
 	value = SessionText(identity.portraitLarge.c_str());
 	PyDict_SetItemString(dict, "LargePortrait", value);
 	Py_DECREF(value);
+	return dict;
+}
+
+PyDoc_STRVAR(GemRB_SessionLevelUp__doc,
+	     "===== SessionLevelUp =====\n\
+\n\
+**Prototype:** GemRB.SessionLevelUp (globalID, profs, skills)\n\
+\n\
+**Description:** Levels a character up with the simulation's rules \n\
+(SessionLevelUp: hit points, THAC0, saves, lore, levels, spell slots, priest \n\
+spells worked out as LevelUp.py does): a command, which in a session goes to \n\
+the server and opens the level-up's batch (the spells and HLAs picked follow). \n\
+\n\
+**Parameters:**\n\
+  * globalID - party ID or global ID of the actor\n\
+  * profs - {weapprof.2da row: new stars} of the proficiencies raised\n\
+  * skills - {skills.2da row name: points spent}\n\
+\n\
+**Return value:** 1 when applied at once, 0 otherwise (or queued)");
+
+static PyObject* GemRB_SessionLevelUp(PyObject* /*self*/, PyObject* args)
+{
+	int globalID;
+	PyObject* profs = nullptr;
+	PyObject* skills = nullptr;
+	PARSE_ARGS(args, "iOO", &globalID, &profs, &skills);
+	GET_GAME();
+	GET_ACTOR_GLOBAL();
+	if (!PyDict_Check(profs) || !PyDict_Check(skills)) return RuntimeError("SessionLevelUp: two dicts expected");
+	SessionLevelUp::Choices choices;
+	PyObject* key = nullptr;
+	PyObject* value = nullptr;
+	Py_ssize_t pos = 0;
+	while (PyDict_Next(profs, &pos, &key, &value)) {
+		choices.profs.emplace_back(int(PyLong_AsLong(key)), int(PyLong_AsLong(value)));
+	}
+	pos = 0;
+	while (PyDict_Next(skills, &pos, &key, &value)) {
+		const int points = int(PyLong_AsLong(value));
+		if (points > 0) choices.skills.emplace_back(MBStringFromString(PyString_AsStringObj(key)), points);
+	}
+	if (PyErr_Occurred()) return nullptr;
+	std::sort(choices.profs.begin(), choices.profs.end());
+	std::sort(choices.skills.begin(), choices.skills.end());
+	Command cmd = ActorCommand(CommandVerb::LevelUp, actor);
+	cmd.text = SessionLevelUp::Encode(choices);
+	return PyLong_FromLong(RunPlayerCommand(std::move(cmd)));
+}
+
+PyDoc_STRVAR(GemRB_SessionLevelUpInfo__doc,
+	     "===== SessionLevelUpInfo =====\n\
+\n\
+**Prototype:** GemRB.SessionLevelUpInfo (globalID)\n\
+\n\
+**Description:** What SessionLevelUp works out for the character now, before \n\
+its hit point roll: the levels, the HLAs, proficiency and skill points to \n\
+spend and the saving throws, THAC0 and lore after it.\n\
+\n\
+**Parameters:**\n\
+  * globalID - party ID or global ID of the actor\n\
+\n\
+**Return value:** a dict (Levels, LevelDiffs, HLACount, ProfPoints, \n\
+SkillPoints, Saves, Thac0, Lore), or None if it can't level up so");
+
+static PyObject* GemRB_SessionLevelUpInfo(PyObject* /*self*/, PyObject* args)
+{
+	int globalID;
+	PARSE_ARGS(args, "i", &globalID);
+	GET_GAME();
+	GET_ACTOR_GLOBAL();
+	SessionLevelUp::Offer offer;
+	SessionLevelUp::Preview preview;
+	if (!SessionLevelUp::Offered(*actor, offer, nullptr) || !SessionLevelUp::PreviewOf(*actor, preview, nullptr)) Py_RETURN_NONE;
+	PyObject* dict = PyDict_New();
+	auto set = [dict](const char* name, PyObject* item) {
+		PyDict_SetItemString(dict, name, item);
+		Py_DECREF(item);
+	};
+	set("Levels", Py_BuildValue("(iii)", offer.levels[0], offer.levels[1], offer.levels[2]));
+	set("LevelDiffs", Py_BuildValue("(iii)", offer.diffs[0], offer.diffs[1], offer.diffs[2]));
+	set("HLACount", PyLong_FromLong(offer.hlaCount));
+	set("ProfPoints", PyLong_FromLong(offer.profPoints));
+	set("SkillPoints", PyLong_FromLong(offer.skillPoints));
+	set("Saves", Py_BuildValue("(lllll)", preview.saves[0], preview.saves[1], preview.saves[2], preview.saves[3], preview.saves[4]));
+	set("Thac0", PyLong_FromLong(preview.thac0));
+	set("Lore", PyLong_FromLong(preview.lore));
 	return dict;
 }
 
@@ -13121,6 +13225,8 @@ static PyMethodDef GemRBMethods[] = {
 	METHOD(SessionHold, METH_VARARGS),
 	METHOD(SessionCharacterFiles, METH_NOARGS),
 	METHOD(SessionImportCharacter, METH_VARARGS),
+	METHOD(SessionLevelUp, METH_VARARGS),
+	METHOD(SessionLevelUpInfo, METH_VARARGS),
 	METHOD(SetToken, METH_VARARGS),
 	METHOD(SetVar, METH_VARARGS),
 	METHOD(SetupMaze, METH_VARARGS),

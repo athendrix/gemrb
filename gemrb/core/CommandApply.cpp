@@ -16,6 +16,7 @@
 #include "Interface.h"
 #include "Map.h"
 #include "Rules5e.h"
+#include "SessionLevelUp.h"
 #include "Spellbook.h"
 #include "Store.h"
 #include "TileMap.h"
@@ -730,6 +731,17 @@ namespace {
 				}
 			case CommandVerb::Batch:
 				return ApplyBatch(game, cmd, value);
+			case CommandVerb::LevelUp:
+				{
+					Actor* actor = FirstActor(game, cmd);
+					SessionLevelUp::Choices choices;
+					std::string why;
+					const bool applied = actor && SessionLevelUp::Decode(cmd.text, choices, &why) && SessionLevelUp::Apply(game, *actor, choices, &why);
+					if (!applied) Log(WARNING, "Command", "Level-up not applied: {}", why);
+					value = applied ? 1 : 0;
+					RefreshGUI();
+					return applied;
+				}
 			case CommandVerb::TakeClassLevel:
 				{
 					Actor* actor = FirstActor(game, cmd);
