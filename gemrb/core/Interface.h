@@ -447,6 +447,8 @@ public:
 
 	/** Creates a game control, closes all other windows */
 	GameControl* StartGameControl();
+	/** Deletes the GameControl (a headless server loading another game, StartGameControl() after). */
+	void StopGameControl();
 	Tooltip CreateTooltip();
 	/** returns the label which should receive game messages (overrides messagetextarea) */
 	Label* GetMessageLabel() const;

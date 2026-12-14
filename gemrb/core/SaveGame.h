@@ -11,8 +11,11 @@
 
 #include "System/VFS.h"
 
+#include <memory>
+
 namespace GemRB {
 
+class CacheDir;
 class ImageMgr;
 class Sprite2D;
 
@@ -22,6 +25,11 @@ public:
 
 public:
 	SaveGame(path_t path, const path_t& name, const ResRef& prefix, std::string slotname, int pCount, int saveID);
+	/**
+	 * A savegame held in memory (SaveGameIterator::RegisterMemoryFolder: a session client's copy
+	 * of a save its server made): files are read from them, path only names it.
+	 */
+	SaveGame(path_t path, const path_t& name, const ResRef& prefix, std::string slotname, int pCount, int saveID, std::shared_ptr<const CacheDir> files);
 
 	int GetPortraitCount() const
 	{
@@ -68,6 +76,7 @@ private:
 	std::string SlotName;
 	int PortraitCount;
 	int SaveID;
+	std::shared_ptr<const CacheDir> memory;
 	ResourceManager manager;
 };
 

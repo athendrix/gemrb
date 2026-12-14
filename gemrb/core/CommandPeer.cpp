@@ -45,6 +45,12 @@ namespace {
 
 	using CommandDetail::ActionName;
 
+	// a name that becomes a file or folder name (Valhalla refuses control characters there)
+	bool HasControlCharacter(const std::string& text)
+	{
+		return std::any_of(text.begin(), text.end(), [](char c) { return uint8_t(c) < 0x20 || uint8_t(c) == 0x7F; });
+	}
+
 	// the script actions the GUI generates (GameControl clicks, the action bar, inventory)
 	constexpr std::array<const char*, 33> PeerActions {
 		"MoveToPoint", "RunToPoint", "AddWayPoint",
@@ -370,6 +376,22 @@ namespace {
 				// any seat: the open screen's serial or a no-op (fork/CLIENT.md §8a)
 				if (!cmd.actors.empty() || cmd.target || cmd.ints[0] <= 0 || cmd.ints[1] || cmd.ints[2] || cmd.ints[3] || !cmd.text.empty() || !cmd.resref.IsEmpty()) {
 					return Refuse(reason, "text screen serial");
+				}
+				return true;
+			case CommandVerb::SaveGame:
+				// any seat (co-op); a name, not a path: the server makes the folder
+				if (!cmd.actors.empty() || cmd.target || cmd.ints[0] < 0 || cmd.ints[0] > 1 || cmd.ints[1] < 0 || cmd.ints[2] || cmd.ints[3] ||
+				    !cmd.resref.IsEmpty() || cmd.text.size() > 64 || (cmd.ints[0] == 0 && cmd.text.empty()) ||
+				    cmd.text.find_first_of("/\\:") != std::string::npos || HasControlCharacter(cmd.text)) {
+					return Refuse(reason, "save name");
+				}
+				return true;
+			case CommandVerb::LoadGame:
+				// a savegame folder of the server's, by name
+				if (!cmd.actors.empty() || cmd.target || cmd.ints[0] || cmd.ints[1] || cmd.ints[2] || cmd.ints[3] || !cmd.resref.IsEmpty() ||
+				    cmd.text.empty() || cmd.text.size() > 80 || cmd.text.find_first_of("/\\:") != std::string::npos || cmd.text[0] == '.' ||
+				    HasControlCharacter(cmd.text)) {
+					return Refuse(reason, "savegame folder name");
 				}
 				return true;
 			case CommandVerb::LeaveParty:

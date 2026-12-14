@@ -44,11 +44,12 @@ def OnLoad ():
 			break
 	if Found is None:
 		# an error, so the client module's log (errors only) shows it
-		GemRB.Log (LOG_ERROR, "ValhallaJoin", "no savegame %s among the ROM's saves; showing the start screen" % Wanted)
+		GemRB.Log (LOG_ERROR, "ValhallaJoin", "no savegame %s among the ROM's saves or the server's; showing the start screen" % Wanted)
 		GemRB.SetNextScript ("Start")
 		return
 
-	GemRB.LoadGame (Found)
+	# here only (1): not a request to the server, which already loaded it
+	GemRB.LoadGame (Found, 0, 1)
 	LoadScreen.StartLoadScreen ()
 	# it will close windows, including the loadscreen
 	GemRB.EnterGame ()

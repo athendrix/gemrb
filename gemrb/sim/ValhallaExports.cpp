@@ -34,6 +34,29 @@ Valhalla::Server& TheServer()
 	return server;
 }
 
+// The host keeps at most 64 log lines per call (docs/SPEC.md, the `log` import) and drops the rest silently: the
+// engine's messages get the first EngineLinesPerCall, so the server's own lines (notes, hashes)
+// are never the ones lost behind a burst of missing-resource warnings.
+constexpr unsigned EngineLinesPerCall = 48;
+unsigned engineLines = 0;
+unsigned engineLinesDropped = 0;
+
+void StartHostCall()
+{
+	engineLines = 0;
+	engineLinesDropped = 0;
+}
+
+void HostLog(const std::string& line)
+{
+	vh_log(line.data(), line.size());
+}
+
+void EndHostCall()
+{
+	if (engineLinesDropped) HostLog(fmt::format("({} more engine log lines dropped)", engineLinesDropped));
+}
+
 // engine messages up to a level, to the host's log
 class HostLogWriter : public Logger::LogWriter {
 public:
@@ -41,15 +64,15 @@ public:
 	void WriteLogMessage(const Logger::LogMessage& msg) override
 	{
 		if (msg.level > level) return;
+		if (engineLines >= EngineLinesPerCall) {
+			++engineLinesDropped;
+			return;
+		}
+		++engineLines;
 		const std::string line = fmt::format("[{}] {}", msg.owner, msg.message);
 		vh_log(line.data(), line.size());
 	}
 };
-
-void HostLog(const std::string& line)
-{
-	vh_log(line.data(), line.size());
-}
 
 bool ParseUnsigned(const std::string& text, unsigned long long max, unsigned long long& value)
 {
@@ -166,6 +189,21 @@ namespace Valhalla {
 			} else if (key == "ValhallaIOStats") {
 				ok = ParseUnsigned(value, 1, n);
 				config.ioStats = n != 0;
+			} else if (key == "ValhallaLogLevel") {
+				ok = ParseUnsigned(value, 5, n) && n > 0;
+				config.logLevel = uint8_t(n);
+			} else if (key == "ValhallaSeats") {
+				ok = ParseUnsigned(value, MaxSeats, n);
+				config.seatLimit = uint8_t(n);
+			} else if (key == "ValhallaTestSave") {
+				ok = ParseUnsigned(value, 0xFFFFFFFFULL, n);
+				config.testSaveAt = uint32_t(n);
+			} else if (key == "ValhallaTestLoad") {
+				ok = ParseUnsigned(value, 0xFFFFFFFFULL, n);
+				config.testLoadAt = uint32_t(n);
+			} else if (key == "ValhallaLogHashEvery") {
+				ok = ParseUnsigned(value, 0xFFFFFFFFULL, n);
+				config.logHashEvery = uint32_t(n);
 			} else if (key == "ValhallaSeed") {
 				ok = ParseUnsigned(value, ~0ULL, n);
 				config.seed = n;
@@ -194,10 +232,15 @@ extern "C"
 	VALHALLA_EXPORT(valhalla_server_init)
 	void valhalla_server_init(void)
 	{
+		StartHostCall();
+		struct EndCall {
+			~EndCall() { EndHostCall(); }
+		} endCall;
 		// synchronous logging: no threads in a session server
 		ToggleLogging(true, false, true);
 		SetMainLogLevel(FATAL); // every message reaches the writer, which filters
-		AddLogWriter(std::make_shared<HostLogWriter>(ERROR));
+		auto hostLog = std::make_shared<HostLogWriter>(ERROR);
+		AddLogWriter(hostLog);
 
 		Valhalla::ServerConfig config;
 		// the interim file layout (fork/VALHALLA.md, "Game files"): ROM files under /rom, the cache in /cache
@@ -208,22 +251,25 @@ extern "C"
 		config.settings.Set("SavePath", "/cache");
 
 		bool seedGiven = false;
-		static const char cfgPath[] = "server/gemrb.cfg";
-		const int32_t size = vh_asset_size(cfgPath, sizeof(cfgPath) - 1);
-		if (size > ValhallaMaxConfigSize) {
-			HostLog("server/gemrb.cfg is too large");
-			return;
-		}
-		if (size > 0) {
+		// the ROM's config, then what a layer adds (server/game/valhalla.cfg: the seats of a
+		// converted game, make-save-layer.sh); a later line wins
+		for (const char* cfgName : { "server/gemrb.cfg", "server/game/valhalla.cfg" }) {
+			const std::string cfgPath = cfgName;
+			const int32_t size = vh_asset_size(cfgPath.data(), cfgPath.size());
+			if (size > ValhallaMaxConfigSize) {
+				HostLog(cfgPath + " is too large");
+				return;
+			}
+			if (size <= 0) continue;
 			std::string text(size_t(size), '\0');
-			const int32_t read = vh_asset_read(cfgPath, sizeof(cfgPath) - 1, &text[0], text.size());
+			const int32_t read = vh_asset_read(cfgPath.data(), cfgPath.size(), &text[0], text.size());
 			if (read != size) {
-				HostLog("server/gemrb.cfg could not be read");
+				HostLog(cfgPath + " could not be read");
 				return;
 			}
 			std::string error;
 			if (!Valhalla::ParseServerConfig(text, config, seedGiven, &error)) {
-				HostLog(error);
+				HostLog(cfgPath + ": " + error);
 				return;
 			}
 		}
@@ -231,8 +277,10 @@ extern "C"
 			config.seed = uint64_t(vh_seed());
 		}
 
+		hostLog->level = LogLevel(config.logLevel);
 		const int32_t players = vh_player_count();
 		config.seats = uint8_t(players < 1 ? 1 : (players > Valhalla::MaxSeats ? Valhalla::MaxSeats : players));
+		if (config.seatLimit && config.seatLimit < config.seats) config.seats = config.seatLimit;
 
 		EnableFileSourceStats(config.ioStats);
 		std::string error;
@@ -248,6 +296,8 @@ extern "C"
 			HostLog("server start failed: " + error);
 			return;
 		}
+		// the save it started from goes to every seat as it joins (the save channel)
+		TheServer().SetSessionSave(Valhalla::Server::StartedSave(), Valhalla::Server::StartedMaster());
 		CommandBuffer().assign(TheServer().Config().commandMax, 0);
 		Publish(TheServer());
 	}
@@ -255,17 +305,39 @@ extern "C"
 	VALHALLA_EXPORT(valhalla_server_tick)
 	void valhalla_server_tick(void)
 	{
+		StartHostCall();
+		struct EndCall {
+			~EndCall() { EndHostCall(); }
+		} endCall;
 		Valhalla::Server& server = TheServer();
 		if (!server.Started()) return; // init failed (and said why): an idle server
 		std::vector<uint8_t>& buffer = CommandBuffer();
 		const uint8_t seats = server.Config().seats;
+		// a seat that joined gets the session's savegame, so its client loads the same game
+		static std::vector<bool> active;
+		active.resize(seats, false);
+		for (uint8_t p = 0; p < seats; ++p) {
+			const bool now = vh_player_active(p) != 0;
+			if (now && !active[p]) server.SendSessionSave(p);
+			active[p] = now;
+		}
 		for (uint8_t p = 0; p < seats; ++p) {
 			const int32_t n = vh_command(p, buffer.data(), buffer.size());
 			if (n <= 0) continue; // empty or absent
 			// longer than the buffer: the host copied only a part; Submit() refuses it by length
 			server.Submit(p, buffer.data(), size_t(n));
 		}
-		if (server.HostTick()) Publish(server);
+		if (server.HostTick()) {
+			Publish(server);
+			for (const std::string& note : server.TakeNotes()) {
+				HostLog(note);
+			}
+			const uint32_t every = server.Config().logHashEvery;
+			if (every && server.SimTicks() % every == 0) {
+				HostLog(fmt::format("tick {}: game state 0x{:016X}", server.SimTicks(), server.StateHash()));
+			}
+		}
+		if (!server.Started()) return;
 		if (server.Config().ioStats) LogIOStats(server);
 	}
 }

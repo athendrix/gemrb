@@ -15,6 +15,7 @@
 #include "Item.h"
 #include "Map.h"
 #include "RNG.h"
+#include "SaveGameIterator.h"
 #include "TileMap.h"
 
 #include "Logging/Logging.h"
@@ -37,6 +38,8 @@ namespace SimulationSave {
 	namespace {
 
 		constexpr size_t V1Size = 76;
+		// a sidecar from another machine: read whole, so bounded
+		constexpr size_t MaxFileSize = 64u << 20;
 		constexpr uint32_t FlagDeterministic = 1;
 
 		class Writer {
@@ -616,12 +619,11 @@ namespace SimulationSave {
 	size_t ApplyRulesState(const path_t& folder, Game& game)
 	{
 		if (folder.empty()) return 0;
-		const path_t path = PathJoin(folder, FileName);
-		if (!FileExists(path)) return 0;
-		FileStream str;
-		const size_t size = str.Open(path) ? size_t(str.Size()) : 0;
-		std::vector<uint8_t> data(std::max(size, V1Size));
-		if (size < V1Size || str.Read(data.data(), size) != static_cast<strret_t>(size) || std::memcmp(data.data(), "GSIM", 4) != 0) {
+		// on disk, or in memory (a session client's copy of its server's save)
+		std::vector<uint8_t> data;
+		if (!SaveGameIterator::ReadSaveFile(folder, FileName, data, MaxFileSize)) return 0;
+		const size_t size = data.size();
+		if (size < V1Size || std::memcmp(data.data(), "GSIM", 4) != 0) {
 			return 0;
 		}
 		Reader header(data.data() + 4, 4);
@@ -695,15 +697,13 @@ namespace SimulationSave {
 			return LoadResult::Missing; // a new game
 		}
 		const path_t path = PathJoin(folder, FileName);
-		if (!FileExists(path)) {
+		std::vector<uint8_t> data;
+		if (!SaveGameIterator::ReadSaveFile(folder, FileName, data, MaxFileSize)) {
 			Log(MESSAGE, "SimulationSave", "No {} in the save, the simulation RNG keeps its fresh seed", FileName);
 			return LoadResult::Missing;
 		}
-
-		FileStream str;
-		const size_t size = str.Open(path) ? size_t(str.Size()) : 0;
-		std::vector<uint8_t> data(std::max(size, V1Size));
-		if (size < V1Size || str.Read(data.data(), size) != static_cast<strret_t>(size)) {
+		const size_t size = data.size();
+		if (size < V1Size) {
 			Log(WARNING, "SimulationSave", "{} is unreadable or truncated, ignoring it", path);
 			return LoadResult::Invalid;
 		}

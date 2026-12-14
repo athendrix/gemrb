@@ -16,6 +16,7 @@
 namespace GemRB {
 
 class Game;
+struct Command;
 
 class GEM_EXPORT PresentationClient {
 public:
@@ -26,6 +27,12 @@ public:
 	virtual void GameEntered(Game& game) = 0;
 	/** False once the client should quit (the server left, the check finished...). */
 	virtual bool Running() const = 0;
+	/**
+	 * A command for the session rather than the game (saving, loading: fork/VALHALLA.md
+	 * "Saves"): sent to the server with the next commands, whether a game runs here or not.
+	 * False if this client cannot send it (the GUI then does nothing).
+	 */
+	virtual bool SendSessionCommand(const Command& /*cmd*/) { return false; }
 };
 
 }

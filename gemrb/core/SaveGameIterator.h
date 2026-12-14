@@ -9,10 +9,13 @@
 
 #include "SaveGame.h"
 
+#include <memory>
 #include <string>
 #include <vector>
 
 namespace GemRB {
+
+class CacheDir;
 
 #define SAVEGAME_DIRECTORY_MATCHER "%d - %[^\n\\/]"
 
@@ -60,6 +63,23 @@ public:
 	 * Amn's otherwise; empty for other games (they need none).
 	 */
 	static std::string MasterScriptFor(const FolderInfo& info);
+
+	/**
+	 * Savegame folders held in memory (fork/VALHALLA.md, "Saves"): a session client cannot read
+	 * its server's save layer, so the server sends it the saves it makes or loads, and the
+	 * client registers them at the path they have on the server. They are listed with the
+	 * folders on disk (a memory folder hides one on disk of the same name), opened and loaded
+	 * like them. At most MaxMemoryFolders: the oldest registered goes first.
+	 */
+	static void RegisterMemoryFolder(const path_t& folder, std::shared_ptr<const CacheDir> files);
+	static std::shared_ptr<const CacheDir> MemoryFolder(const path_t& folder);
+	static void ForgetMemoryFolders();
+	static constexpr size_t MaxMemoryFolders = 64;
+	/**
+	 * Reads file name of a savegame folder (in memory or on disk) whole into out, if it is at
+	 * most maxBytes long; false if there is none or it is larger.
+	 */
+	static bool ReadSaveFile(const path_t& folder, const path_t& name, std::vector<uint8_t>& out, size_t maxBytes);
 
 private:
 	bool RescanSaveGames();

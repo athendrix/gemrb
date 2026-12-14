@@ -73,6 +73,25 @@ namespace Valhalla {
 	constexpr size_t MaxDetailChunks = 256;
 	constexpr size_t ModifiedStatCount = 256;
 
+	// the save channel (fork/VALHALLA.md, "Saves"): a session client cannot read its server's
+	// save layer, so the savegame folders the server writes or loads go to the seats as
+	// SaveFile chunks, then a SaveReady naming the folder
+	constexpr size_t SaveFileHeaderSize = EventHeaderSize + 17; // transfer, index, count, size, offset, name length
+	constexpr size_t MaxSaveNameSize = 64; // a file name in a savegame folder
+	constexpr size_t SaveChunkPayload = MaxEventSize - SaveFileHeaderSize - MaxSaveNameSize;
+	constexpr size_t MaxSaveTransfer = 64u << 20; // bytes of one savegame folder
+	constexpr size_t MaxSaveFiles = 512;
+	constexpr size_t MaxSaveFolderName = 80;
+	/** Save channel events per simulation tick (the rest wait for the next ticks). */
+	constexpr size_t MaxSaveEventsPerTick = 256;
+	/** Session saves and loads waiting for the end of one tick (the rest are refused). */
+	constexpr size_t MaxSessionRequestsPerTick = 4;
+
+	enum class SaveAction : uint8_t {
+		Join = 1, // the session's game is this save now: load it and play on (the start, a load)
+		Saved = 2 // a save the server wrote: list it with the others
+	};
+
 	constexpr uint8_t MaxSeats = 16;
 	/** The server's own seat (the auto-unpause of a demo run); never a player's. */
 	constexpr uint8_t ServerSeat = 255;
@@ -117,7 +136,9 @@ namespace Valhalla {
 		CommandRejected = 17, // input of this seat was refused
 		EventsDropped = 18, // more than MaxEventsPerTick simulation events in a tick
 		SequencerOffer = 19, // an effect offers a seat's party member a sequencer or contingency (EF_SEQUENCER)
-		Detail = 32 // a chunk of a detail (fork/CLIENT.md §5)
+		Detail = 32, // a chunk of a detail (fork/CLIENT.md §5)
+		SaveFile = 33, // a chunk of a file of a savegame folder (the save channel)
+		SaveReady = 34 // the savegame folder is complete: its name, the master script, what to do
 	};
 
 	enum class DetailKind : uint8_t {
@@ -190,6 +211,22 @@ namespace Valhalla {
 		bool details = true;
 		/** Log what was read from the game's archives (files, reads, 64 KiB chunks) now and then. */
 		bool ioStats = false;
+		/**
+		 * Tests (ValhallaTestSave, ValhallaTestLoad, ValhallaLogHashEvery): a named save
+		 * "valhalla-test" after simulation tick testSaveAt, a load of the newest save after
+		 * tick testLoadAt (0: none), the state hash logged every logHashEvery ticks (0: never).
+		 */
+		/**
+		 * ValhallaSeats: at most this many player seats (0: Valhalla's player_count), so a game
+		 * whose manifest allows 6 players deals the party out to the 2 who play. A layer sets
+		 * it in server/game/valhalla.cfg (make-save-layer.sh PLAYERS=2).
+		 */
+		uint8_t seatLimit = 0;
+		/** ValhallaLogLevel: engine messages up to this level reach the host's log (1 errors .. 5 debug). */
+		uint8_t logLevel = 1;
+		uint32_t testSaveAt = 0;
+		uint32_t testLoadAt = 0;
+		uint32_t logHashEvery = 0;
 	};
 
 	/** What Submit() did with one seat's input. */
@@ -224,6 +261,9 @@ namespace Valhalla {
 		 * process. False, with error set, if the engine cannot start.
 		 */
 		static bool StartEngine(InterfaceConfig settings, uint64_t seed, std::string* error, bool* loadedSave = nullptr);
+		/** The savegame folder and master script the last StartEngine() loaded (empty: none). */
+		static const std::string& StartedSave();
+		static const std::string& StartedMaster();
 		/** core->GlobalScript and the world maps from "SCRIPT,WORLDMAP[,WORLDMAP2]". */
 		static bool ApplyMasterScript(const std::string& list, std::string* error);
 		static void StopEngine();
@@ -263,6 +303,26 @@ namespace Valhalla {
 		const ServerConfig& Config() const noexcept { return config; }
 		Game* GetGame() const noexcept { return game; }
 
+		/**
+		 * The savegame folder the session's game came from (the start or the last load) and its
+		 * master script; empty for a new game (the demo's).
+		 */
+		void SetSessionSave(const std::string& folder, const std::string& master);
+		const std::string& SessionSave() const noexcept { return sessionSave; }
+		/**
+		 * Sends the session's savegame folder to a seat that joined (seat -1: every seat) on the
+		 * save channel, so its client loads the same game. False if there is none or it cannot
+		 * be read.
+		 */
+		bool SendSessionSave(int seat);
+		/** Save channel events waiting to go out (tests). */
+		size_t SaveEventsWaiting() const noexcept { return saveStream.size() - saveStreamAt; }
+		/** What the saves and loads did, for the host's log (taken: cleared). */
+		std::vector<std::string> TakeNotes();
+		/** Saves and loads done so far (tests). */
+		size_t SavesDone() const noexcept { return savesDone; }
+		size_t LoadsDone() const noexcept { return loadsDone; }
+
 		/** Party member actor is commanded by seat from now on. */
 		void SetOwner(const Actor* actor, uint8_t seat);
 		/** The seat commanding actor: a party member's owner, -1 for nobody. */
@@ -284,6 +344,12 @@ namespace Valhalla {
 		void BuildDetails(bool all);
 		void BuildSeatDetails();
 		void SendDetail(uint32_t subject, DetailKind kind, std::vector<uint8_t> bytes, int seat = -1);
+		void RunSessionRequests(std::vector<Command>& requests);
+		bool SaveNow(const Command& cmd, std::string* folder, std::string* why);
+		bool LoadNow(const std::string& folder, std::string* why);
+		bool StreamFolder(int seat, const std::string& folder, const std::string& master, SaveAction action, std::string* why);
+		void WriteLatestMarker(const std::string& folder) const;
+		void DrainSaveStream();
 
 		ServerConfig config;
 		Game* game = nullptr;
@@ -318,6 +384,14 @@ namespace Valhalla {
 		Opener containerOpener;
 		ieDword dialogueInitiator = 0;
 		uint32_t detailTurn = 0; // round robin over the party
+		std::string sessionSave; // the savegame folder the game came from
+		std::string sessionMaster;
+		std::vector<OutEvent> saveStream; // the save channel's events, oldest first
+		size_t saveStreamAt = 0; // the next one to send
+		uint32_t saveTransfer = 0; // numbers transfers
+		size_t savesDone = 0;
+		size_t loadsDone = 0;
+		std::vector<std::string> notes;
 
 	public:
 		/** Detail events sent so far, and the bytes of their payloads (tests, measurements). */
@@ -481,6 +555,10 @@ namespace Valhalla {
 		uint32_t actor = 0;
 		uint32_t level = 0;
 		uint32_t param2 = 0;
+		// SaveFile: transfer (subject), file index (chunk) of count (chunks), file size (total),
+		// offset (serial), file name (resource), the bytes (payload); SaveReady: transfer
+		// (subject), action (kind), the folder (text), the master script (resource), the
+		// folder's file count (chunks) and bytes (total)
 		// Detail
 		uint32_t subject = 0;
 		uint32_t version = 0;

@@ -365,6 +365,30 @@ namespace Valhalla {
 					r.Skip(n);
 					break;
 				}
+			case EventType::SaveFile:
+				{
+					uint16_t index = 0;
+					uint16_t count = 0;
+					std::string name;
+					if (!r.U32(event.subject) || !r.U16(index) || !r.U16(count) || !r.U32(event.total) || !r.U32(event.serial)) return false;
+					if (!r.Text(name, true)) return false;
+					if (count == 0 || count > MaxSaveFiles || index >= count || name.empty() || name.size() > MaxSaveNameSize) return false;
+					if (event.total > MaxSaveTransfer || event.serial > event.total) return false;
+					const size_t n = r.Left();
+					if (n > SaveChunkPayload || n > event.total - event.serial) return false;
+					event.chunk = index;
+					event.chunks = count;
+					event.resource = std::move(name);
+					event.payload.assign(r.Here(), r.Here() + n);
+					r.Skip(n);
+					break;
+				}
+			case EventType::SaveReady:
+				if (!r.U32(event.subject) || !r.U8(event.kind) || !r.Text(event.text, true) || !r.Text(event.resource, true)) return false;
+				if (!r.U16(event.chunks) || !r.U32(event.total)) return false;
+				if (event.kind < uint8_t(SaveAction::Join) || event.kind > uint8_t(SaveAction::Saved)) return false;
+				if (event.text.empty() || event.text.size() > MaxSaveFolderName || event.chunks > MaxSaveFiles || event.total > MaxSaveTransfer) return false;
+				break;
 			default:
 				return false;
 		}

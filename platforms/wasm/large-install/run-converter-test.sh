@@ -24,7 +24,9 @@
 #      into a copy (files added to and changed in override/, one deleted, dialog.tlk changed,
 #      WeiDU's own files beside the game), layered on the split game: only GemRB's files are in
 #      the layer, it plays, it is the same rune twice, and a whiteout reaches GemRB (a layer
-#      deleting the start area's override/ar0100.tis changes how the game starts).
+#      deleting the start area's override/ar0100.tis changes how the game starts);
+#   6. saves (run-save-test.sh): GemRB saves into the session's save layer and loads from it,
+#      the client gets the save, and a load plays on as a session started from that save.
 #
 # Environment: VALHALLA (the CLI, required), FRAMES (default 60), KEEP (keep the files there).
 set -euo pipefail
@@ -188,6 +190,15 @@ if grep -q "server start failed" "$WORK/run-mod-wh.log" || [ "$(state "$WORK/run
 	echo "a whiteout reaches GemRB: $(grep -m1 -i 'ar0100\|server start failed' "$WORK/run-mod-wh.log" | cut -c1-110)"
 else
 	fail "deleting override/ar0100.tis in a layer changed nothing"
+fi
+
+echo "== 6. saves in a session (run-save-test.sh on the split game)"
+saveAt="$FRAMES"
+if VALHALLA="$VALHALLA" FRAMES=$((FRAMES * 2)) SAVE_AT="$saveAt" "$HERE/run-save-test.sh" "$WORK/split-a-data.rune" "$WORK/save-test" > "$WORK/save-test.log" 2>&1; then
+	sed 's/^/  /' "$WORK/save-test.log"
+else
+	sed 's/^/  /' "$WORK/save-test.log"
+	fail "the save test"
 fi
 
 [ $status = 0 ] && echo "converter test: ok" || echo "converter test: FAILED"

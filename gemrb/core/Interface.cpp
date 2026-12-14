@@ -775,6 +775,14 @@ GameControl* Interface::StartGameControl()
 	return gamectrl;
 }
 
+void Interface::StopGameControl()
+{
+	if (!gamectrl) return;
+	gamectrl->RemoveFromSuperview();
+	delete gamectrl;
+	gamectrl = nullptr;
+}
+
 /* handle main loop events that might destroy or create windows
 thus cannot be called from DrawWindows directly
 these events are pending until conditions are right
@@ -2731,6 +2739,8 @@ bool Interface::TryLoadGame(Holder<SaveGame> sg, GAMVersion verOverride)
 			wmpStr1 = gamedata->GetResourceStream(WorldMapName[0], IE_WMP_CLASS_ID, true);
 		} else {
 			wmpStr1 = sg->GetWmap(0);
+			// a save made without a world map (SaveGameIterator's DoSaveGame): the game's own
+			if (!wmpStr1) wmpStr1 = gamedata->GetResourceStream(WorldMapName[0], IE_WMP_CLASS_ID);
 		}
 
 		if (!WorldMapName[1].IsEmpty()) { // TODO: ee
