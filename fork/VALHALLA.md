@@ -316,7 +316,14 @@ player makes the layer and passes it on to players whose `bg2ee-data.rune` has t
 the mod made from the game's files (a changed `dialog.tlk`, patched creatures), so treat it like the game. Tested on the synthetic install (files added, changed and deleted in `override/`, a changed
 `dialog.tlk`, WeiDU's files beside it: exactly 1 + 2 + 1 entries, the same rune twice, the modded game plays, a
 whiteout reaches GemRB) and on the real install (a new 2DA and a changed `dialog.tlk`: 2 files). The real bg5e
-install has not been layered yet.
+install (BG2:EE 2.7.3, WeiDU 251, components 5, 0, 10 ... 70): 700 files added to `override` and `dialog.tlk`
+changed, a 16 MB rune; two installs into two copies gave byte-identical runes; `valhalla run` of a save layer on it
+plays the save and opens the mod's background menu. Whether the 5e rules take effect on that data is checked natively by
+`Test_gemrb_core --gtest_filter='Bg5eRealData*'` with `GEMRB_TEST_BG5E` (the modded game folder) and
+`GEMRB_TEST_BG5E_SAVE` (a save slot): the session server starts from the save as `valhalla_server_init` does and runs
+900 ticks; checked are the 5e switches and class rows, the mod's tables over the game's, native 5e saves, spontaneous
+casting, the multiclass rules, Short Rest and the cantrips granted once by the global script, and the background menu
+opening 18 game seconds in. Skipped without the variables; run on their own, like `SessionRealData*`.
 
 ### Seats
 
