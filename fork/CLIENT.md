@@ -846,3 +846,14 @@ Efficiency taken in M5, all keeping the pixels the same:
   yet.
 Not taken yet (the next wins, in order): caching the area's tiles composed with their lighting, skipping fully
 fogged tiles, and caching the message window's text layout across frames.
+
+**BG2:EE (real data).** The steady frame is ≈ 3.1 ms in wasm under `valhalla check` and 2–6 ms natively from
+1366×768 to 1920×1080 (fork/VALHALLA.md, "On the real game"); the 50 ms that `valhalla check` reports is the
+game's start in its first render, and `valhalla run --hashes` hashes each client's memory every frame. A
+callgrind profile of the steady frame at 1920×1080 (two runs, 240 and 480 renders, subtracted) puts ≈ 22.5 M
+instructions in a frame, mostly in full-screen passes: composing the game buffer into the screen
+(`ComposeOpaque`), the fog's rectangles (`FillShaded`), the tile and sprite blits, the GUI windows'
+composition (`ComposeBlended`). Tile caching would not remove those passes; drawing the game window straight
+into the screen and skipping tiles under opaque fog would, and are the next wins if a slower device needs them.
+Valhalla's optional GPU path (`webgpu-optional`) would move the composition and scaling to the GPU; it is not
+needed at these frame times.

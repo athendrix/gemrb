@@ -83,7 +83,7 @@ valhalla check demo-rom.hall                       # server replay and rollback,
 valhalla run demo-rom.hall --size 1280x720 --frames 120 --screenshot shot.png --tap 60:620,20 --audio out.wav
 ```
 
-`--tap` takes safe-area units (the manifest's `logical_size`, 640×480). `valhalla run` renders the clients (where GemRB's
+`--tap` takes safe-area units (the manifest's `logical_size`: 640×480 for the demo, 1024×768 for the BG2:EE ROM), measured on the presented frame, so a tap lands on the same GUI spot at every `--size`. `valhalla run` renders the clients (where GemRB's
 frame, and so its GUI, runs) only every tick with `--hashes FILE`, otherwise once at the end for
 `--screenshot`: script a GUI that must react between taps with `--hashes`. For example, a new demo, its
 chapter screen closed with Done, then a tap to walk:

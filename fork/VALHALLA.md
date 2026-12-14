@@ -306,6 +306,21 @@ behind a new `chitin.key`. Then:
 | `valhalla check` on the bound ROM | server replay and rollback PASS; 103 µs per server tick, 26 MiB server memory, snapshot 0.2 ms |
 | GemRB start with `GameType = bg2ee` on the extracted BG2:EE 2DA/IDS/CRE/ITM/SPL/EFF (10 492 files in `override/`, an empty KEY and TLK), native and wasm | the engine initialises; it stops, as expected, at the missing `baldur.gam` |
 
+### On the real game (BG2:EE 2.7.3, GOG, unmodded; a save at the game's start, AR0602)
+
+Bound as above (chitin.key, data/, lang/en_US, music: a 2.4 GB `game.hall`), `valhalla` at 562661d:
+
+| | result |
+|---|---|
+| `valhalla check` | server replay and rollback PASS; server tick 0.95 ms, server memory 133 MiB, snapshot 0.8 ms; client update 36 µs; "client render" 53.7 ms: `check` renders 60 times only after its updates, so the first render, which starts the GUI and loads the save (≈ 3 s), is in that mean. With `ValhallaBenchRenders = 11` it is 85.1 ms, so the steady frame is (85.1 − 53.7) / 10 ≈ 3.1 ms in wasm |
+| `valhalla run --size 1280x720 --frames 60` | without hashes 1.0 ms per frame (no renders); `--frame-hashes` 50 ms per frame (a render every frame, the start in the first); `--hashes` 372 ms per frame: it hashes each client's whole memory (≈ 240 MiB) every frame. None of these is the frame time a player sees |
+| screen and pointers | the screen follows the display (1365×768 for a 1280×720 view in `run`'s grid); a `--tap` on the inventory button opens the inventory, 864×710, inside the screen |
+| native client host (`gemrb-valhalla-client-host`, the same exports), steady render | 2.0–2.9 ms at 1366×768, 4.9–6.0 ms at 1920×1080 (median–mean); per frame the full-screen passes dominate (composing the game buffer and the GUI into the screen, the fog's rectangles, the tile blits), about 11 instructions per pixel |
+
+Imoen's "all white" look in the user's save is her Stoneskin (SPWI408, in the save): GemRB draws stoneskin
+with gradient 14 (light grey) on every colour, as the original does; the server's colour stats in the view are
+all 14, and the portrait shows the stoneskin icon.
+
 ### Not tested without the game
 
 Loading a real BG2:EE save (EE `.gam`/`.sav`, ToB master script), the bg2 GUI scripts in the client
