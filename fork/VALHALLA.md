@@ -206,69 +206,173 @@ copy; `valhalla check` replays and rolls back the server with it.
 
 The cache directory GemRB extracts BIF members and area saves into must be **guest memory** (an in-memory
 file table like the SDL layer's save filesystem) so snapshots and rollback cover it; WASI writes to a host
-directory would escape them. Saves (multi-file folders) would go the same way and be exported through
-`save_write`; host-owned saves are request #10.
+directory would escape them. Saves: since Valhalla's §28.3/§28.6 a session server's WASI writes go to its
+save layer (in memory, in snapshots, covered by the state hashes, kept by the host), which is where GemRB's
+saves now go ("Saves" below); `save_write` is not importable by servers.
 
 ## A real game (BG2:EE)
 
-**Status:** the recipe, the server and client paths and the I/O are built and tested with a synthetic install
-(the demo packed into BIFs, below) and with GemRB's start-up on the real BG2:EE tables; **nothing has run on a
-real BG2:EE install yet** (none is available here). The user guide is
+**Status:** the converter, the data layer and a session started from a save were run on a real BG2:EE
+install (GOG, patch 2.7.3, unmodded, 2338 files, 3.7 GB) and save; the user played a real save in netplay
+with the earlier bound ROM (0 desyncs). Mods as layers, saves inside a session and the converter's refusals are
+tested on the synthetic install (`large-install/run-converter-test.sh`, below). The user guide is
 `baldurs-gate-5e/docs/testing/valhalla-bg2ee-fedora.md`.
 
-### The ROM: an engine with the game folder bound to it
+### Packaging: runes and layers (Valhalla SPEC §28.1, §28.8)
 
-`platforms/wasm/valhalla/pack-game-rom.sh BUILD_DIR CPYTHON_DIR GAME_FOLDER SAVE_FOLDER OUT_DIR` makes
+A game is a stack of runes, bottom first; `valhalla run`/`play`/the launcher open the top one and find its
+parents beside it (or with `--layer`), or a `.hall` bundling them (`valhalla rune bundle`):
 
-- `engine.hall`: `valhalla pack` of pack-rom.sh's layout without the game (`GAME_DIR=-`), with
-  `valhalla/game/manifest.toml` (an `[engine]` section, SPEC §23.2), `game/server.cfg` and `game/client.cfg`
-  (`GameType = bg2ee`, `CaseSensitive = 1`, `ImmutableGameData = 1`, the client's `SavePath = /server/saves`),
-  the save copied to `server/saves/<save dir>/<slot>` and `ValhallaLoadSave`/`ValhallaMasterScript` appended to
-  both configs;
-- `game.hall`: `valhalla bind engine.hall GAME_FOLDER`: the game folder, unmodified, under `server/game` (the
-  server sees only `server/`, SPEC §19.2; clients see the whole ROM, so both read one copy). Bound files are
-  stored uncompressed, files over 4 MiB as 64 KiB chunks with Merkle hashes (SPEC §3.4); ROMs over 256 MiB are
-  read on demand, so only the chunks GemRB touches are read and verified. A corrupted chunk fails the read.
+| rune | made by | holds | shareable |
+|---|---|---|---|
+| `bg2ee-converter.rune` | `valhalla/pack-converter.sh BUILD CPYTHON OUT.rune` | `convert.wasm` and the engine: `server.wasm`, `client.wasm`, GemRB's GUI scripts and data (`server/gemrb`), CPython's library subset (`python/`), the configs and the game's manifest | yes (GPL; no game data) |
+| `bg2ee.rune` (base) | `valhalla convert bg2ee-converter.rune GAME/chitin.key GAME/engine.lua GAME/lang/en_US GAME/music GAME/scripts -o bg2ee.rune` | the engine and the game's small files under `server/game` (lower case), `GameLanguagePath` appended to both configs, `[converted]` with the converter's and the inputs' hashes | no (closed: the player's game) |
+| `bg2ee-data.rune` | `valhalla/make-data-layer.sh GAME bg2ee.rune bg2ee-data.rune` (`valhalla rune build --parent`) | `data/` as it is, under `server/game/data` | no |
+| `bg5e.rune` (optional) | `make-mod-layer.py` + `valhalla rune build --parent bg2ee-data.rune` ("Mods") | what the mod changed: added and changed files, whiteouts | no |
+| `bg2ee-save.rune` (optional) | `valhalla/make-save-layer.sh SAVE PARENT.rune OUT.rune`, `PLAYERS=N` | a save under `server/game/save/<slot>` to start from, and `server/game/valhalla.cfg` with `ValhallaSeats = N` | no |
 
-`[engine]`: `mount = "server/game"`, `require = ["chitin.key"]` (a wrong folder is refused at once),
-`max_files = 150000`, `max_total_bytes` = 32 GiB, `max_file_bytes` = 4 GiB (a BG2:EE install is ~3 GB in
-~20 000 files; the largest are BIFs and movies of a few hundred MB), `overridable = ["players", "memory_mb"]` with
-`[engine.max] players = 6, memory_mb = 4096`; `memory_max_mb = 1024` by default (each module; the demo client
-needs 55 MiB, the server 26 MiB; a real game's areas and EE textures need more: not measured yet).
-`PLAYERS` and `MEMORY_MB` pass `--players`/`--memory-mb` to bind.
+Why two runes for the game: a converter's input is at most 2 GiB (65 536 files, 1 GiB each), and BG2:EE 2.7.3's
+`data/` alone is 2 183 812 084 bytes. The converter checks the install and takes what is small; `data/` goes on top
+as a layer built by `valhalla rune build`, which has no such cap (files over 4 MiB are stored as 64 KiB chunks read
+on demand). A game under 2 GiB converts whole (`valhalla convert CONV GAME -o game.rune`). Measured on the real
+install: the converter rune 22 MB; the base 234 MB in about 1 s; the data layer 2.19 GB (192 files) in 6 s; both
+rebuilt byte for byte (`valhalla convert --verify`, `valhalla rune build --verify`).
 
-**Letter case.** `bind` refuses names that differ only in case (lowercase + NFC), also folders (SPEC §23.5).
-A stock install made on Windows, or by a Windows installer under Wine (the user's GOG copy), cannot contain
-such a pair: Windows treats the two names as one file. For the native Linux and macOS builds it isn't known (the
-extracted files available here can't tell: they come out of the BIFs). A Linux copy that
-mods were installed into (WeiDU writing `override/FOO.ITM` next to `override/foo.itm`) can; pack-game-rom.sh
-lists every such pair before binding. What to tell the user: the engine looks names up case-insensitively, so of
-each pair only one was ever used; keep the newer file (the one the mod installed) and delete the other, then
-bind again. Windows-invalid names, symlinks and special files are refused by bind the same way.
+**The same game for everyone.** The base rune is a pure function of the converter rune's bytes and the input files
+(Valhalla records `[converted] converter=<hash> inputs=<hash>`; the inputs hash covers each input's path, size and
+SHA-256), and the data layer of the base and `data/`. So family members who each convert their own copy with the
+**same converter rune file** (the host builds it and passes it on: rebuilding it elsewhere gives other bytes) and the
+same five inputs get byte-identical runes and the same build hash: netplay works without sharing game files. A copy
+whose files differ (another patch level, a Steam build if its files differ, a modded `override/`) is another game;
+`valhalla info` shows the build hash to compare.
 
-### Starting a session from a save
+The other packagings stay: `pack-game-rom.sh BUILD CPYTHON GAME OUT [SAVE]` binds a folder as it is to an engine rune
+(`pack-engine.sh`: an `[engine]` section with `mount = "server/game"`, `require = ["chitin.key"]`, `players` and
+`memory_mb` overridable) and bundles `OUT/game.hall`; any install works, but two copies are one game only if every
+file matches. Valhalla checks every rune on a bound engine against its `[engine]` section (each must hold a
+`chitin.key`), so there the save and the seats (`PLAYERS`) go into the game rune itself, not into runes of their
+own. `pack-rom.sh` makes the demo the same way (`demo.hall`: an engine rune and the demo as a rune on it);
+`valhalla check` passes on it (server replay and rollback).
 
-There is no character generation in a session: the server loads a save.
+### The converter (`valhalla/converter/convert.c`)
 
-- **Server:** `Server::StartEngine` reads `ValhallaLoadSave` (a slot folder, e.g.
-  `/server/saves/save/000000001-Quick-Save`) and `ValhallaMasterScript`; it sets `core->GlobalScript` and the
-  world maps as the start screen would, then `SimHarness::LoadSaveFolder` (`SaveGameIterator::OpenFolder`,
-  `Interface::TryLoadGame`, `Interface::EnterGame`), starts the GameControl and unpauses (the loading screen
-  closes as the session starts). Without `ValhallaLoadSave` it loads the demo as before.
-- **Client:** the same keys in `client/gemrb.cfg` make `valhalla_init` set three tokens (`ValhallaSave`,
-  `ValhallaSaveDir`, `ValhallaMasterScript`) and run `GUIScripts/ValhallaJoin.py` instead of `Start.py`:
-  it sets the master script, `oldgame` and `PlayMode` (bg2's `Start2.LoadSingle`) and the `SaveDir` token,
-  finds the slot among `GemRB.GetSaveGames()` (the ROM's `server/saves`), and does what `GUILOAD.LoadGamePress`
-  does: `LoadScreen.StartLoadScreen()`, `GemRB.LoadGame()`, `GemRB.EnterGame()`. The client's GUI is then the
-  game's own (`GUIScripts/bg2` for `bg2ee`), and `ValhallaPlay::GameEntered` makes that game the mirror of the
-  server's. If the slot is missing it logs that and shows the start screen.
-- **Seats and party members:** `Server::AssignOwners()` gives party slot `i` to seat `i mod seats` when the
-  member first appears, where `seats` is Valhalla's `player_count()`: the ROM's `features.max_players`, not the
-  number of people who joined. So a ROM for two people must be bound with `--players 2` (`PLAYERS=2`): player 1
-  gets party positions 1, 3, 5 (position 1 is the protagonist), player 2 positions 2, 4, 6. With the engine's default of 6 seats
-  and two people, four members would belong to absent seats and nobody could command them. A party smaller
-  than the seats leaves the last seats without members (they watch). Ownership never changes during a
-  session (`SetOwner()` has no command yet).
+A WASI command (C, wasi-sdk, `-Os`, 20 KB) that Valhalla runs in its sandbox (§28.8: the inputs read-only at
+`/in`, the output folder at `/out`, no clock, no network; `memory_mb = 128`). Input is untrusted: every path
+component is checked (no `..`, no separators, no control characters, at most 1000 bytes and 32 levels), at most
+100 000 entries, the KEY at most 32 MiB with at most 4096 BIFs and 4 M resources and every table checked against
+the file's size, the output at most 2150 MiB; nothing is followed out of `/in`, and every name it writes is one it
+built. It:
+
+1. finds `chitin.key` (refused without: "no chitin.key: choose chitin.key, engine.lua and ...");
+2. detects the game: `engine.lua` must name "Baldur's Gate II - Enhanced Edition" (BGEE, IWDEE and PSTEE are
+   refused by name); the classic layout (`dialog.tlk` beside `chitin.key`, no `lang/`) is refused; the KEY must hold
+   BG2's AR0602 area and BALDUR25 script (refused: "this is not Baldur's Gate II");
+3. picks the language folder (`lang/en_US` by default, the only one given otherwise) and its `dialog.tlk`;
+4. checks every archive the KEY names that is in the input (`BIFF`, `BIFC`, `BIF V1.0` signatures): all present, or
+   none (the split: "add the game's data folder on top of this rune as a layer"), never some ("an incomplete copy");
+5. copies what GemRB reads (`chitin.key`, `engine.lua`, the language folder, `override`, `music`, `scripts`,
+   `sounds`, `portraits`, `data` when given) to lower-case paths in sorted order, refusing two names that become one,
+   and leaves out the rest (movies, manuals, `Baldur.exe`, `baldur.ini`, other languages; it lists them);
+6. writes the engine files next to them and appends `GameLanguagePath = lang/<language>` to both configs.
+
+Names that differ only in letter case are refused by Valhalla before the converter runs. A stock install from a
+Windows installer (the GOG one under Wine) cannot hold such a pair; a Linux copy that mods went into can
+(`case-clashes.py GAME` lists them: keep the newer of each pair).
+
+### Mods as layers
+
+WeiDU cannot run inside Valhalla, and a converter sees only the files it is given. So a mod is installed natively
+into a copy of the game, and `make-mod-layer.py VANILLA MODDED OUT` writes, into a folder `valhalla rune build
+--parent` turns into an upper rune, exactly what the installer changed among the files GemRB reads, at the paths the
+game's runes keep them (`--base converted`: lower case under `server/game`, the KEY's BIFs as they are in `data/`;
+`converted-whole`; `bound`), a whiteout `.wh.<name>` for each such file it deleted, and `game.toml` with the modded
+game's name and id (`[layer.set]`: its saves are its own). WeiDU's own files (`weidu.log`, the mod folder,
+backups, setup programs) are left out. Both folders are read as untrusted (no links, bounded counts and sizes,
+names checked). A converted base is generic (no `[engine]`), so an upper rune may replace or delete any game file
+(not the manifest or the code), including `chitin.key` and `dialog.tlk`, which WeiDU mods do change; on a bound
+engine game the layer is limited to the mount.
+
+The bg5e mod (the GemRB target, `baldurs-gate-5e/docs/engine/gemrb-target.md`), on the player's machine:
+
+```sh
+cp -a --reflink=auto "$GAME" ~/bg2ee-5e         # a real copy (WeiDU edits files in place: no hard links)
+# in the mod repository:
+dotnet run --project tools/Bg5e.Generator -- --game-data game-data/bg2ee --out mod/bg5e/generated --engine gemrb
+# copy mod/bg5e and WeiDU as setup-bg5e into ~/bg2ee-5e (the mod's mod/README.md), then:
+(cd ~/bg2ee-5e && ./setup-bg5e --force-install-list 5 0 10 20 30 40 50 60 70)
+make-mod-layer.py "$GAME" ~/bg2ee-5e bg5e-layer --name "Baldur's Gate II: EE + bg5e (GemRB co-op)" --id org.gemrb.bg2ee.bg5e
+valhalla rune build bg5e-layer --parent bg2ee-data.rune -o bg5e.rune
+make-save-layer.sh SAVE bg5e.rune bg5e-save.rune      # a save on top of the mod
+```
+
+The layer holds only what changed, compared by content, not file times. Whether two players who install the same mod
+version with the same components get byte-identical layers depends on WeiDU writing the same bytes each time (not
+checked for bg5e: a component that writes, say, a random roll or a date would differ); the safe way is that one
+player makes the layer and passes it on to players whose `bg2ee-data.rune` has the same build hash. It holds what
+the mod made from the game's files (a changed `dialog.tlk`, patched creatures), so treat it like the game. Tested on the synthetic install (files added, changed and deleted in `override/`, a changed
+`dialog.tlk`, WeiDU's files beside it: exactly 1 + 2 + 1 entries, the same rune twice, the modded game plays, a
+whiteout reaches GemRB) and on the real install (a new 2DA and a changed `dialog.tlk`: 2 files). The real bg5e
+install has not been layered yet.
+
+### Seats
+
+GemRB deals the party out over the seats (`Server::AssignOwners`: party slot `i` to seat `i mod seats`), and the
+seats are Valhalla's `player_count()`, the manifest's `max_players`: 6 for the converted game, which a layer cannot
+change. `ValhallaSeats = N` limits them: the server reads `server/game/valhalla.cfg` after `server/gemrb.cfg`, so
+any upper rune can set it; `PLAYERS=2 make-save-layer.sh ...` writes it (also without a save: `make-save-layer.sh -
+PARENT OUT`). Seats past N get no view and their commands are refused. With the bound engine, `PLAYERS=N
+pack-game-rom.sh ...` writes the same `valhalla.cfg` into the game rune.
+
+### Saves (SPEC §28.3, §28.6)
+
+A session server's save is its writable file layer: files the server writes through WASI land there, reads see the
+layer first, then the runes. GemRB's `SavePath = /server/game`, so its saves are `server/game/save/<slot>` in the
+layer, beside any save runes provide. The client has no layer (`EROFS`) and cannot read the server's.
+
+- **Starting.** `ValhallaLoadSave = auto`: `SaveGameIterator::LatestSaveFolder(SavePath/save)`: the folder named in
+  `save/valhalla-last-save.txt` (written by every save and load in a session) if it is a valid slot, else the save
+  with the largest game time (ties: the later name). `ValhallaMasterScript = auto`: BALDUR25,WORLDM25 for a Throne of
+  Bhaal save (the GAM's expansion field), BALDUR,WORLDMAP otherwise. A real game with no save refuses to start with
+  a message; the demo starts its new game.
+- **Saving and loading are session commands.** In a session's client, `GemRB.SaveGame` (the save window, quick
+  save) and `GemRB.LoadGame` (the load window, quick load) don't touch files: they send `CommandVerb::SaveGame`
+  (quick: savegame.2da's slot; named: the name and the SaveID it replaces) or `CommandVerb::LoadGame` (the folder
+  name) through `PresentationClient::SendSessionCommand`, from any seat. `CheckPeerCommand` refuses paths,
+  separators, control characters, a leading dot and over-long names. `Server::SimTick` takes them out of the queue
+  and runs them after the tick, in order, at most 4 per tick: every replica saves and loads at the same tick.
+  Saving is `SaveGameIterator::CreateSaveGame` as in a local game (it changes nothing in the simulation:
+  `Test_SimulationSave`), without `PruneQuickSave` (Valhalla cannot rename folders). Loading does what a session's
+  start does (`Server::LoadNow`: the master script, a new GameControl, `SimHarness::LoadSaveFolder`, unpaused,
+  deterministic with the session's seed, `Server::Start`), keeping the session's tick count. A refused save or load
+  (a cutscene, dialogue, store, combat; no such folder) is a `CommandRejected` event to that seat.
+- **The save channel.** The server sends each savegame folder it writes (`SaveAction::Saved`) or plays from
+  (`SaveAction::Join`: the start save to each seat as it becomes active, a loaded one to all) as `SaveFile` events
+  (event type 33: transfer, file index and count, file size, offset, name, ≤ 937 bytes of payload) and a
+  `SaveReady` (34: the folder, the master script, the file count and size), at most 256 per tick after the tick's
+  own events. The client (`SaveReceiver` in `ValhallaClientExports.cpp`, untrusted input: at most 64 MiB and 512
+  files per folder, names checked, chunks in order or the transfer is dropped) keeps the folder in memory
+  (`SaveGameIterator::RegisterMemoryFolder`, at its server path: the load and save windows list it; at most 64) and
+  for `Join` loads it through `ValhallaJoin.py` (`GemRB.LoadGame(save, 0, 1)`: local), unless it is the save it
+  already loaded from its own runes (same name and bytes). A 250 KB BG2:EE save is about 270 events, one or two ticks.
+- **Who keeps it.** Valhalla's host owns the session's save (§28.6): the layer travels in the join snapshot, state
+  hashes cover it, and at the end only the host writes it to its save folder (`saves/<game identity>/files/`; the
+  launcher, with `valhalla saves list GAME` to see it). `valhalla run` keeps it in memory; a new session of the same
+  game starts from the newest save there.
+- **Tests:** `Test_gemrb_core --gtest_filter=ValhallaServerTest.SavesAndLoads*` (refused names; a seat's save is
+  written and the seats receive exactly the files on disk; a missing folder is refused with an event; two loads of
+  one save play on with equal hashes) and `large-install/run-save-test.sh` under `valhalla run` (the test hooks
+  `ValhallaTestSave`, `ValhallaTestLoad` and `ValhallaLogHashEvery` in a `valhalla.cfg` layer). It runs a session three
+  times: A plays on; B saves and loads that save at tick T; C saves at T and loads it at T + 20. Checked: the save is
+  written and loaded at T, the client receives it and loads it (it then mirrors the loaded game), A and B agree up to
+  T, and after their loads B and C play alike tick for tick (a load does not depend on what came before it), as a
+  replica joining from that save would. A and B differ after T: GemRB's save format does not hold all of the running
+  state (actions in progress, timers, the RNG's position; CLIENT.md's save/load results), so a reload is a new start
+  from the save, not a continuation. Results, synthetic install (60 ticks, save at 60): A = B on ticks 1..59, B = C on
+  the 40 ticks after the loads. Real BG2:EE 2.7.3 and a real save (200 ticks, save at 100, the save 6 files, 130 KB):
+  written and loaded at tick 100, the client received and loaded it, A = B on 1..99, B = C on the 80 ticks after.
+- **Logging.** The host keeps 64 log lines per call; the server gives the engine's messages at most 48 of them per
+  call (and says how many it dropped), so its own lines (saves, loads, hashes) are never lost behind a burst of
+  missing-resource warnings (a real save's load logs hundreds).
 
 ### Resource I/O for a large install
 
@@ -321,16 +425,17 @@ Imoen's "all white" look in the user's save is her Stoneskin (SPWI408, in the sa
 with gradient 14 (light grey) on every colour, as the original does; the server's colour stats in the view are
 all 14, and the portrait shows the stoneskin icon.
 
-### Not tested without the game
+### Not tested without the real thing
 
-Loading a real BG2:EE save (EE `.gam`/`.sav`, ToB master script), the bg2 GUI scripts in the client
-(`ValhallaJoin.py` → `LoadScreen` → `GUIWORLD` with controller mode), the EE's PVRZ textures, fonts and music in
-the client module, memory use of real areas (whether 1024 MiB per module is enough), read latency of chunks on a
-real disk, and the time to bind 3 GB.
+On the real install (above), headless only: converting, the data layer, starting from a save, saving and loading in a
+session. Not yet: the launcher with the layered game (the menus' save and load, its "Convert files…", whether the
+next session continues from the save the launcher kept), the bg5e mod as a layer, two machines with saves (the save
+channel to a joiner, a joiner's replica after a load), a Windows family member's data layer, memory use of a long
+session (whether 1024 MiB per module is enough), and the save layer's 256 MiB quota over many saves.
 
 ## Tests and measurements
 
-- `Test_gemrb_core --gtest_filter='Valhalla*'` (11 tests): views list the demo's actors with the right
+- `Test_gemrb_core --gtest_filter='Valhalla*'` (17 tests; saving and loading: "Saves" above): views list the demo's actors with the right
   positions, HP and ownership; two seats' commands apply in (seat, sequence) order whatever their arrival order
   and forged seat, tick and sequence fields; foreign actors, nobody's creatures, missing actors, other seats'
   party slots, batches hiding any of these, forbidden script actions, object references, unknown seats,
@@ -400,8 +505,8 @@ cache have to answer. Details: `platforms/wasm/README.md`.
 
 - Starting a **new** real game in a session (chargen, the start-of-game scripts); a session starts from a save
   (`ValhallaLoadSave`, above) or the demo.
-- Seats follow `player_count()` (the ROM's player slots), not who joined: members of absent seats can't be
-  commanded until ownership can change by command.
+- Seats follow `player_count()` (the ROM's player slots) or `ValhallaSeats` ("Seats"), not who joined: members
+  of absent seats can't be commanded until ownership can change by command.
 - A cache in guest memory, and dropping pointer-keyed or address-dependent state from anything a snapshot
   restore could disturb (the S4 risks list).
 - ~~The client module~~ (CLIENT.md M5: `client.wasm` with the GUI, video, input, audio); in the view: equipment appearance, visual effects, area animations; deltas.

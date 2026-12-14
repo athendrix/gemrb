@@ -224,6 +224,20 @@ enum class CommandVerb : uint8_t {
 	 */
 	DismissTextScreen = 45,
 
+	// --- session saves (fork/VALHALLA.md, "Saves") -------------------------------------------
+	// Not applied by the game: a session's server (Valhalla::Server) takes them out of the
+	// queue and runs them between ticks, at the tick they are for, so every replica saves and
+	// loads at the same point. A local game saves and loads directly (GUIScript).
+
+	/**
+	 * Save the game into the server's save folder: ints[0] = 1 a quick save to savegame.2da's
+	 * slot ints[1] (GUISAVE.QuickSavePressed: 1, Throne of Bhaal 4); ints[0] = 0 a named save,
+	 * text its name, replacing the save whose SaveID is ints[1] (0: a new one). Any seat.
+	 */
+	SaveGame = 46,
+	/** Load the save folder text (its folder name, e.g. 000000001-Quick-Save) for everyone. Any seat. */
+	LoadGame = 47,
+
 	Count
 };
 

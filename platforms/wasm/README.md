@@ -71,12 +71,13 @@ used) is there; without it the module works, a little slower. The C libraries ar
 `-mllvm -wasm-enable-sjlj` (libpng's and FreeType's `setjmp` error handling over wasm exceptions, linked with
 `-lsetjmp`) and `-msimd128` (Valhalla allows `simd128`, not relaxed SIMD).
 
-`pack-rom.sh` makes the ROM folder (`manifest.toml` and both modules at the top; everything both modules read
-under `server/`, since a server module sees only that part of the ROM: `server/game` the game,
-`server/gemrb` GemRB's GUI scripts, override and unhardcoded data; `client/gemrb.cfg`; `python/` the stdlib
-subset listed in `valhalla/stdlib.txt`, precompiled) and, with `VALHALLA` set to the CLI, binds it into
-`demo-rom.hall`. The CLI was built from the read-only Valhalla clone into a separate target directory
-(`cargo build --release --target-dir ...`), leaving the clone untouched. Then:
+`pack-rom.sh BUILD CPYTHON OUT` makes the game as Valhalla runes (its SPEC §28.1 layers): `OUT/engine.rune`
+(`pack-engine.sh`: `manifest.toml` and both modules at the top; under `server/` everything both modules read, since a
+server module sees only that part: `server/gemrb` GemRB's GUI scripts, override and unhardcoded data,
+`server/gemrb.cfg`; `client/gemrb.cfg`; `python/` the stdlib subset listed in `valhalla/stdlib.txt`, precompiled),
+`OUT/demo.rune` (the demo under `server/game`, an upper rune on the engine) and `OUT.hall`, both bundled. The CLI was
+built from the read-only Valhalla clone into a separate target directory (`cargo build --release --target-dir ...`),
+leaving the clone untouched. Then:
 
 ```sh
 valhalla check demo-rom.hall                       # server replay and rollback, timings
@@ -92,24 +93,34 @@ chapter screen closed with Done, then a tap to walk:
 
 Sizes and times for the demo are in fork/CLIENT.md (Measurements).
 
-## A real game's ROM (BG2:EE): an engine ROM and the game folder bound to it
+## A real game (BG2:EE): a converter rune, the player's files as layers
 
-A real install is too large to copy into a ROM folder: `pack-game-rom.sh` packs an *engine* ROM (the modules,
-GemRB's data, CPython's library, the configs and one save) and binds the unmodified game folder to it with
-`valhalla bind`, which stores files over 4 MiB as 64 KiB chunks that Valhalla reads on demand (fork/VALHALLA.md,
-"A real game"):
+The player's own install becomes the game through a converter rune (Valhalla SPEC §28.8; fork/VALHALLA.md, "A real
+game", has the design, the checks and the measurements; the user's guide is the mod repository's
+`docs/testing/valhalla-bg2ee-fedora.md`):
 
 ```sh
-VALHALLA=path/to/valhalla PLAYERS=2 platforms/wasm/valhalla/pack-game-rom.sh ../build-wasm ../build-cpython \
-	"path/to/Baldur's Gate II Enhanced Edition" "path/to/save/000000001-Quick-Save" bg2ee-rom
-valhalla run bg2ee-rom/game.hall --players 2 --frames 600 --screenshot shot.png
+V=platforms/wasm/valhalla
+VALHALLA=path/to/valhalla $V/pack-converter.sh ../build-wasm ../build-cpython bg2ee-converter.rune
+valhalla convert bg2ee-converter.rune "$GAME/chitin.key" "$GAME/engine.lua" "$GAME/lang/en_US" "$GAME/music" "$GAME/scripts" -o bg2ee.rune
+$V/make-data-layer.sh "$GAME" bg2ee.rune bg2ee-data.rune             # data/ (over the converter's 2 GiB of input)
+PLAYERS=2 $V/make-save-layer.sh "$SAVE" bg2ee-data.rune bg2ee-2p.rune # a save to start from, the seats
+valhalla run bg2ee-2p.rune --players 2 --frames 600 --screenshot shot.png
 ```
 
-`MASTER_SCRIPT=BALDUR25,WORLDM25` for a Throne of Bhaal save; `GAME_TYPE` (default `bg2ee`), `NAME`,
-`MEMORY_MB`, `EXTRA_SERVER_CFG`/`EXTRA_CLIENT_CFG` (e.g. `ValhallaIOStats = 1`: the server logs what it read
-from the archives). `PLAYERS` must be the number of people: party members go round-robin over the ROM's
-player slots. `bg2ee-rom/engine.hall` holds the save and `game.hall` the game: keep both private. The
-step-by-step guide for a user is in the mod repository, `docs/testing/valhalla-bg2ee-fedora.md`.
+`pack-converter.sh` builds `converter/convert.c` (a WASI command) and puts it with the engine (`stage-engine.sh`,
+`game/manifest.toml`, `game/server.cfg`, `game/client.cfg`) into one rune; it holds no game data. `valhalla convert`
+runs it in Valhalla's sandbox: it checks the install (a `chitin.key`, BG2:EE by `engine.lua` and the KEY, not the
+classic layout, the archives all there or none) and writes the engine and the game's small files into the base rune;
+the same converter rune and the same files give the same rune on every machine (`--verify`). `make-mod-layer.py
+VANILLA MODDED OUT` turns a WeiDU install into a copy of the game into an upper rune (added and changed files,
+whiteouts for deleted ones). `valhalla run` finds the parent runes next to the top one (or `--layer DIR`).
+GemRB's saves in a session go to the server's save layer (fork/VALHALLA.md, "Saves").
+
+`pack-game-rom.sh BUILD CPYTHON GAME OUT [SAVE]` is the other way: the folder as it is on an engine rune with an
+`[engine]` section (`pack-engine.sh`), bundled into `OUT/game.hall` (with `SAVE` and `PLAYERS` inside the game rune);
+two copies are then one game only if every file matches. `GAME_TYPE` (default `bg2ee`), `NAME`, `ID`, `MEMORY_MB`,
+`EXTRA_SERVER_CFG`/`EXTRA_CLIENT_CFG` (e.g. `ValhallaIOStats = 1`: the server logs what it read from the archives).
 
 `gemrb-valhalla-smoke --play N` runs whatever game the `-s` settings name (e.g. `ValhallaLoadSave`) through the
 server exports for N ticks without the golden scenarios, checking every view: a quick check of a real save under
@@ -122,10 +133,19 @@ VALHALLA=path/to/valhalla CPYTHON=../build-cpython platforms/wasm/large-install/
 ```
 
 packs the demo into a plain BIF over the chunking threshold, a BIFC and a zlib BIF behind a `chitin.key`
-(`make-bif-install.py`), runs the golden scenarios on it natively and in wasm, then binds it and the loose demo
-to the engine ROM and plays both from a save under `valhalla run`: the game state hashes must agree and the
+(`make-bif-install.py`), runs the golden scenarios on it natively and in wasm, then packs it and the loose demo
+with `pack-game-rom.sh` and plays both from a save under `valhalla run`: the game state hashes must agree and the
 server must have read only part of the archives (49 of 147 chunks). Without `VALHALLA` or the wasm build it
 runs the parts it can; ctest runs the native part (`gemrb-sim-large-install`).
+
+**The converter test** (no game needed): `VALHALLA=path/to/valhalla large-install/run-converter-test.sh ../build-wasm
+../build-cpython` makes a BG2:EE-shaped install of the demo (`make-bif-install.py --bg2ee`) and checks the converter
+on it: two copies convert to the same runes, the split game (base plus data layer) plays like the demo ROM and passes
+`valhalla check`, what it refuses (no KEY, another game, the classic layout, missing or damaged archives, a KEY naming
+a path out of the game, names differing in case), a synthetic mod as a layer (with a whiteout), and saving and loading
+in a session (`large-install/run-save-test.sh GAME.rune WORK`, which also runs on a real converted game).
+
+
 
 ## What the wasm build needs
 

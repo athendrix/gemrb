@@ -21,6 +21,7 @@
 #include "MusicMgr.h"
 #include "Palette.h"
 #include "PalettedImageMgr.h"
+#include "PresentationClient.h"
 #include "PythonCallbacks.h"
 #include "PythonConversions.h"
 #include "PythonErrors.h"
@@ -395,16 +396,19 @@ static PyObject* GemRB_GetGameString(PyObject*, PyObject* args)
 PyDoc_STRVAR(GemRB_LoadGame__doc,
 	     "===== LoadGame =====\n\
 \n\
-**Prototype:** GemRB.LoadGame (index[, version])\n\
+**Prototype:** GemRB.LoadGame (index[, version, local])\n\
 \n\
 **Description:**\n\
 Loads a saved game. This must be done before party creation. \n\
 You must set the variable called PlayMode before loading a game (see SetVar). \n\
 The game won't be loaded before the current GUIScript function returns!\n\
+In a session's client the server loads it for everyone (a command) and sends it \n\
+back; local = 1 loads it in this client only (ValhallaJoin.py).\n\
 \n\
 **Parameters:**\n\
   * index - the saved game's index, -1 means new game.\n\
   * version - optional version to override some buggy default savegame versions\n\
+  * local - 1: never send it to a session's server\n\
   * PlayMode (variable) - 0 (single player), 1 (tutorial), 2 (multi player)\n\
 \n\
 **Return value:** N/A\n\
@@ -417,12 +421,28 @@ The game won't be loaded before the current GUIScript function returns!\n\
 **See also:** [EnterGame](EnterGame.md), [CreatePlayer](CreatePlayer.md), [SetVar](SetVar.md), [SaveGame](SaveGame.md)\n\
 ");
 
+// a session client asked its server to load a save: the GUI's EnterGame waits for it
+static bool sessionLoadRequested = false;
+
 static PyObject* GemRB_LoadGame(PyObject*, PyObject* args)
 {
 	PyObject* obj = nullptr;
 	int VersionOverride = 0;
-	if (PyArg_ParseTuple(args, "O|i", &obj, &VersionOverride)) {
-		CObject<SaveGame> save(obj);
+	int local = 0;
+	if (PyArg_ParseTuple(args, "O|ii", &obj, &VersionOverride, &local)) {
+		Holder<SaveGame> save = CObject<SaveGame>(obj);
+		PresentationClient* client = core->GetPresentationClient();
+		if (save && !local && client) {
+			// the server owns the saves (fork/VALHALLA.md, "Saves"): it loads this one for every
+			// seat and sends it back, and ValhallaJoin.py loads it here
+			Command cmd(CommandVerb::LoadGame);
+			cmd.text = save->GetSlotName();
+			if (!client->SendSessionCommand(cmd)) {
+				Log(ERROR, "GUIScript", "this session cannot load {}", cmd.text);
+			}
+			sessionLoadRequested = true;
+			Py_RETURN_NONE;
+		}
 		core->SetupLoadGame(save, static_cast<GAMVersion>(VersionOverride));
 		Py_RETURN_NONE;
 	}
@@ -450,6 +470,11 @@ script ends, but a LoadGame() may precede EnterGame() in the same function\n\
 
 static PyObject* GemRB_EnterGame(PyObject*, PyObject* /*args*/)
 {
+	if (sessionLoadRequested) {
+		// nothing loaded here yet: the server's save arrives later (see LoadGame)
+		sessionLoadRequested = false;
+		Py_RETURN_NONE;
+	}
 	core->QuitFlag |= QF_ENTERGAME;
 	Py_RETURN_NONE;
 }
@@ -4504,6 +4529,28 @@ static PyObject* GemRB_SaveGame(PyObject* /*self*/, PyObject* args)
 	}
 
 	GET_GAME();
+
+	if (PresentationClient* client = core->GetPresentationClient()) {
+		// a session client has nothing to write to: its server saves, at the tick the command
+		// is for, into the session's save layer (fork/VALHALLA.md, "Saves")
+		Command cmd(CommandVerb::SaveGame);
+		if (slot == -1) {
+			Holder<SaveGame> save = CObject<SaveGame>(obj);
+			cmd.ints[0] = 0;
+			cmd.ints[1] = save ? save->GetSaveID() : 0;
+			cmd.text = MBStringFromString(PyString_AsStringObj(folder));
+			size_t keep = std::min<size_t>(cmd.text.size(), 64);
+			while (keep > 0 && keep < cmd.text.size() && (uint8_t(cmd.text[keep]) & 0xC0) == 0x80) {
+				--keep; // not inside a character
+			}
+			cmd.text.resize(keep);
+		} else {
+			cmd.ints[0] = 1;
+			cmd.ints[1] = slot;
+		}
+		if (!client->SendSessionCommand(cmd)) return PyLong_FromLong(GEM_ERROR);
+		return PyLong_FromLong(GEM_OK);
+	}
 
 	const auto& sgip = core->GetSaveGameIterator();
 	if (!sgip) {

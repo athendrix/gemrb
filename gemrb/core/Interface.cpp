@@ -681,13 +681,16 @@ Interface::Interface(CoreSettings&& cfg)
 	}
 #endif
 	// dump the potentially changed unhardcoded path to a file that weidu looks at automatically to get our search paths
-	path_t pathString = fmt::format("GemRB_Data_Path = {}", unhardcodedTypePath);
-	strpath = PathJoin(config.GamePath, "gemrb_path.txt");
-	FileStream pathFile;
-	// don't abort if something goes wrong, since it should never happen and it's not critical
-	if (pathFile.Create(strpath)) {
-		pathFile.Write(pathString.c_str(), pathString.length());
-		pathFile.Close();
+	// (not into game data that is not ours to change: a ROM, where it would land in the session's save)
+	if (!config.ImmutableGameData) {
+		path_t pathString = fmt::format("GemRB_Data_Path = {}", unhardcodedTypePath);
+		strpath = PathJoin(config.GamePath, "gemrb_path.txt");
+		FileStream pathFile;
+		// don't abort if something goes wrong, since it should never happen and it's not critical
+		if (pathFile.Create(strpath)) {
+			pathFile.Write(pathString.c_str(), pathString.length());
+			pathFile.Close();
+		}
 	}
 
 	EventMgr::EventCallback ToggleConsole = [this](const Event& e) {
@@ -771,6 +774,14 @@ GameControl* Interface::StartGameControl()
 	}
 
 	return gamectrl;
+}
+
+void Interface::StopGameControl()
+{
+	if (!gamectrl) return;
+	gamectrl->RemoveFromSuperview();
+	delete gamectrl;
+	gamectrl = nullptr;
 }
 
 /* handle main loop events that might destroy or create windows
@@ -2747,6 +2758,8 @@ bool Interface::TryLoadGame(Holder<SaveGame> sg, GAMVersion verOverride)
 			wmpStr1 = gamedata->GetResourceStream(WorldMapName[0], IE_WMP_CLASS_ID, true);
 		} else {
 			wmpStr1 = sg->GetWmap(0);
+			// a save made without a world map (SaveGameIterator's DoSaveGame): the game's own
+			if (!wmpStr1) wmpStr1 = gamedata->GetResourceStream(WorldMapName[0], IE_WMP_CLASS_ID);
 		}
 
 		if (!WorldMapName[1].IsEmpty()) { // TODO: ee

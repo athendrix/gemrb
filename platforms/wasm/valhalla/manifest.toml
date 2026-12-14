@@ -1,5 +1,6 @@
-# The demo game as a Valhalla session ROM (fork/VALHALLA.md, fork/CLIENT.md M5): pack-rom.sh puts
-# this next to the two modules and the game files.
+# The demo game as a Valhalla session ROM (fork/VALHALLA.md, fork/CLIENT.md M5): the manifest of
+# the demo's engine rune (pack-rom.sh: pack-engine.sh with GAME_TYPE=demo), with the demo's files
+# as a layer on it.
 [rom]
 id = "org.gemrb.bg5e.demo"
 name = "GemRB demo (5e co-op)"

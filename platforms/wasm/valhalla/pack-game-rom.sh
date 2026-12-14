@@ -3,108 +3,89 @@
 #
 # SPDX-License-Identifier: GPL-2.0-or-later
 
-# Makes a Valhalla session ROM of a real Infinity Engine game (fork/VALHALLA.md, "A real game"):
-# an engine ROM (GemRB's modules, GUI scripts and data, CPython's library, the configs and the
-# save the session starts from) with the game folder bound to it, unmodified:
+# A real Infinity Engine game as layers (fork/VALHALLA.md, "Packaging"; Valhalla docs/SPEC.md
+# §28.1), without the converter: GemRB's engine rune and the unmodified game folder as a data rune
+# on it (with a savegame to start from, optionally), bundled into one .hall:
 #
-#   pack-game-rom.sh BUILD_DIR CPYTHON_DIR GAME_FOLDER SAVE_FOLDER OUT_DIR
+#   pack-game-rom.sh BUILD_DIR CPYTHON_DIR GAME_FOLDER OUT [SAVE_FOLDER]
 #
-# BUILD_DIR is where build.sh and build-client.sh put the modules, CPYTHON_DIR build-cpython.sh's
-# directory. GAME_FOLDER is the installed game (the folder holding chitin.key), SAVE_FOLDER one
-# of its savegames (a slot folder such as ".../save/000000001-Quick-Save"): there is no character
-# generation in a session, the server starts from this save and every client loads it too.
-# OUT_DIR is made afresh and gets:
+#   OUT/engine.rune   pack-engine.sh (GAME_TYPE, default bg2ee): nothing of the game in it
+#   OUT/game.rune     GAME_FOLDER (the folder holding chitin.key), as it is, under server/game
+#                     (`valhalla rune build --parent OUT/engine.rune`); with SAVE_FOLDER (a slot
+#                     folder such as .../save/000000001-Quick-Save) also that save under
+#                     server/game/save/<slot>, where the session can start from it
+#                     (ValhallaLoadSave = auto: the newest save there and in the session's own
+#                     save layer); with PLAYERS=N also valhalla.cfg with ValhallaSeats = N
+#   OUT/game.hall     the runes bundled: the game to run
 #
-#   engine/        the engine ROM's folder (pack-rom.sh's layout without server/game, plus
-#                  server/saves/<save dir>/<slot>)
-#   engine.hall    that folder packed
-#   game.hall      engine.hall with GAME_FOLDER bound under server/game: the ROM to run
+# The converter (pack-converter.sh) is the other way to the same game: it checks the folder, takes
+# only what GemRB reads and gives everyone with the same release the same rune. This way binds the
+# folder as it is, so two copies are the same game only if every file is the same; it also works
+# for installs too large for the converter's inputs (2 GiB).
 #
-# Both .hall files hold your game's files or your save: keep them to yourself.
+# game.rune and game.hall hold your game's files and your save: keep them to yourself (they are
+# closed for sharing by default).
 #
-# Environment:
-#   VALHALLA       the valhalla CLI (default: valhalla on PATH)
-#   GAME_TYPE      GemRB's game type (default bg2ee)
-#   MASTER_SCRIPT  the global script and world map(s) the start screen would pick for the save:
-#                  BALDUR,WORLDMAP (bg2ee's default: Shadows of Amn) or BALDUR25,WORLDM25 (Throne
-#                  of Bhaal); - for none (other game types' default: the demo has no master script)
-#   EXTRA_SERVER_CFG, EXTRA_CLIENT_CFG
-#                  lines appended to server/gemrb.cfg and client/gemrb.cfg (e.g. ValhallaIOStats = 1)
-#   NAME, PLAYERS, MEMORY_MB
-#                  the bound ROM's name (default "Baldur's Gate II (GemRB co-op)"), seats
-#                  (default the engine's 6) and module memory in MiB (default the engine's 1024)
+# Environment: VALHALLA (the CLI; default valhalla on PATH), PLAYERS (1..16), GAME_TYPE (default bg2ee), NAME and ID
+# (the game's name and rom.id; default "Baldur's Gate II: EE (GemRB co-op, bound)" and
+# org.gemrb.bg2ee: the converter's id, so both share their saves), MEMORY_MB, MANIFEST, SERVER_CFG,
+# CLIENT_CFG (pack-engine.sh's), EXTRA_SERVER_CFG,
+# EXTRA_CLIENT_CFG (lines appended to the engine's configs, e.g. ValhallaIOStats = 1).
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
-usage="usage: pack-game-rom.sh BUILD_DIR CPYTHON_DIR GAME_FOLDER SAVE_FOLDER OUT_DIR"
+usage="usage: pack-game-rom.sh BUILD_DIR CPYTHON_DIR GAME_FOLDER OUT [SAVE_FOLDER]"
 BUILD="${1:?$usage}"
 CPYTHON="${2:?$usage}"
 GAME="${3:?$usage}"
-SAVE="${4:?$usage}"
-OUT="${5:?$usage}"
+OUT="${4:?$usage}"
+SAVE="${5:-}"
 VALHALLA="${VALHALLA:-valhalla}"
 GAME_TYPE="${GAME_TYPE:-bg2ee}"
-if [ -z "${MASTER_SCRIPT:-}" ]; then
-	MASTER_SCRIPT=-
-	[ "$GAME_TYPE" = bg2ee ] && MASTER_SCRIPT=BALDUR,WORLDMAP
-fi
-defaultName="Baldur's Gate II (GemRB co-op)"
+defaultName="Baldur's Gate II: EE (GemRB co-op, bound)" # (a quote inside ${...:-} would be parsed)
 NAME="${NAME:-$defaultName}"
-
+ID="${ID:-org.gemrb.bg2ee}"
+PLAYERS="${PLAYERS:-}"
+if [ -n "$PLAYERS" ] && ! [[ "$PLAYERS" =~ ^([1-9]|1[0-6])$ ]]; then echo "PLAYERS must be 1..16" >&2; exit 1; fi
 command -v "$VALHALLA" > /dev/null || { echo "no valhalla CLI (set VALHALLA)" >&2; exit 1; }
 [ -f "$GAME/chitin.key" ] || { echo "$GAME has no chitin.key: give the game's folder" >&2; exit 1; }
-SAVE="$(cd "$SAVE" && pwd)"
-SLOT="$(basename "$SAVE")"
-SAVE_DIR="$(basename "$(dirname "$SAVE")")"
-[ -n "$(find "$SAVE" -maxdepth 1 -iname '*.gam' -print -quit)" ] || { echo "$SAVE has no .gam: give one save slot's folder" >&2; exit 1; }
-# the names go into the configs and the ROM's paths as they are
-portable="^[A-Za-z0-9 ._'+-]+\$"
-for part in "$SLOT" "$SAVE_DIR"; do
-	if ! [[ "$part" =~ $portable ]] || [[ "$part" == .* ]]; then
-		echo "unsupported save folder name: $part (rename it)" >&2
-		exit 1
-	fi
-done
-case "$MASTER_SCRIPT" in -) ;; *[!A-Za-z0-9_,]*) echo "bad MASTER_SCRIPT: $MASTER_SCRIPT" >&2; exit 1 ;; esac
+if [ -n "$SAVE" ]; then
+	SAVE="$(cd "$SAVE" && pwd)"
+	[ -n "$(find "$SAVE" -maxdepth 1 -iname '*.gam' -print -quit)" ] || { echo "$SAVE has no .gam: give one save slot's folder" >&2; exit 1; }
+	[ -z "$(find "$SAVE" -mindepth 1 -not -type f -print -quit)" ] || { echo "$SAVE holds folders or links: give one save slot's folder" >&2; exit 1; }
+	slot="$(basename "$SAVE")"
+	portable="^[0-9]+-[A-Za-z0-9 ._'+-]+\$"
+	[[ "$slot" =~ $portable ]] || { echo "unsupported save folder name: $slot (GemRB's are like 000000001-Quick-Save)" >&2; exit 1; }
+fi
 
-# Names that differ only in letter case cannot be bound (valhalla bind refuses them, SPEC §23.5):
-# say which before the long part
-python3 -I - "$GAME" <<'PY'
-import os, sys, unicodedata
-root = sys.argv[1]
-seen = {}
-clashes = []
-for folder, dirs, files in os.walk(root):
-    for name in dirs + files:
-        path = os.path.relpath(os.path.join(folder, name), root)
-        key = unicodedata.normalize("NFC", path).casefold()
-        if key in seen:
-            clashes.append((seen[key], path))
-        else:
-            seen[key] = path
-if clashes:
-    print("these names differ only in letter case; keep one of each pair (see the guide):", file=sys.stderr)
-    for a, b in clashes[:50]:
-        print(f"  {a}\n  {b}", file=sys.stderr)
-    sys.exit(1)
-PY
+# Names that differ only in letter case cannot be in a rune (SPEC §23.5): say which before the long part
+python3 -I "$HERE/case-clashes.py" "$GAME"
 
 rm -rf "$OUT"
 mkdir -p "$OUT"
-# the engine ROM's folder: pack-rom.sh's layout without the game
-GAME_TYPE="$GAME_TYPE" GAME_DIR=- MANIFEST="$HERE/game/manifest.toml" SERVER_CFG="$HERE/game/server.cfg" \
-	CLIENT_CFG="$HERE/game/client.cfg" VALHALLA= "$HERE/pack-rom.sh" "$BUILD" "$CPYTHON" "$OUT/engine" > /dev/null
-mkdir -p "$OUT/engine/server/saves/$SAVE_DIR"
-cp -R "$SAVE" "$OUT/engine/server/saves/$SAVE_DIR/$SLOT"
-for cfg in server client; do
-	printf 'ValhallaLoadSave = /server/saves/%s/%s\n' "$SAVE_DIR" "$SLOT" >> "$OUT/engine/$cfg/gemrb.cfg"
-	[ "$MASTER_SCRIPT" = - ] || printf 'ValhallaMasterScript = %s\n' "$MASTER_SCRIPT" >> "$OUT/engine/$cfg/gemrb.cfg"
-done
-if [ -n "${EXTRA_SERVER_CFG:-}" ]; then printf '%s\n' "$EXTRA_SERVER_CFG" >> "$OUT/engine/server/gemrb.cfg"; fi
-"$VALHALLA" pack "$OUT/engine" -o "$OUT/engine.hall"
-
-bindArgs=(--name "$NAME")
-[ -n "${PLAYERS:-}" ] && bindArgs+=(--players "$PLAYERS")
-[ -n "${MEMORY_MB:-}" ] && bindArgs+=(--memory-mb "$MEMORY_MB")
-"$VALHALLA" bind "$OUT/engine.hall" "$GAME" -o "$OUT/game.hall" "${bindArgs[@]}"
-ls -l "$OUT/engine.hall" "$OUT/game.hall"
-echo "next: $VALHALLA run $OUT/game.hall (keep the .hall files private: they hold your game)"
+GAME_TYPE="$GAME_TYPE" VALHALLA="$VALHALLA" "$HERE/pack-engine.sh" "$BUILD" "$CPYTHON" "$OUT/engine.rune"
+setArgs=(--name "$NAME" --id "$ID")
+[ -n "${MEMORY_MB:-}" ] && setArgs+=(--memory-mb "$MEMORY_MB")
+# One rune for the game: Valhalla checks every rune on a bound engine against its [engine] section
+# (require = chitin.key), so the save and the seats can't be a rune of their own here. The folder
+# it is built from links the game's files (hard links where it can, a copy otherwise) and adds the
+# save and valhalla.cfg as new files: never written through a link into the game folder.
+stage="$OUT/game.data"
+trap 'rm -rf "$stage"' EXIT
+cp -al "$GAME" "$stage" 2> /dev/null || {
+	rm -rf "$stage"
+	echo "copying the game folder (not on the same file system as $OUT: no hard links)"
+	cp -R "$GAME" "$stage"
+}
+rm -rf "$stage/game.toml" "$stage/valhalla.cfg"
+if [ -n "$SAVE" ]; then
+	mkdir -p "$stage/save"
+	rm -rf "$stage/save/$slot"
+	cp -R "$SAVE" "$stage/save/$slot"
+fi
+if [ -n "$PLAYERS" ]; then
+	printf '# pack-game-rom.sh: the people who play (fork/VALHALLA.md, "Seats")\nValhallaSeats = %s\n' "$PLAYERS" > "$stage/valhalla.cfg"
+fi
+"$VALHALLA" rune build "$stage" --parent "$OUT/engine.rune" -o "$OUT/game.rune" "${setArgs[@]}"
+"$VALHALLA" rune bundle "$OUT/engine.rune" "$OUT/game.rune" -o "$OUT/game.hall"
+ls -l "$OUT/engine.rune" "$OUT/game.rune" "$OUT/game.hall"
+echo "next: $VALHALLA run $OUT/game.hall (keep game.rune and game.hall private: they hold your game and your save)"

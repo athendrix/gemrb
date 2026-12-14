@@ -15,6 +15,7 @@
 //
 // Everything here is the view: nothing feeds back into the simulation except the commands.
 
+#include "CacheDir.h"
 #include "ClientPresenter.h"
 #include "ClientWorld.h"
 #include "Command.h"
@@ -22,6 +23,7 @@
 #include "Interface.h"
 #include "InterfaceConfig.h"
 #include "PresentationClient.h"
+#include "SaveGameIterator.h"
 #include "ValhallaDisplay.h"
 #include "ValhallaExports.h" // the import declarations, VALHALLA_IMPORT/EXPORT
 #include "ValhallaServer.h"
@@ -37,6 +39,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdlib>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -107,6 +110,12 @@ class ValhallaPlay : public PresentationClient {
 public:
 	void GameEntered(Game& game) override
 	{
+		// a game the session loaded in play replaces the one the mirrors lived in: they and the
+		// presenter's maps went with it, and the new game restarted the global IDs
+		if (entered) { // (the new game may sit where the old one was)
+			presenter.reset();
+			presenter = std::make_unique<ClientPresenter>();
+		}
 		entered = &game;
 		applied = 0;
 		// whatever the GUI queued for the local game it made is not the server's business
@@ -117,27 +126,41 @@ public:
 
 	bool Running() const override { return true; }
 
+	bool SendSessionCommand(const Command& cmd) override
+	{
+		if (sessionCommands.size() >= 8) return false; // a player hammering save
+		sessionCommands.push_back(cmd);
+		return true;
+	}
+
 	void Frame(Game* game, tick_t now) override
 	{
 		if (!game || game != entered) return; // still in the GUI's start screens
 		if (world.HasView() && world.Views() != applied) {
 			applied = world.Views();
-			presenter.Apply(world, *game);
+			presenter->Apply(world, *game);
 		}
 		if (!world.HasView()) return;
 		// sounds, text and overhead text of the ticks the views showed, then the details
-		presenter.PresentEvents(world.TakeEvents());
+		presenter->PresentEvents(world.TakeEvents());
 		// a chapter screen pauses the game until a player closes it: this seat's GUI shows it
-		presenter.PresentTextScreen(world, *game);
+		presenter->PresentTextScreen(world, *game);
 		const std::vector<uint32_t> changed = world.TakeChangedDetails();
-		if (!changed.empty()) presenter.ApplyDetails(world, *game, changed);
-		presenter.Interpolate(world, world.Alpha(now, tickMs));
+		if (!changed.empty()) presenter->ApplyDetails(world, *game, changed);
+		presenter->Interpolate(world, world.Alpha(now, tickMs));
 	}
 
 	/** The commands the GUI queued, as one list of at most maxBytes (the rest waits). */
-	std::vector<uint8_t> TakeCommands(size_t maxBytes) const
+	std::vector<uint8_t> TakeCommands(size_t maxBytes)
 	{
 		std::vector<uint8_t> list;
+		// the session's own (saving, loading) first, alone: they need no game here
+		if (!sessionCommands.empty()) {
+			list = SerializeCommands({ sessionCommands.front() });
+			sessionCommands.erase(sessionCommands.begin());
+			if (list.size() <= maxBytes) return list;
+			list.clear();
+		}
 		Game* game = core ? core->GetGame() : nullptr;
 		if (!game || game != entered) return list;
 		CommandQueue& queue = game->GetCommandQueue();
@@ -164,9 +187,93 @@ public:
 	unsigned int tickMs = 1000 / 15;
 
 private:
-	ClientPresenter presenter;
+	std::unique_ptr<ClientPresenter> presenter = std::make_unique<ClientPresenter>();
 	Game* entered = nullptr;
 	uint64_t applied = 0;
+	std::vector<Command> sessionCommands;
+};
+
+// The save channel's receiving end (fork/VALHALLA.md, "Saves"): the server's SaveFile chunks
+// put together into a savegame folder in memory. Untrusted: counts, sizes, offsets and names are
+// checked, a transfer holds at most MaxSaveTransfer bytes, and anything out of order drops it.
+class SaveReceiver {
+public:
+	struct Folder {
+		std::string name; // the folder's name
+		std::string master;
+		Valhalla::SaveAction action = Valhalla::SaveAction::Saved;
+		std::vector<std::pair<std::string, std::vector<uint8_t>>> files;
+	};
+
+	/** Takes a save channel event; true when it completed a folder, moved into done. */
+	bool Add(const Valhalla::EventData& event, Folder& done)
+	{
+		if (event.type == Valhalla::EventType::SaveFile) {
+			AddChunk(event);
+			return false;
+		}
+		if (event.type != Valhalla::EventType::SaveReady || !receiving || event.subject != transfer) return false;
+		receiving = false;
+		if (event.chunks != count || current.files.size() != count || event.total != declared) return false;
+		for (size_t i = 0; i < current.files.size(); ++i) {
+			if (current.files[i].second.size() != sizes[i]) return false;
+		}
+		if (!GoodName(event.text, Valhalla::MaxSaveFolderName)) return false;
+		current.name = event.text;
+		current.master = event.resource;
+		current.action = Valhalla::SaveAction(event.kind);
+		done = std::move(current);
+		current = Folder();
+		return true;
+	}
+
+	static bool GoodName(const std::string& name, size_t max)
+	{
+		if (name.empty() || name.size() > max || name[0] == '.') return false;
+		return std::none_of(name.begin(), name.end(), [](char c) { return uint8_t(c) < 0x20 || c == '/' || c == '\\' || c == ':' || uint8_t(c) == 0x7F; });
+	}
+
+private:
+	void AddChunk(const Valhalla::EventData& event)
+	{
+		const uint16_t index = event.chunk;
+		const uint32_t offset = event.serial;
+		if (index == 0 && offset == 0) { // a new transfer (one in progress is dropped)
+			receiving = true;
+			transfer = event.subject;
+			count = event.chunks;
+			declared = 0;
+			current = Folder();
+			sizes.clear();
+		}
+		if (!receiving || event.subject != transfer || event.chunks != count) return;
+		if (offset == 0 && index == current.files.size()) { // the next file
+			if (!GoodName(event.resource, Valhalla::MaxSaveNameSize) || event.total > Valhalla::MaxSaveTransfer - declared) {
+				receiving = false;
+				return;
+			}
+			declared += event.total;
+			sizes.push_back(event.total);
+			current.files.emplace_back(event.resource, std::vector<uint8_t>());
+			current.files.back().second.reserve(event.total);
+		} else if (current.files.empty() || index + 1 != current.files.size() || offset != current.files.back().second.size()) {
+			receiving = false; // out of order
+			return;
+		}
+		std::vector<uint8_t>& bytes = current.files.back().second;
+		if (event.payload.size() > sizes.back() - bytes.size()) {
+			receiving = false;
+			return;
+		}
+		bytes.insert(bytes.end(), event.payload.begin(), event.payload.end());
+	}
+
+	bool receiving = false;
+	uint32_t transfer = 0;
+	uint16_t count = 0;
+	size_t declared = 0;
+	std::vector<size_t> sizes;
+	Folder current;
 };
 
 // What the "fb" video driver composes into and presents through, and where its input comes from.
@@ -237,6 +344,10 @@ struct ClientState {
 	// render mean separates the steady frame from the game's start
 	unsigned int renderRepeat = 1;
 	size_t memoryLogged = 0; // MiB of linear memory last logged
+	// the save channel, and the save this client joined from its own files (if any): the
+	// server's first one is that save again, nothing to load
+	SaveReceiver saves;
+	std::string joinedLocal;
 };
 
 // the module's linear memory, logged in 16 MiB steps as it grows (fork/CLIENT.md, measurements)
@@ -445,6 +556,70 @@ static void JoinSavedGame(std::string folder, const std::string& master)
 	core->SetNextScript("ValhallaJoin");
 }
 
+// A savegame folder from the server: kept in memory where the server has it (the load and save
+// windows list it), and for a Join the game this client mirrors from now on.
+static void TakeSaveFolder(ClientState& state, SaveReceiver::Folder& received)
+{
+	const path_t folder = PathJoin(PathJoin(core->config.SavePath, "save"), received.name);
+	const bool join = received.action == Valhalla::SaveAction::Join;
+	size_t bytes = 0;
+	for (const auto& file : received.files) {
+		bytes += file.second.size();
+	}
+	if (join && !state.joinedLocal.empty()) {
+		// the first join: the save this client already loaded from the ROM, if the same
+		const std::string local = state.joinedLocal;
+		state.joinedLocal.clear();
+		bool same = ExtractFileFromPath(local) == received.name;
+		std::vector<uint8_t> mine;
+		for (size_t i = 0; same && i < received.files.size(); ++i) {
+			same = SaveGameIterator::ReadSaveFile(local, received.files[i].first, mine, Valhalla::MaxSaveTransfer) && mine == received.files[i].second;
+		}
+		if (same) return;
+	}
+	state.joinedLocal.clear();
+	std::unique_ptr<CacheDir> files = MakeMemoryCache(Valhalla::MaxSaveTransfer + (1u << 20));
+	for (const auto& file : received.files) {
+		std::unique_ptr<DataStream> out { files->Create(file.first) };
+		if (!out || out->Write(file.second.data(), file.second.size()) != static_cast<strret_t>(file.second.size())) {
+			HostLog(fmt::format("the server's savegame {} could not be kept", received.name));
+			return;
+		}
+	}
+	SaveGameIterator::RegisterMemoryFolder(folder, std::shared_ptr<const CacheDir>(std::move(files)));
+	HostLog(fmt::format("the server's savegame {}: {} files, {} bytes{}", received.name, received.files.size(), bytes, join ? "; loading it" : ""));
+	if (!join) return;
+	if (!core->GetGame()) {
+		JoinSavedGame(folder, received.master); // from the start screens: ValhallaJoin.py
+		return;
+	}
+	// in a game (a seat loaded a save): what GUILOAD's quick load does, without changing the
+	// GUI's script, whose windows and callbacks stay the game's
+	Holder<SaveGame> save = SaveGameIterator::OpenFolder(folder);
+	if (!save) {
+		HostLog(fmt::format("the server's savegame {} cannot be opened", received.name));
+		return;
+	}
+	std::vector<std::string> parts;
+	size_t at = 0;
+	while (at <= received.master.size() && parts.size() < 3) {
+		size_t comma = received.master.find(',', at);
+		if (comma == std::string::npos) comma = received.master.size();
+		std::string part = received.master.substr(at, comma - at);
+		part.erase(0, part.find_first_not_of(' '));
+		part.erase(part.find_last_not_of(' ') + 1);
+		if (!part.empty() && part.size() <= 8) parts.push_back(part);
+		at = comma + 1;
+	}
+	if (!parts.empty()) {
+		core->GlobalScript = ResRef(parts[0]);
+		if (parts.size() > 1) core->WorldMapName[0] = ResRef(parts[1]);
+		core->WorldMapName[1] = parts.size() > 2 ? ResRef(parts[2]) : ResRef();
+	}
+	core->SetupLoadGame(save, GAMVersion::GemRB);
+	core->QuitFlag |= QF_ENTERGAME;
+}
+
 extern "C"
 {
 	void valhalla_init(void);
@@ -524,7 +699,21 @@ extern "C"
 			state.engine.reset();
 			return;
 		}
-		if (!joinSave.empty()) JoinSavedGame(joinSave, joinMaster);
+		// auto: the newest save among the ROM's (SaveGameIterator::LatestSaveFolder), what the
+		// server picks unless its save layer has a newer one; the server sends the one it
+		// played from on the save channel anyway, and this client switches to it if it differs
+		if (joinSave == "auto") {
+			const path_t saves = PathJoin(core->config.SavePath, "save");
+			joinSave = SaveGameIterator::LatestSaveFolder(saves);
+			if (joinSave.empty()) HostLog("no savegame in " + saves + " yet: waiting for the server's");
+		}
+		if (joinMaster == "auto") {
+			joinMaster = joinSave.empty() ? std::string() : SaveGameIterator::MasterScriptFor(SaveGameIterator::ReadFolderInfo(joinSave));
+		}
+		if (!joinSave.empty()) {
+			JoinSavedGame(joinSave, joinMaster);
+			state.joinedLocal = joinSave;
+		}
 		auto play = std::make_unique<ValhallaPlay>();
 		// the size the engine settled on (at least the game's minimum, e.g. the demo's 800x600)
 		if (VideoDriver) state.screen = VideoDriver->GetScreenSize();
@@ -557,7 +746,17 @@ extern "C"
 		for (int i = 0; i < 1024; ++i) {
 			const int32_t n = vh_event_recv(state.eventBuffer.data(), state.eventBuffer.size());
 			if (n <= 0) break;
-			if (size_t(n) <= state.eventBuffer.size()) world.ApplyEvent(state.eventBuffer.data(), size_t(n));
+			if (size_t(n) > state.eventBuffer.size()) continue;
+			const uint8_t type = state.eventBuffer[0];
+			if (type == uint8_t(Valhalla::EventType::SaveFile) || type == uint8_t(Valhalla::EventType::SaveReady)) {
+				Valhalla::EventData event;
+				SaveReceiver::Folder folder;
+				if (Valhalla::DecodeEvent(state.eventBuffer.data(), size_t(n), event) && state.saves.Add(event, folder)) {
+					TakeSaveFolder(state, folder);
+				}
+				continue;
+			}
+			world.ApplyEvent(state.eventBuffer.data(), size_t(n));
 		}
 		const int64_t tick = vh_view_tick();
 		if (tick != state.lastViewTick) {

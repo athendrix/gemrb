@@ -1,32 +1,15 @@
-# The engine ROM a game folder is bound to (pack-game-rom.sh, fork/VALHALLA.md "A real game"):
-# GemRB's two modules, its GUI scripts and data, CPython's library, the configs and the save the
-# session starts from. `valhalla bind` puts the game's files under server/game (the server sees
-# only server/, SPEC §19.2; clients see the whole ROM), stored as they are, files over 4 MiB as
-# 64 KiB chunks read on demand (SPEC §3.4).
+# The game's manifest for a real Infinity Engine game (fork/VALHALLA.md, "A real game"): the engine
+# rune's (pack-engine.sh appends engine.toml: the [engine] section a game folder is bound with) and
+# the converter's (pack-converter.sh: the manifest of the game rune it makes from a BG2:EE install).
+# The game's files go under server/game (the server sees only server/, SPEC §19.2; clients see the
+# whole ROM).
 [rom]
-id = "org.gemrb.bg5e.engine"
-name = "GemRB (5e co-op) engine"
-version = "0.1.0"
+id = "org.gemrb.bg2ee"
+name = "Baldur's Gate II: EE (GemRB co-op)"
+version = "0.2.0"
 abi = "0.1"
 license = "GPL-2.0-or-later"
-description = "GemRB as a deterministic session server and each seat's client, for an Infinity Engine game folder"
-
-[engine]
-binder = 1
-id_prefix = "gemrb"
-mount = "server/game"
-# an Infinity Engine game folder: refused early if it is something else
-require = ["chitin.key"]
-# a full BG2:EE install is about 20,000 files and 3 GB, with BIFs of hundreds of MB and movies
-# up to about 1 GB; these leave room for mods and other languages
-max_files = 150000
-max_total_bytes = 34359738368
-max_file_bytes = 4294967296
-overridable = ["players", "memory_mb"]
-
-[engine.max]
-players = 6
-memory_mb = 4096
+description = "Baldur's Gate II: Enhanced Edition from your own files, co-op: GemRB as a deterministic session server and each seat's client"
 
 [requirements]
 # per module: the client keeps the GUI, CPython, its caches (EE's PVRZ textures) and the
@@ -75,3 +58,8 @@ kind = "sfx"
 id = "music"
 name = "Music"
 kind = "music"
+
+[saves]
+# the session's save layer (SPEC §28.3, §28.6): GemRB's saves (server/game/save/<slot>, a few MB
+# each for BG2) are written there by the server; the host keeps them
+max_mb = 256

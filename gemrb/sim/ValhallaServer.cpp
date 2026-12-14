@@ -17,6 +17,7 @@
 #include "PluginMgr.h"
 #include "Projectile.h"
 #include "RNG.h"
+#include "SaveGameIterator.h"
 #include "SaveGameMgr.h"
 #include "SimHarness.h"
 #include "StateHash.h"
@@ -27,10 +28,13 @@
 #include "Scriptable/Actor.h"
 #include "Scriptable/Container.h"
 #include "Scriptable/Door.h"
+#include "Streams/FileStream.h"
+#include "System/VFS.h"
 
 #include <algorithm>
 #include <fmt/format.h>
 #include <memory>
+#include <set>
 #include <utility>
 
 namespace GemRB {
@@ -42,6 +46,17 @@ namespace Valhalla {
 		{
 			static std::unique_ptr<Interface> engine;
 			return engine;
+		}
+
+		std::string& StartSaveName()
+		{
+			static std::string folder;
+			return folder;
+		}
+		std::string& StartMasterName()
+		{
+			static std::string master;
+			return master;
 		}
 
 		uint32_t PackColor(const Color& c)
@@ -182,8 +197,11 @@ namespace Valhalla {
 
 	// --- engine ------------------------------------------------------------------------------
 
-	bool Server::StartEngine(InterfaceConfig settings, uint64_t seed, std::string* error)
+	bool Server::StartEngine(InterfaceConfig settings, uint64_t seed, std::string* error, bool* loadedSave)
 	{
+		if (loadedSave) *loadedSave = false;
+		StartSaveName().clear();
+		StartMasterName().clear();
 		if (core) {
 			if (error) *error = "the engine is already running";
 			return false;
@@ -212,6 +230,22 @@ namespace Valhalla {
 			Engine().reset();
 			return false;
 		}
+		// ValhallaLoadSave = auto: the newest save under SavePath (the session's save layer and the
+		// game's runes, fork/VALHALLA.md "Saves"); ValhallaMasterScript = auto: the one for that save
+		if (save == "auto") {
+			const path_t saves = PathJoin(core->config.SavePath, "save");
+			save = SaveGameIterator::LatestSaveFolder(saves);
+			if (!save.empty()) {
+				Log(MESSAGE, "Valhalla", "starting from the savegame {}", save);
+			} else if (core->config.GameType != "demo") {
+				// no character generation in a session: a real game needs a save to start from
+				if (error) *error = fmt::format("no savegame to start from in {} (add a save rune or copy one into the save layer, fork/VALHALLA.md \"Saves\")", saves);
+				return false;
+			} // else the demo's new game
+		}
+		if (master == "auto") {
+			master = save.empty() ? std::string() : SaveGameIterator::MasterScriptFor(SaveGameIterator::ReadFolderInfo(save));
+		}
 		if (!master.empty() && !ApplyMasterScript(master, error)) return false;
 		if (!save.empty()) {
 			std::string why;
@@ -222,6 +256,9 @@ namespace Valhalla {
 			}
 			// the loading screen closes as the session starts: the players start playing
 			game->SetPaused(false);
+			if (loadedSave) *loadedSave = true;
+			StartSaveName() = save;
+			StartMasterName() = master;
 		} else {
 			// the demo: a game loaded and a GameControl started, then unpaused (gemrb-sim's main())
 			auto gamStream = gamedata->GetResourceStream("gem-demo", IE_GAM_CLASS_ID);
@@ -236,6 +273,16 @@ namespace Valhalla {
 		core->SetPause(PauseState::Off, PF_QUIET | PF_FORCED);
 		core->SetDeterministicMode(true, seed);
 		return true;
+	}
+
+	const std::string& Server::StartedSave()
+	{
+		return StartSaveName();
+	}
+
+	const std::string& Server::StartedMaster()
+	{
+		return StartMasterName();
 	}
 
 	bool Server::ApplyMasterScript(const std::string& list, std::string* error)
@@ -545,8 +592,18 @@ namespace Valhalla {
 	{
 		if (!game) return;
 		applied.clear();
-		// in arrival order; the queue applies them by (tick, seat, sequence)
+		// in arrival order; the queue applies them by (tick, seat, sequence); saves and loads
+		// are the session's, run once the tick is done
+		std::vector<Command> requests;
 		for (Command& cmd : accepted) {
+			if (cmd.verb == CommandVerb::SaveGame || cmd.verb == CommandVerb::LoadGame) {
+				if (requests.size() < MaxSessionRequestsPerTick) {
+					requests.push_back(std::move(cmd));
+				} else {
+					Reject(cmd.seat, 0, RejectReason::TooMany, "too many saves and loads at once");
+				}
+				continue;
+			}
 			SimHarness::InsertNow(game, std::move(cmd));
 		}
 		accepted.clear();
@@ -574,6 +631,308 @@ namespace Valhalla {
 		simEvents = 0;
 		droppedEvents = 0;
 		rejections.assign(config.seats, 0);
+
+		// the tests' saves and loads, as if a seat had asked
+		if (config.testSaveAt && simTicks == config.testSaveAt) {
+			Command cmd(CommandVerb::SaveGame);
+			cmd.seat = ServerSeat;
+			cmd.text = "valhalla-test";
+			requests.push_back(std::move(cmd));
+		}
+		if (config.testLoadAt && simTicks == config.testLoadAt) {
+			Command cmd(CommandVerb::LoadGame);
+			cmd.seat = ServerSeat;
+			// no folder: the newest when it runs (after a test save in this tick)
+			requests.push_back(std::move(cmd));
+		}
+		if (!requests.empty()) RunSessionRequests(requests);
+		DrainSaveStream();
+	}
+
+	// --- session saves (fork/VALHALLA.md, "Saves") -------------------------------------------
+
+	namespace {
+
+		path_t SaveFolderRoot()
+		{
+			return PathJoin(core->config.SavePath, "save");
+		}
+
+		// the savegame folders under root, by name
+		std::set<std::string> SaveFolders(const path_t& root)
+		{
+			std::set<std::string> names;
+			DirectoryIterator dir(root);
+			if (!dir) return names;
+			dir.SetFlags(DirectoryIterator::Directories);
+			do {
+				const path_t name = dir.GetName();
+				if (name.empty() || name[0] == '.') continue;
+				names.insert(name);
+			} while (++dir);
+			return names;
+		}
+
+		bool GoodFileName(const std::string& name)
+		{
+			if (name.empty() || name.size() > MaxSaveNameSize || name[0] == '.') return false;
+			return std::none_of(name.begin(), name.end(), [](char c) { return uint8_t(c) < 0x20 || c == '/' || c == '\\' || c == ':' || uint8_t(c) == 0x7F; });
+		}
+
+	}
+
+	void Server::SetSessionSave(const std::string& folder, const std::string& master)
+	{
+		sessionSave = folder;
+		sessionMaster = master;
+	}
+
+	std::vector<std::string> Server::TakeNotes()
+	{
+		std::vector<std::string> out = std::move(notes);
+		notes.clear();
+		return out;
+	}
+
+	void Server::RunSessionRequests(std::vector<Command>& requests)
+	{
+		for (const Command& cmd : requests) {
+			std::string why;
+			if (cmd.verb == CommandVerb::SaveGame) {
+				std::string folder;
+				if (!SaveNow(cmd, &folder, &why)) {
+					notes.push_back(fmt::format("save at tick {} failed: {}", simTicks, why));
+					Reject(cmd.seat, 0, RejectReason::Refused, "cannot save: " + why);
+					continue;
+				}
+				++savesDone;
+				WriteLatestMarker(folder);
+				notes.push_back(fmt::format("saved {} at tick {} (game state 0x{:016X})", folder, simTicks, hash));
+				const std::string master = SaveGameIterator::MasterScriptFor(SaveGameIterator::ReadFolderInfo(PathJoin(SaveFolderRoot(), folder)));
+				if (!StreamFolder(-1, folder, master, SaveAction::Saved, &why)) {
+					notes.push_back(fmt::format("the save {} could not be sent to the seats: {}", folder, why));
+				}
+			} else {
+				const uint32_t ticks = simTicks;
+				const uint64_t host = hostTicks;
+				std::vector<OutEvent> done = std::move(events);
+				// the server's own (a test) may leave the folder to it: the newest (a seat's never
+				// does: CheckPeerCommand)
+				const std::string name = cmd.text.empty() && cmd.seat == ServerSeat ? ExtractFileFromPath(SaveGameIterator::LatestSaveFolder(SaveFolderRoot())) : cmd.text;
+				const bool loaded = LoadNow(name, &why);
+				// the session's clocks run on; this tick's events still go out
+				simTicks = ticks;
+				hostTicks = host;
+				done.insert(done.end(), std::make_move_iterator(events.begin()), std::make_move_iterator(events.end()));
+				events = std::move(done);
+				if (!loaded) {
+					notes.push_back(fmt::format("load of {} at tick {} failed: {}", name, simTicks, why));
+					if (!game) return; // nothing left to play
+					Reject(cmd.seat, 0, RejectReason::Refused, "cannot load: " + why);
+					continue;
+				}
+				++loadsDone;
+				WriteLatestMarker(name);
+				notes.push_back(fmt::format("loaded {} at tick {} (game state 0x{:016X})", name, simTicks, hash));
+				SendSessionSave(-1);
+			}
+		}
+	}
+
+	bool Server::SaveNow(const Command& cmd, std::string* folder, std::string* why)
+	{
+		const auto& sgi = core->GetSaveGameIterator();
+		if (!sgi) {
+			*why = "no savegame iterator";
+			return false;
+		}
+		const path_t root = SaveFolderRoot();
+		const std::set<std::string> before = SaveFolders(root);
+		const auto& slots = sgi->GetSaveGames(); // a rescan: the folders as they are now
+		std::string expected;
+		int result = GEM_ERROR;
+		if (cmd.ints[0] == 1) {
+			// a quick save (or another of savegame.2da's slots): no PruneQuickSave, as Valhalla
+			// cannot rename folders (MultipleQuickSaves keeps one)
+			AutoTable tab = gamedata->LoadTable("savegame", true);
+			if (!tab || cmd.ints[1] < 0 || TableMgr::index_t(cmd.ints[1]) >= tab->GetRowCount()) {
+				*why = fmt::format("no save slot {}", cmd.ints[1]);
+				return false;
+			}
+			expected = fmt::format("{:09d}-{}", cmd.ints[1], tab->QueryField(TableMgr::index_t(cmd.ints[1]), 0));
+			result = sgi->CreateSaveGame(cmd.ints[1], false, nullptr);
+		} else {
+			Holder<SaveGame> old;
+			if (cmd.ints[1]) {
+				for (const auto& slot : slots) {
+					if (slot && slot->GetSaveID() == cmd.ints[1]) old = slot;
+				}
+				if (!old) {
+					*why = fmt::format("no save {} to replace", cmd.ints[1]);
+					return false;
+				}
+				expected = fmt::format("{:09d}-{}", cmd.ints[1], cmd.text);
+			}
+			result = sgi->CreateSaveGame(old, StringView(cmd.text), nullptr);
+		}
+		if (result != GEM_OK) {
+			*why = result > 0 ? fmt::format("the game cannot be saved now (reason {}: a cutscene, dialogue, store, combat...)", result) : std::string("writing the save failed");
+			return false;
+		}
+		const std::set<std::string> after = SaveFolders(root);
+		if (expected.empty()) {
+			for (const std::string& name : after) {
+				if (!before.count(name)) expected = name;
+			}
+		}
+		if (expected.empty() || !after.count(expected)) {
+			*why = "the new savegame folder was not found";
+			return false;
+		}
+		*folder = expected;
+		return true;
+	}
+
+	bool Server::LoadNow(const std::string& name, std::string* why)
+	{
+		const path_t root = SaveFolderRoot();
+		if (name.empty() || !SaveFolders(root).count(name)) {
+			*why = fmt::format("no savegame folder {}", name);
+			return false;
+		}
+		const path_t folder = PathJoin(root, name);
+		const SaveGameIterator::FolderInfo info = SaveGameIterator::ReadFolderInfo(folder);
+		if (!info.valid) {
+			*why = fmt::format("{} holds no savegame of this game", name);
+			return false;
+		}
+		std::string master;
+		if (const std::string* value = config.settings.Get("ValhallaMasterScript")) master = *value;
+		if (master.empty() || master == "auto") master = SaveGameIterator::MasterScriptFor(info);
+		if (!master.empty() && !ApplyMasterScript(master, why)) return false;
+
+		// the same as a session that starts from it (StartEngine), so that both play on alike
+		if (game) game->GetCommandQueue().recorder = nullptr;
+		game = nullptr;
+		// a new GameControl, as at the session's start (its dialogue and targeting state are the old game's)
+		core->StopGameControl();
+		// what the new game's objects roll as they are made comes from the session's seed (a
+		// session's start loads with it too)
+		core->SetDeterministicMode(true, config.seed);
+		Game* loaded = SimHarness::LoadSaveFolder(folder, [why](const std::string& what) { *why = what; });
+		if (!loaded) return false;
+		loaded->SetPaused(false);
+		core->StartGameControl();
+		core->SetPause(PauseState::Off, PF_QUIET | PF_FORCED);
+		core->SetDeterministicMode(true, config.seed);
+		ServerConfig cfg = config;
+		cfg.demoParty = false;
+		if (!Start(cfg, why)) return false;
+		SetSessionSave(folder, master);
+		return true;
+	}
+
+	void Server::WriteLatestMarker(const std::string& name) const
+	{
+		// the next session starts from it (SaveGameIterator::LatestSaveFolder)
+		FileStream marker;
+		if (!marker.Create(PathJoin(SaveFolderRoot(), SaveGameIterator::LatestMarker))) return;
+		const std::string line = name + "\n";
+		marker.Write(line.data(), line.size());
+	}
+
+	bool Server::SendSessionSave(int seat)
+	{
+		if (sessionSave.empty()) return false;
+		std::string why;
+		if (!StreamFolder(seat, ExtractFileFromPath(sessionSave), sessionMaster, SaveAction::Join, &why)) {
+			notes.push_back(fmt::format("the savegame {} could not be sent: {}", sessionSave, why));
+			return false;
+		}
+		return true;
+	}
+
+	bool Server::StreamFolder(int seat, const std::string& name, const std::string& master, SaveAction action, std::string* why)
+	{
+		if (name.empty() || name.size() > MaxSaveFolderName) {
+			*why = "bad savegame folder name";
+			return false;
+		}
+		const path_t folder = PathJoin(SaveFolderRoot(), name);
+		std::vector<std::string> files;
+		{
+			DirectoryIterator dir(folder);
+			if (!dir) {
+				*why = fmt::format("cannot list {}", folder);
+				return false;
+			}
+			dir.SetFlags(DirectoryIterator::Files);
+			do {
+				const path_t file = dir.GetName();
+				if (!GoodFileName(file)) continue; // nothing GemRB writes
+				files.push_back(file);
+			} while (++dir);
+		}
+		std::sort(files.begin(), files.end());
+		if (files.empty() || files.size() > MaxSaveFiles) {
+			*why = fmt::format("{} files in {}", files.size(), folder);
+			return false;
+		}
+		std::vector<std::vector<uint8_t>> contents(files.size());
+		size_t total = 0;
+		for (size_t i = 0; i < files.size(); ++i) {
+			if (!SaveGameIterator::ReadSaveFile(folder, files[i], contents[i], MaxSaveTransfer - total)) {
+				*why = fmt::format("cannot read {} (or the folder is over {} MiB)", files[i], MaxSaveTransfer >> 20);
+				return false;
+			}
+			total += contents[i].size();
+		}
+
+		const uint32_t transfer = ++saveTransfer;
+		const uint32_t tick = game ? game->RealTime : 0;
+		for (size_t i = 0; i < files.size(); ++i) {
+			const std::vector<uint8_t>& bytes = contents[i];
+			size_t offset = 0;
+			do { // an empty file is one empty chunk
+				const size_t n = std::min(SaveChunkPayload, bytes.size() - offset);
+				std::vector<uint8_t> event = EventStart(EventType::SaveFile, tick);
+				Writer w(event);
+				w.U32(transfer);
+				w.U16(uint16_t(i));
+				w.U16(uint16_t(files.size()));
+				w.U32(uint32_t(bytes.size()));
+				w.U32(uint32_t(offset));
+				w.Text(files[i], MaxSaveNameSize, true);
+				w.Bytes(bytes.data() + offset, n);
+				saveStream.push_back({ seat, std::move(event) });
+				offset += n;
+			} while (offset < bytes.size());
+		}
+		std::vector<uint8_t> ready = EventStart(EventType::SaveReady, tick);
+		Writer w(ready);
+		w.U32(transfer);
+		w.U8(uint8_t(action));
+		w.Text(name, MaxSaveFolderName, true);
+		w.Text(master, 64, true);
+		w.U16(uint16_t(files.size()));
+		w.U32(uint32_t(total));
+		saveStream.push_back({ seat, std::move(ready) });
+		return true;
+	}
+
+	void Server::DrainSaveStream()
+	{
+		// after the tick's own events, within Valhalla's events per call
+		constexpr size_t callLimit = 1000;
+		size_t room = events.size() < callLimit ? std::min(MaxSaveEventsPerTick, callLimit - events.size()) : 0;
+		while (room > 0 && saveStreamAt < saveStream.size()) {
+			events.push_back(std::move(saveStream[saveStreamAt++]));
+			--room;
+		}
+		if (saveStreamAt == saveStream.size()) {
+			saveStream.clear();
+			saveStreamAt = 0;
+		}
 	}
 
 	void Server::AnnounceSequencerOffers()

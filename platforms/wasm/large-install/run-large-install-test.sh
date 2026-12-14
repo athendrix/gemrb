@@ -91,8 +91,12 @@ if [ -n "${VALHALLA:-}" ] && [ -n "$WASM_BUILD" ] && [ -f "$WASM_BUILD/gemrb-val
 	cp -R "$SRC/demo/." "$WORK/loose/"
 	rm -f "$WORK/loose/tester.cfg" "$WORK/loose/GemRB.log" "$WORK/loose/gemrb_console.txt" "$WORK/loose/gemrb_path.txt"
 	for game in install loose; do
-		EXTRA_SERVER_CFG="ValhallaIOStats = 1" GAME_TYPE=demo NAME="GemRB demo ($game)" \
-			"$SRC/platforms/wasm/valhalla/pack-game-rom.sh" "$WASM_BUILD" "$CPYTHON" "$WORK/$game" "$save" "$WORK/rom-$game" \
+		# the real game's engine rune (its manifest and configs: saves under the game, the newest
+		# one started from) with the demo's GUI scripts
+		EXTRA_SERVER_CFG="ValhallaIOStats = 1" GAME_TYPE=demo NAME="GemRB demo ($game)" ID="org.gemrb.test.$game" \
+			MANIFEST="$SRC/platforms/wasm/valhalla/game/manifest.toml" SERVER_CFG="$SRC/platforms/wasm/valhalla/game/server.cfg" \
+			CLIENT_CFG="$SRC/platforms/wasm/valhalla/game/client.cfg" \
+			"$SRC/platforms/wasm/valhalla/pack-game-rom.sh" "$WASM_BUILD" "$CPYTHON" "$WORK/$game" "$WORK/rom-$game" "$save" \
 			> "$WORK/pack-$game.log" 2>&1 || { cat "$WORK/pack-$game.log"; fail "packing the $game ROM"; continue; }
 		(cd "$WORK" && "$VALHALLA" run "rom-$game/game.hall" --frames "$FRAMES" --players 1 > "run-$game.log" 2>&1) ||
 			fail "valhalla run ($game)"

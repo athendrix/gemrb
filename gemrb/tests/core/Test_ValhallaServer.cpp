@@ -12,6 +12,7 @@
 #include "../../core/Determinism.h"
 #include "../../core/Game.h"
 #include "../../core/Map.h"
+#include "../../core/SaveGameIterator.h"
 #include "../../core/Scriptable/Actor.h"
 #include "../../core/StateHash.h"
 #include "../../sim/GoldenScenarios.h"
@@ -19,8 +20,10 @@
 
 #include <algorithm>
 #include <gtest/gtest.h>
+#include <map>
 #include <random>
 #include <string>
+#include <unistd.h>
 #include <vector>
 
 namespace GemRB {
@@ -528,6 +531,97 @@ TEST_F(ValhallaServerTest, PauseIsASeatCommand)
 	setPause(0, false);
 	server.SimTick();
 	EXPECT_GT(game->GameTime, gameTime);
+}
+
+// fork/VALHALLA.md "Saves": a seat's SaveGame command makes the server write a savegame folder
+// after the tick and send it on the save channel; a LoadGame command loads it for everyone, the
+// same way every time (two loads of one save play on with equal hashes)
+TEST_F(ValhallaServerTest, SavesAndLoadsAreSessionCommands)
+{
+	const path_t oldSavePath = core->config.SavePath;
+	const path_t root = PathJoin(path_t(testing::TempDir()), fmt::format("gemrb-vhsave-{}", getpid()));
+	ASSERT_TRUE(MakeDirectories(root));
+	core->config.SavePath = root;
+
+	Server server;
+	Start(server, TwoSeats());
+	for (int i = 0; i < 20; ++i) {
+		server.SimTick();
+	}
+	// refused before they reach the server: a path, a control character, a dot folder
+	Command bad(CommandVerb::SaveGame);
+	bad.text = "../escape";
+	EXPECT_EQ(Send(server, 0, { bad }).rejected, 1u);
+	bad.text = "a\nb";
+	EXPECT_EQ(Send(server, 0, { bad }).rejected, 1u);
+	Command badLoad(CommandVerb::LoadGame);
+	badLoad.text = "..";
+	EXPECT_EQ(Send(server, 1, { badLoad }).rejected, 1u);
+
+	Command save(CommandVerb::SaveGame);
+	save.text = "channel";
+	ASSERT_EQ(Send(server, 1, { save }).accepted, 1u);
+	server.SimTick();
+	ASSERT_EQ(server.SavesDone(), 1u);
+
+	// the folder, as the seats receive it
+	std::string folder;
+	std::map<std::string, std::vector<uint8_t>> files;
+	for (int i = 0; i < 20 && folder.empty(); ++i) {
+		for (const auto& event : SeatEvents(server, 0)) {
+			if (event.type == Valhalla::EventType::SaveFile) {
+				std::vector<uint8_t>& bytes = files[event.resource];
+				EXPECT_EQ(event.serial, bytes.size());
+				bytes.insert(bytes.end(), event.payload.begin(), event.payload.end());
+			} else if (event.type == Valhalla::EventType::SaveReady) {
+				EXPECT_EQ(event.kind, uint8_t(Valhalla::SaveAction::Saved));
+				EXPECT_EQ(event.chunks, files.size());
+				folder = event.text;
+			}
+		}
+		if (folder.empty()) server.SimTick();
+	}
+	ASSERT_FALSE(folder.empty());
+	EXPECT_NE(folder.find("channel"), std::string::npos);
+	ASSERT_TRUE(files.count("gemrbsim.dat"));
+	const path_t onDisk = PathJoin(PathJoin(root, "save"), folder);
+	for (const auto& file : files) {
+		std::vector<uint8_t> bytes;
+		ASSERT_TRUE(SaveGameIterator::ReadSaveFile(onDisk, file.first, bytes, Valhalla::MaxSaveTransfer)) << file.first;
+		EXPECT_EQ(bytes, file.second) << file.first;
+	}
+
+	// a folder that is not there is refused with an event, the game plays on
+	badLoad.text = "000000099-nothing";
+	ASSERT_EQ(Send(server, 0, { badLoad }).accepted, 1u);
+	server.SimTick();
+	server.SimTick();
+	bool refused = false;
+	for (const auto& event : SeatEvents(server, 0)) {
+		refused |= event.type == Valhalla::EventType::CommandRejected;
+	}
+	EXPECT_TRUE(refused);
+	EXPECT_EQ(server.LoadsDone(), 0u);
+
+	// two loads of the save play on alike
+	std::vector<uint64_t> runs[2];
+	for (auto& hashes : runs) {
+		Command load(CommandVerb::LoadGame);
+		load.text = folder;
+		ASSERT_EQ(Send(server, 1, { load }).accepted, 1u);
+		const size_t loads = server.LoadsDone();
+		server.SimTick();
+		ASSERT_EQ(server.LoadsDone(), loads + 1);
+		ASSERT_TRUE(server.Started());
+		hashes.push_back(server.StateHash());
+		for (int i = 0; i < 30; ++i) {
+			server.SimTick();
+			hashes.push_back(server.StateHash());
+		}
+	}
+	EXPECT_EQ(runs[0], runs[1]);
+
+	core->config.SavePath = oldSavePath;
 }
 
 TEST(ValhallaText, Utf16ToUtf8)

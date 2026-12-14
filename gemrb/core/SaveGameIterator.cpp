@@ -7,6 +7,7 @@
 #include "ie_stats.h"
 #include "strrefs.h"
 
+#include "CacheDir.h"
 #include "DisplayMessage.h"
 #include "GameData.h" // For ResourceHolder
 #include "ImageMgr.h"
@@ -26,6 +27,7 @@
 #include "System/VFS.h"
 #include "fmt/chrono.h"
 
+#include <algorithm>
 #include <cassert>
 #include <ctime>
 #include <set>
@@ -127,6 +129,88 @@ SaveGame::SaveGame(path_t path, const path_t& name, const ResRef& prefix, std::s
 	}
 	manager.AddSource(Path, name, PLUGIN_RESOURCE_DIRECTORY);
 	Name = StringFromUtf8(name);
+}
+
+SaveGame::SaveGame(path_t path, const path_t& name, const ResRef& prefix, std::string slotname, int pCount, int saveID, std::shared_ptr<const CacheDir> files)
+	: Path(std::move(path)), Prefix(prefix), Date("n/a"), SlotName(std::move(slotname)), memory(std::move(files))
+{
+	PortraitCount = pCount;
+	SaveID = saveID;
+	manager.AddSource(std::make_shared<CacheSource>(*memory));
+	Name = StringFromUtf8(name);
+}
+
+namespace {
+	struct MemoryFolderEntry {
+		path_t folder;
+		std::shared_ptr<const CacheDir> files;
+	};
+	std::vector<MemoryFolderEntry>& MemoryFolders()
+	{
+		static std::vector<MemoryFolderEntry> folders;
+		return folders;
+	}
+	path_t FolderKey(path_t folder)
+	{
+		while (folder.size() > 1 && folder.back() == PathDelimiter) {
+			folder.pop_back();
+		}
+		return folder;
+	}
+	int CountPortraits(const std::vector<path_t>& names)
+	{
+		int portraits = 0;
+		for (const path_t& name : names) {
+			if (strnicmp(name.c_str(), "PORTRT", 6) == 0) ++portraits;
+		}
+		return portraits;
+	}
+}
+
+void SaveGameIterator::RegisterMemoryFolder(const path_t& folder, std::shared_ptr<const CacheDir> files)
+{
+	if (!files) return;
+	auto& folders = MemoryFolders();
+	const path_t key = FolderKey(folder);
+	folders.erase(std::remove_if(folders.begin(), folders.end(), [&key](const MemoryFolderEntry& e) { return stricmp(e.folder.c_str(), key.c_str()) == 0; }),
+		      folders.end());
+	if (folders.size() >= MaxMemoryFolders) folders.erase(folders.begin());
+	folders.push_back({ key, std::move(files) });
+}
+
+std::shared_ptr<const CacheDir> SaveGameIterator::MemoryFolder(const path_t& folder)
+{
+	const path_t key = FolderKey(folder);
+	for (const MemoryFolderEntry& e : MemoryFolders()) {
+		if (stricmp(e.folder.c_str(), key.c_str()) == 0) return e.files;
+	}
+	return nullptr;
+}
+
+void SaveGameIterator::ForgetMemoryFolders()
+{
+	MemoryFolders().clear();
+}
+
+bool SaveGameIterator::ReadSaveFile(const path_t& folder, const path_t& name, std::vector<uint8_t>& out, size_t maxBytes)
+{
+	out.clear();
+	std::unique_ptr<DataStream> str;
+	if (auto files = MemoryFolder(folder)) {
+		if (!files->Exists(name)) return false;
+		str.reset(files->OpenRead(name));
+	} else {
+		const path_t path = PathJoin(folder, name);
+		if (!FileExists(path)) return false;
+		auto file = std::make_unique<FileStream>();
+		if (!file->Open(path)) return false;
+		str = std::move(file);
+	}
+	if (!str) return false;
+	const size_t size = size_t(str->Size());
+	if (size > maxBytes) return false;
+	out.resize(size);
+	return size == 0 || str->Read(out.data(), size) == static_cast<strret_t>(size);
 }
 
 Holder<Sprite2D> SaveGame::GetPortrait(int index) const
@@ -271,23 +355,37 @@ bool SaveGameIterator::RescanSaveGames()
 	// create the save game directory at first access
 	if (!dir) {
 		if (!MakeDirectories(Path)) {
-			Log(ERROR, "SaveGameIterator", "Unable to create save game directory '{}'", Path);
-			return false;
+			// a read-only game (a session client): only the savegames in memory, if any
+			if (MemoryFolders().empty()) {
+				Log(ERROR, "SaveGameIterator", "Unable to create save game directory '{}'", Path);
+				return false;
+			}
+		} else {
+			dir.Rewind();
 		}
-		dir.Rewind();
-	}
-	if (!dir) { //If we cannot open the Directory
-		return false;
 	}
 
 	std::set<std::string> slots;
-	dir.SetFlags(DirectoryIterator::Directories);
-	do {
-		const path_t& name = dir.GetName();
-		if (IsSaveGameSlot(Path, name)) {
-			slots.emplace(name);
-		}
-	} while (++dir);
+	if (dir) {
+		dir.SetFlags(DirectoryIterator::Directories);
+		do {
+			const path_t& name = dir.GetName();
+			if (IsSaveGameSlot(Path, name)) {
+				slots.emplace(name);
+			}
+		} while (++dir);
+	}
+	// and the savegames held in memory there (a session client's), named like the folders
+	const path_t prefix = Path + PathDelimiter;
+	for (const MemoryFolderEntry& e : MemoryFolders()) {
+		if (e.folder.size() <= prefix.size() || strnicmp(e.folder.c_str(), prefix.c_str(), prefix.size()) != 0) continue;
+		const path_t name = e.folder.substr(prefix.size());
+		char savegameName[255];
+		int savegameNumber = 0;
+		if (name.find(PathDelimiter) != path_t::npos || sscanf(name.c_str(), SAVEGAME_DIRECTORY_MATCHER, &savegameNumber, savegameName) != 2) continue;
+		if (!e.files->Exists(fmt::format("{}.gam", core->GameNameResRef))) continue;
+		slots.emplace(name);
+	}
 
 	for (const auto& slot : slots) {
 		auto saveGame = BuildSaveGame(slot);
@@ -328,6 +426,11 @@ Holder<SaveGame> SaveGameIterator::BuildSaveGame(std::string slotname)
 
 	sscanf(slotname.c_str(), SAVEGAME_DIRECTORY_MATCHER, &savegameNumber, savegameName);
 
+	if (auto files = MemoryFolder(Path)) {
+		const int portraits = CountPortraits(files->List());
+		return MakeHolder<SaveGame>(Path, savegameName, core->GameNameResRef, std::move(slotname), portraits, savegameNumber, std::move(files));
+	}
+
 	DirectoryIterator dir(Path);
 	if (!dir) {
 		return NULL;
@@ -342,7 +445,8 @@ Holder<SaveGame> SaveGameIterator::BuildSaveGame(std::string slotname)
 
 Holder<SaveGame> SaveGameIterator::OpenFolder(const path_t& folder)
 {
-	if (!DirExists(folder)) {
+	auto files = MemoryFolder(folder);
+	if (!files && !DirExists(folder)) {
 		return nullptr;
 	}
 	path_t slotname = ExtractFileFromPath(folder);
@@ -361,6 +465,11 @@ Holder<SaveGame> SaveGameIterator::OpenFolder(const path_t& folder)
 		snprintf(savegameName, sizeof(savegameName), "%s", slotname.c_str());
 	}
 
+	if (files) {
+		const int portraits = CountPortraits(files->List());
+		return MakeHolder<SaveGame>(FolderKey(folder), savegameName, core->GameNameResRef, std::move(slotname), portraits, savegameNumber, std::move(files));
+	}
+
 	int portraits = 0;
 	DirectoryIterator dir(folder);
 	if (!dir) {
@@ -371,6 +480,80 @@ Holder<SaveGame> SaveGameIterator::OpenFolder(const path_t& folder)
 	} while (++dir);
 
 	return MakeHolder<SaveGame>(folder, savegameName, core->GameNameResRef, std::move(slotname), portraits, savegameNumber);
+}
+
+constexpr const char* SaveGameIterator::LatestMarker; // C++14: odr-used
+
+SaveGameIterator::FolderInfo SaveGameIterator::ReadFolderInfo(const path_t& folder)
+{
+	FolderInfo info;
+	DirectoryIterator dir(folder);
+	if (!dir) return info;
+	dir.SetFlags(DirectoryIterator::Files);
+	const path_t wanted = fmt::format("{}.gam", core->GameNameResRef);
+	path_t gam;
+	do {
+		const path_t& name = dir.GetName();
+		if (name.size() == wanted.size() && stricmp(name.c_str(), wanted.c_str()) == 0) {
+			gam = PathJoin(folder, name);
+			break;
+		}
+	} while (++dir);
+	if (gam.empty()) return info;
+	FileStream str;
+	if (!str.Open(gam) || str.Size() < 0x68) return info;
+	char signature[4] = {};
+	if (str.Read(signature, 4) != 4 || memcmp(signature, "GAME", 4) != 0) return info;
+	str.Seek(0x08, GEM_STREAM_START);
+	str.ReadDword(info.gameTime);
+	str.Seek(0x64, GEM_STREAM_START);
+	str.ReadDword(info.expansion);
+	info.valid = true;
+	return info;
+}
+
+path_t SaveGameIterator::LatestSaveFolder(const path_t& saveDir)
+{
+	DirectoryIterator dir(saveDir);
+	if (!dir) return {};
+	dir.SetFlags(DirectoryIterator::Directories);
+	std::set<path_t> slots;
+	do {
+		const path_t& name = dir.GetName();
+		char savegameName[255];
+		int savegameNumber = 0;
+		if (name.empty() || name[0] == '.') continue;
+		if (sscanf(name.c_str(), SAVEGAME_DIRECTORY_MATCHER, &savegameNumber, savegameName) != 2) continue;
+		slots.insert(name);
+	} while (++dir);
+	if (slots.empty()) return {};
+
+	// the marker: one line, a slot folder's name
+	FileStream marker;
+	if (marker.Open(PathJoin(saveDir, LatestMarker)) && marker.Size() > 0 && marker.Size() < 256) {
+		std::string line;
+		marker.ReadLine(line);
+		while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+		if (slots.count(line) && ReadFolderInfo(PathJoin(saveDir, line)).valid) return PathJoin(saveDir, line);
+	}
+
+	path_t best;
+	ieDword bestTime = 0;
+	for (const path_t& slot : slots) { // in name order: a later one wins a tie
+		const FolderInfo info = ReadFolderInfo(PathJoin(saveDir, slot));
+		if (!info.valid) continue;
+		if (best.empty() || info.gameTime >= bestTime) {
+			best = slot;
+			bestTime = info.gameTime;
+		}
+	}
+	return best.empty() ? path_t() : PathJoin(saveDir, best);
+}
+
+std::string SaveGameIterator::MasterScriptFor(const FolderInfo& info)
+{
+	if (core->config.GameType != "bg2" && core->config.GameType != "bg2ee") return {};
+	return info.expansion == GAME_TOB ? "BALDUR25,WORLDM25" : "BALDUR,WORLDMAP";
 }
 
 void SaveGameIterator::PruneQuickSave(StringView folder) const
@@ -435,7 +618,9 @@ static bool DoSaveGame(const path_t& Path, bool overrideRunning, Holder<Sprite2D
 	// Create .wmp file from WorldMap() object
 	// (the EEs keep it inside the SAV instead: into the cache, which goes into the SAV)
 	const bool wmpInSave = core->HasFeature(GFFlags::HAS_EE_EFFECTS);
-	if (wmpInSave ? core->WriteWorldMapToCache() : core->WriteWorldMap(Path)) {
+	// a game started without one (a headless server's demo) has none to write: loading the save
+	// then reads the game's own
+	if (core->GetWorldMapArray() && (wmpInSave ? core->WriteWorldMapToCache() : core->WriteWorldMap(Path))) {
 		return false;
 	}
 
