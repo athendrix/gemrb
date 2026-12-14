@@ -137,7 +137,7 @@ namespace Valhalla {
 			if (!r.U16(headerSize) || headerSize != ViewHeaderSize2 || !r.U32(length) || length != size) return false;
 			if (!r.U32(view.tick) || !r.U32(view.gameTime) || !r.U64(view.hash) || !r.U8(view.seat) || !r.U8(view.flags)) return false;
 			if (!r.U8(areaCount) || !r.U8(partySize) || !r.U32(view.partyGold) || !r.U8(view.hostTicksPerSimTick) || !r.U8(view.seats)) return false;
-			if (!r.U16(view.sections) || !r.U32(view.lastSequence) || !r.I16(view.reputation) || !r.Skip(2)) return false;
+			if (!r.U16(view.sections) || !r.U32(view.lastSequence) || !r.I16(view.reputation) || !r.U16(view.activeSeats)) return false;
 			if (view.sections & ~ViewSectionFog) return false;
 
 			if (!r.Has(size_t(partySize) * ViewPartySize)) return false;
@@ -241,7 +241,7 @@ namespace Valhalla {
 		if (!r.U16(headerSize) || headerSize != ViewHeaderSize || !r.U32(length) || length != size) return false;
 		if (!r.U32(view.tick) || !r.U32(view.gameTime) || !r.U64(view.hash) || !r.U8(view.seat) || !r.U8(view.flags)) return false;
 		if (!r.U8(areaCount) || !r.U8(partySize) || !r.U32(view.partyGold) || !r.U8(view.hostTicksPerSimTick) || !r.U8(view.seats)) return false;
-		if (!r.Skip(2)) return false;
+		if (!r.U16(view.activeSeats)) return false;
 
 		if (!r.Has(size_t(partySize) * ViewPartySize)) return false;
 		view.party.resize(partySize);

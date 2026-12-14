@@ -61,6 +61,7 @@ private:
 	struct Client {
 		std::unique_ptr<NetTransport> transport;
 		bool welcomed = false;
+		bool joined = false; // took its seat in the session (until its connection closes)
 		uint8_t seat = 0;
 		uint32_t acked = 0; // newest view tick the client holds, 0 none
 		bool ackedAny = false;

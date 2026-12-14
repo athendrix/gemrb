@@ -7,6 +7,7 @@
 // determinism across instances, and fuzzed input and output decoding.
 
 #include "LiveGameFixture.h"
+#include "ValhallaSeats.h"
 
 #include "../../core/Command.h"
 #include "../../core/Determinism.h"
@@ -20,6 +21,7 @@
 #include <algorithm>
 #include <gtest/gtest.h>
 #include <random>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -53,10 +55,12 @@ protected:
 		return config;
 	}
 
-	static void Start(Server& server, const ServerConfig& config)
+	/** handOut: each seat plays party member seat (HandOutParty); else the host owns the party. */
+	static void Start(Server& server, const ServerConfig& config, bool handOut = true)
 	{
 		std::string error;
 		ASSERT_TRUE(server.Start(config, &error)) << error;
+		if (handOut) HandOutParty(server);
 	}
 
 	static ieDword PC(const Server& server, size_t slot)
@@ -104,6 +108,13 @@ protected:
 			if (cmd.seat != Valhalla::ServerSeat) out.push_back(cmd);
 		}
 		return out;
+	}
+
+	/** Whether party member slot has something to do (a command reached it). */
+	static bool Busy(const Server& server, size_t slot)
+	{
+		const Actor* pc = server.GetGame()->GetPC(slot, false);
+		return pc->GetCurrentAction() || pc->GetNextAction() || pc->InMove();
 	}
 
 	static Valhalla::ViewData View(const Server& server, uint8_t seat)
@@ -265,6 +276,160 @@ TEST_F(ValhallaServerTest, RejectsForeignActorsAndForbiddenActions)
 	EXPECT_EQ(idle.StateHash(), server.StateHash());
 }
 
+static Command AssignSeat(ieDword actor, uint8_t seat)
+{
+	Command cmd(CommandVerb::AssignSeat);
+	cmd.actors.push_back(actor);
+	cmd.ints[0] = seat;
+	return cmd;
+}
+
+TEST_F(ValhallaServerTest, TheHostOwnsThePartyUntilItAssignsMembers)
+{
+	Server server;
+	Start(server, TwoSeats(), false);
+	const uint64_t idleHash = server.StateHash();
+	// by default every party member is the host's, and the view says so
+	for (const auto& pc : View(server, 1).party) {
+		EXPECT_EQ(pc.owner, uint8_t(Game::HostSeat));
+	}
+	EXPECT_EQ(View(server, 1).activeSeats, 0x3);
+
+	// a player may neither command a party member nor assign one
+	EXPECT_EQ(Send(server, 1, { Command::Action(PC(server, 1), "MoveToPoint([700.800])") }).rejected, 1u);
+	EXPECT_EQ(Send(server, 1, { AssignSeat(PC(server, 1), 1) }).rejected, 1u);
+	// malformed assignments: out of range, a creature outside the party, a member named twice
+	EXPECT_EQ(Send(server, 0, { AssignSeat(PC(server, 1), Game::MaxSeats) }).rejected, 1u);
+	EXPECT_EQ(Send(server, 0, { AssignSeat(Rabbit(server), 1) }).rejected, 1u);
+	Command twice = AssignSeat(PC(server, 1), 1);
+	twice.actors.push_back(PC(server, 1));
+	EXPECT_EQ(Send(server, 0, { twice }).rejected, 1u);
+	server.SimTick();
+	EXPECT_TRUE(PlayerApplied(server).empty());
+	EXPECT_EQ(server.OwnerOf(server.GetGame()->GetPC(1, false)), uint8_t(Game::HostSeat));
+
+	// the host hands the second protagonist to seat 1: simulation state, in the hash and the views
+	EXPECT_EQ(Send(server, 0, { AssignSeat(PC(server, 1), 1) }).accepted, 1u);
+	server.SimTick();
+	ASSERT_EQ(PlayerApplied(server).size(), 1u);
+	EXPECT_EQ(PlayerApplied(server)[0].verb, CommandVerb::AssignSeat);
+	EXPECT_EQ(server.OwnerOf(server.GetGame()->GetPC(1, false)), 1);
+	EXPECT_EQ(server.GetGame()->SeatOf(PC(server, 1)), 1);
+	const Valhalla::ViewData view = View(server, 1);
+	ASSERT_GE(view.party.size(), 2u);
+	EXPECT_EQ(view.party[0].owner, uint8_t(Game::HostSeat));
+	EXPECT_EQ(view.party[1].owner, 1);
+	const uint64_t assignedHash = server.StateHash();
+
+	// now seat 1 commands it, and the host no longer does
+	EXPECT_EQ(Send(server, 1, { Command::Action(PC(server, 1), "MoveToPoint([700.800])") }).accepted, 1u);
+	EXPECT_EQ(Send(server, 1, { Command::Action(PC(server, 0), "MoveToPoint([700.800])") }).rejected, 1u);
+	EXPECT_EQ(Send(server, 0, { Command::Action(PC(server, 1), "MoveToPoint([700.800])") }).rejected, 1u);
+	server.SimTick();
+	ASSERT_EQ(PlayerApplied(server).size(), 1u);
+	EXPECT_EQ(PlayerApplied(server)[0].seat, 1);
+	EXPECT_TRUE(Busy(server, 1));
+
+	// the assignment is in the state hash: unlike two idle ticks (a second server last, as it
+	// replaces the game)
+	Server idle;
+	Start(idle, TwoSeats(), false);
+	EXPECT_EQ(idle.StateHash(), idleHash);
+	idle.SimTick();
+	idle.SimTick();
+	EXPECT_NE(idle.StateHash(), assignedHash);
+}
+
+TEST_F(ValhallaServerTest, AReassignmentAppliesBeforeTheOldOwnersCommands)
+{
+	Server server;
+	Start(server, TwoSeats(), false);
+	Send(server, 0, { AssignSeat(PC(server, 1), 1) });
+	server.SimTick();
+	// in one tick the host takes the member back and seat 1 still commands it: both were valid
+	// when sent, but the host's seat applies first and the seat check runs again at apply time
+	EXPECT_EQ(Send(server, 0, { AssignSeat(PC(server, 1), uint8_t(Game::HostSeat)) }).accepted, 1u);
+	EXPECT_EQ(Send(server, 1, { Command::Action(PC(server, 1), "MoveToPoint([700.800])") }).accepted, 1u);
+	server.SimTick();
+	// both are recorded (a replay refuses the same), only the first applies
+	ASSERT_EQ(PlayerApplied(server).size(), 2u);
+	EXPECT_EQ(PlayerApplied(server)[0].verb, CommandVerb::AssignSeat);
+	EXPECT_EQ(server.OwnerOf(server.GetGame()->GetPC(1, false)), uint8_t(Game::HostSeat));
+	EXPECT_FALSE(Busy(server, 1));
+}
+
+TEST_F(ValhallaServerTest, ALeavingSeatReturnsItsMembersToTheHost)
+{
+	Server server;
+	Start(server, TwoSeats(), false);
+	Send(server, 0, { AssignSeat(PC(server, 1), 1) });
+	server.SimTick();
+	ASSERT_EQ(server.OwnerOf(server.GetGame()->GetPC(1, false)), 1);
+
+	server.SetSeatActive(1, false);
+	EXPECT_FALSE(server.SeatActive(1));
+	EXPECT_EQ(server.ActiveSeats(), 0x1);
+	// a seat that is not in the session sends nothing
+	EXPECT_EQ(Send(server, 1, { Command::Action(PC(server, 1), "MoveToPoint([700.800])") }).rejected, 1u);
+	server.SimTick();
+	// the return is a command of the session, applied (and replayed) like any other
+	bool returned = false;
+	for (const auto& cmd : server.LastApplied()) {
+		returned = returned || (cmd.verb == CommandVerb::AssignSeat && cmd.seat == Valhalla::ServerSeat);
+	}
+	EXPECT_TRUE(returned);
+	EXPECT_EQ(server.OwnerOf(server.GetGame()->GetPC(1, false)), uint8_t(Game::HostSeat));
+	EXPECT_EQ(View(server, 0).activeSeats, 0x1);
+	EXPECT_TRUE(server.GetGame()->GetSeatAssignments().empty());
+
+	// leaving the host seat, or a seat that owns nothing, changes no state
+	server.SetSeatActive(1, true);
+	server.SetSeatActive(1, false);
+	server.SetSeatActive(0, false);
+	server.SetSeatActive(0, true);
+	server.SimTick();
+	for (const auto& cmd : server.LastApplied()) {
+		EXPECT_NE(cmd.verb, CommandVerb::AssignSeat);
+	}
+}
+
+TEST_F(ValhallaServerTest, AJoiningSeatIsSentThePartysDetails)
+{
+	ServerConfig config = TwoSeats();
+	config.details = true;
+	Server server;
+	Start(server, config, false);
+	server.SetSeatActive(1, false);
+	server.SimTick();
+	server.SimTick(); // the details that went out at the start are sent
+	server.SimTick();
+	std::set<uint32_t> before;
+	for (const auto& event : SeatEvents(server, 1)) {
+		if (event.type == Valhalla::EventType::Detail) before.insert(event.subject);
+	}
+	EXPECT_TRUE(before.empty());
+
+	server.SetSeatActive(1, true);
+	server.SimTick();
+	std::set<uint32_t> joined;
+	bool toOthers = false;
+	for (const Valhalla::OutEvent& out : server.Events()) {
+		Valhalla::EventData event;
+		ASSERT_TRUE(Valhalla::DecodeEvent(out.bytes.data(), out.bytes.size(), event));
+		if (event.type != Valhalla::EventType::Detail) continue;
+		if (out.seat == 1) {
+			joined.insert(event.subject);
+		} else {
+			toOthers = true;
+		}
+	}
+	EXPECT_FALSE(toOthers);
+	for (int i = 0; i < server.GetGame()->GetPartySize(false); ++i) {
+		EXPECT_TRUE(joined.count(PC(server, size_t(i)))) << "party member " << i;
+	}
+	EXPECT_EQ(View(server, 1).activeSeats, 0x3);
+}
+
 TEST_F(ValhallaServerTest, RunsAtTheDeclaredHostTickRate)
 {
 	ServerConfig config = TwoSeats();
@@ -299,15 +464,21 @@ TEST_F(ValhallaServerTest, GoldenScenariosThroughSeatCommands)
 			config.hostSeat = 0;
 		}
 		Server server;
-		Start(server, config);
+		// the host owns the whole party; in the fight it hands the second protagonist to seat 1
+		// (an AssignSeat command, so the assignment is part of the hashed state from tick 1)
+		Start(server, config, false);
 		Game* game = server.GetGame();
 		if (!party) GoldenScenarios::CombatSetup(game);
 		const auto script = party ? GoldenScenarios::PartyCommands() : GoldenScenarios::CombatCommands();
-		const auto& golden = party ? GoldenScenarios::PartyGolden() : GoldenScenarios::CombatGolden();
+		const auto& golden = party ? GoldenScenarios::PartyGolden() : GoldenScenarios::CombatSeatsGolden();
 		std::vector<uint64_t> hashes { ComputeStateHash(*game) };
+		std::vector<uint64_t> plain; // combat: the checkpoints without the assignment
 		size_t sounds = 0;
 		size_t texts = 0;
 		for (unsigned int tick = 1; tick <= GoldenScenarios::Ticks; ++tick) {
+			if (!party && tick == 1) {
+				EXPECT_EQ(Send(server, 0, { GoldenScenarios::HandOverSecond(game) }).accepted, 1u);
+			}
 			for (const SimHarness::Command& cmd : script) {
 				if (cmd.tick != tick) continue;
 				const Actor* pc = game->GetPC(cmd.pc, false);
@@ -322,9 +493,20 @@ TEST_F(ValhallaServerTest, GoldenScenariosThroughSeatCommands)
 			}
 			if (tick % GoldenScenarios::CheckpointEvery == 0 || tick == GoldenScenarios::Ticks) {
 				hashes.push_back(server.StateHash());
+				if (!party) {
+					// the assignment is all that differs from the single-player run
+					const auto seats = game->GetSeatAssignments();
+					game->SetSeatAssignments({});
+					plain.push_back(ComputeStateHash(*game));
+					game->SetSeatAssignments(seats);
+				}
 			}
 		}
 		EXPECT_EQ(hashes, golden) << (party ? "party" : "combat");
+		if (!party) {
+			std::vector<uint64_t> expected(GoldenScenarios::CombatGolden().begin() + 1, GoldenScenarios::CombatGolden().end());
+			EXPECT_EQ(plain, expected);
+		}
 		if (!party) {
 			// the fight is heard and reported
 			EXPECT_GT(sounds + texts, 0u);
@@ -382,7 +564,7 @@ TEST_F(ValhallaServerTest, FuzzedInputNeverReachesTheGameUnchecked)
 	Server server;
 	Start(server, TwoSeats());
 	std::mt19937_64 rng(0x5EED);
-	const std::vector<uint8_t> valid = Bytes({ Command::Action(PC(server, 0), "MoveToPoint([1200.950])"), Command::Action(PC(server, 0), "NIDSpecial3()", 0, Rabbit(server)) });
+	const std::vector<uint8_t> valid = Bytes({ Command::Action(PC(server, 0), "MoveToPoint([1200.950])"), Command::Action(PC(server, 0), "NIDSpecial3()", 0, Rabbit(server)), AssignSeat(PC(server, 1), 1) });
 
 	size_t accepted = 0;
 	size_t rejected = 0;

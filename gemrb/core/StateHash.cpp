@@ -818,6 +818,17 @@ uint64_t ComputeStateHash(const Game& game, std::vector<StateHashSection>* secti
 		sec.Part(g, "game/journal", [&](StateHasher& p) { AddJournal(p, game); });
 		sec.Part(g, "game/worldmap", [&](StateHasher& p) { AddWorldMaps(p); });
 		sec.Part(g, "game/stores", [&](StateHasher& p) { AddStores(p); });
+		// which seat commands which party member (only when any is not the host's: single
+		// player and older hashes stay valid)
+		if (!game.GetSeatAssignments().empty()) {
+			sec.Part(g, "game/seats", [&](StateHasher& p) {
+				p.Add32(uint32_t(game.GetSeatAssignments().size()));
+				for (const auto& entry : game.GetSeatAssignments()) {
+					p.Add32(entry.first);
+					p.Add8(entry.second);
+				}
+			});
+		}
 	});
 
 	const size_t mapCount = game.GetLoadedMapCount();

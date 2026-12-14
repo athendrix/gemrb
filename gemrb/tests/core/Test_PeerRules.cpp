@@ -15,6 +15,7 @@
 
 #include "DeterminismHarness.h"
 #include "LiveGameFixture.h"
+#include "ValhallaSeats.h"
 
 #include "../../client/ClientLink.h"
 #include "../../client/ClientProtocol.h"
@@ -405,6 +406,7 @@ protected:
 		std::string error;
 		EXPECT_TRUE(server.Start(Config(), &error)) << error;
 		if (!server.Started()) return hashes;
+		HandOutParty(server);
 		WriteData();
 		if (setup) setup(server);
 		LinkServer host(server);
@@ -868,6 +870,7 @@ TEST_F(PeerRulesTest, ALateClientIsShownTheOpenTextScreen)
 	Server server;
 	std::string error;
 	ASSERT_TRUE(server.Start(Config(), &error)) << error;
+	HandOutParty(server);
 	server.HostTick();
 	server.GetGame()->StartTextScreen();
 	const uint32_t serial = server.GetGame()->OpenTextScreen();

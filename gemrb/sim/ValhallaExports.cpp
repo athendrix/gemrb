@@ -85,6 +85,29 @@ void LogIOStats(const Valhalla::Server& server)
 			    double(io.chunksTouched) / 16.0, double(io.bytesOfFiles) / (1024.0 * 1024.0), cache.bytes / 1024, cache.misses));
 }
 
+// Valhalla's player_active, as last seen: seats join and leave mid-session (SPEC §24.18)
+std::vector<bool>& SeatsSeen()
+{
+	static std::vector<bool> seen;
+	return seen;
+}
+
+// before a tick's commands: who left gives the host its party members back, who joined gets the
+// details sent before it came with the next tick's events (details go out only when they
+// change; the host sends it a key view itself)
+void FollowSeats(Valhalla::Server& server, bool first)
+{
+	std::vector<bool>& seen = SeatsSeen();
+	const uint8_t seats = server.Config().seats;
+	seen.resize(seats, true);
+	for (uint8_t p = 0; p < seats; ++p) {
+		const bool on = vh_player_active(p) != 0;
+		if (!first && on == seen[p]) continue;
+		seen[p] = on;
+		server.SetSeatActive(p, on, !first);
+	}
+}
+
 std::vector<uint8_t>& CommandBuffer()
 {
 	static std::vector<uint8_t> buffer;
@@ -245,6 +268,7 @@ extern "C"
 			return;
 		}
 		CommandBuffer().assign(TheServer().Config().commandMax, 0);
+		FollowSeats(TheServer(), true);
 		Publish(TheServer());
 	}
 
@@ -254,6 +278,7 @@ extern "C"
 		Valhalla::Server& server = TheServer();
 		if (!server.Started()) return; // init failed (and said why): an idle server
 		std::vector<uint8_t>& buffer = CommandBuffer();
+		FollowSeats(server, false);
 		const uint8_t seats = server.Config().seats;
 		for (uint8_t p = 0; p < seats; ++p) {
 			const int32_t n = vh_command(p, buffer.data(), buffer.size());

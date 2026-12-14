@@ -17,6 +17,8 @@
 #include "GameScript/GameScript.h"
 #include "Scriptable/Actor.h"
 
+#include <algorithm>
+
 namespace GemRB {
 
 namespace CommandDetail {
@@ -90,6 +92,130 @@ namespace CommandDetail {
 	bool ApplyEndCutScene(const Command&)
 	{
 		core->SetCutSceneMode(false);
+		return true;
+	}
+
+	// --- seats (fork/CLIENT.md §10a) ---------------------------------------------------------
+
+	namespace {
+		bool RefuseSeat(std::string* reason, const char* why)
+		{
+			if (reason) *reason = why;
+			return false;
+		}
+
+		bool SeatInRange(int32_t seat)
+		{
+			return seat >= 0 && seat < int32_t(Game::MaxSeats);
+		}
+	}
+
+	bool CheckAssignSeat(const Game& game, const Command& cmd, std::string* reason)
+	{
+		if (cmd.target || !cmd.text.empty() || !cmd.resref.IsEmpty() || cmd.flags || !cmd.point.IsZero() || cmd.ints[2] || cmd.ints[3]) {
+			return RefuseSeat(reason, "unexpected arguments");
+		}
+		if (!SeatInRange(cmd.ints[0])) return RefuseSeat(reason, "no such seat");
+		if (cmd.actors.empty()) {
+			// a seat's party back to the host
+			if (cmd.ints[0] != Game::HostSeat || !SeatInRange(cmd.ints[1])) return RefuseSeat(reason, "a seat's party goes back to the host");
+			return true;
+		}
+		if (cmd.ints[1]) return RefuseSeat(reason, "unexpected arguments");
+		for (size_t i = 0; i < cmd.actors.size(); ++i) {
+			const Actor* actor = game.GetActorByGlobalID(cmd.actors[i]);
+			if (!actor || !actor->InParty || game.InParty(actor) < 0) return RefuseSeat(reason, "not a party member");
+			if (std::find(cmd.actors.begin(), cmd.actors.begin() + std::ptrdiff_t(i), cmd.actors[i]) != cmd.actors.begin() + std::ptrdiff_t(i)) {
+				return RefuseSeat(reason, "a party member named twice");
+			}
+		}
+		return true;
+	}
+
+	bool ApplyAssignSeat(Game& game, const Command& cmd, int& changed)
+	{
+		changed = 0;
+		std::string reason;
+		if (!CheckAssignSeat(game, cmd, &reason)) {
+			Log(WARNING, "Command", "Seat assignment refused: {}: {}", reason, cmd.dump());
+			return false;
+		}
+		if (cmd.actors.empty()) {
+			changed = int(game.ReleaseSeat(uint8_t(cmd.ints[1])));
+		} else {
+			for (ieDword id : cmd.actors) {
+				if (game.SeatOf(id) == uint8_t(cmd.ints[0])) continue;
+				game.AssignSeat(id, uint8_t(cmd.ints[0]));
+				++changed;
+			}
+		}
+		if (changed) core->SetEventFlag(EF_PORTRAIT); // who commands whom shows on the portraits
+		return true;
+	}
+
+	namespace {
+		bool SeatCommands(const Game& game, ieDword id, uint8_t seat, std::string* reason)
+		{
+			const Actor* actor = game.GetActorByGlobalID(id);
+			if (!actor) {
+				if (reason) *reason = fmt::format("no actor {}", id);
+				return false;
+			}
+			if (actor->InParty) {
+				if (game.SeatOf(actor) == seat) return true;
+				if (reason) *reason = fmt::format("actor {} belongs to another seat", id);
+				return false;
+			}
+			// charmed creatures and summons answer to every seat
+			if (actor->GetStat(IE_EA) <= EA_CHARMED) return true;
+			if (reason) *reason = fmt::format("actor {} is not under the players' control", id);
+			return false;
+		}
+	}
+
+	bool CheckSeatOwnership(const Game& game, const Command& cmd, std::string* reason)
+	{
+		// the host hands party members over; whom it names are not commanded by it
+		if (cmd.verb == CommandVerb::AssignSeat) return true;
+		for (ieDword id : cmd.actors) {
+			if (!SeatCommands(game, id, cmd.seat, reason)) return false;
+		}
+		switch (cmd.verb) {
+			case CommandVerb::DropItem:
+				// the party member handing the item over
+				if (cmd.target && !SeatCommands(game, cmd.target, cmd.seat, reason)) return false;
+				break;
+			case CommandVerb::SwapPCs:
+				for (size_t i = 0; i < 2; ++i) {
+					const int slot = cmd.ints[i];
+					const Actor* pc = slot >= 0 && slot < game.GetPartySize(false) ? game.GetPC(size_t(slot), false) : nullptr;
+					if (!pc || game.SeatOf(pc) != cmd.seat) {
+						if (reason) *reason = fmt::format("party slot {} is not this seat's", slot);
+						return false;
+					}
+				}
+				break;
+			case CommandVerb::Batch:
+				{
+					std::vector<uint8_t> bytes(cmd.text.begin(), cmd.text.end());
+					std::vector<Command> parts;
+					if (!DeserializeCommands(bytes, parts)) {
+						if (reason) *reason = "malformed batch";
+						return false;
+					}
+					for (Command& part : parts) {
+						if (part.verb == CommandVerb::Batch) {
+							if (reason) *reason = "nested batch";
+							return false;
+						}
+						part.seat = cmd.seat;
+						if (!CheckSeatOwnership(game, part, reason)) return false;
+					}
+					break;
+				}
+			default:
+				break;
+		}
 		return true;
 	}
 }

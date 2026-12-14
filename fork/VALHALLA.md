@@ -100,8 +100,9 @@ command format: LEB128, ~10–60 bytes per command) and:
    they arrived in.
 
 Refused input is reported to its seat as a `CommandRejected` event (index, reason, text), at most 16 per seat
-and tick (`Submit()` counts all of them). Seat ownership: party members are assigned round-robin by party slot
-when they first appear (slot `i` → seat `i mod seats`); `Server::SetOwner()` changes it. Pause is a command like
+and tick (`Submit()` counts all of them). Seat ownership: the host (seat 0) commands every party member until it hands one to a seat
+with `AssignSeat` (verb 46, host only; CLIENT.md §10a), which is simulation state (`Game::SeatOf()`, hashed,
+saved); a seat that leaves gives its members back (below). Pause is a command like
 any other: one player pausing pauses everyone, as in the original multiplayer. (The demo pauses itself when its
 scripts first run; a player unpauses.)
 
@@ -124,7 +125,7 @@ Format version 1 (`ValhallaViewVersion=1`):
 | 28 | u8 seat, u8 flags (1 paused, 2 cutscene, 4 dialogue open, 8 truncated: `view_max` reached) |
 | 30 | u8 area count, u8 party size |
 | 32 | u32 party gold |
-| 36 | u8 host ticks per simulation tick, u8 seats, u16 reserved |
+| 36 | u8 host ticks per simulation tick, u8 seats, u16 the seats in the session (bit `p`: `player_active(p)`) |
 
 Then **the party**, 16 bytes per member in party order: u32 actor ID, u8 slot, u8 owner seat (255 none), u8
 flags (4 owned by this seat, 2 selected), u8 index of its area in this view (255 none), char[8] area name.
@@ -262,13 +263,15 @@ There is no character generation in a session: the server loads a save.
   does: `LoadScreen.StartLoadScreen()`, `GemRB.LoadGame()`, `GemRB.EnterGame()`. The client's GUI is then the
   game's own (`GUIScripts/bg2` for `bg2ee`), and `ValhallaPlay::GameEntered` makes that game the mirror of the
   server's. If the slot is missing it logs that and shows the start screen.
-- **Seats and party members:** `Server::AssignOwners()` gives party slot `i` to seat `i mod seats` when the
-  member first appears, where `seats` is Valhalla's `player_count()`: the ROM's `features.max_players`, not the
-  number of people who joined. So a ROM for two people must be bound with `--players 2` (`PLAYERS=2`): player 1
-  gets party positions 1, 3, 5 (position 1 is the protagonist), player 2 positions 2, 4, 6. With the engine's default of 6 seats
-  and two people, four members would belong to absent seats and nobody could command them. A party smaller
-  than the seats leaves the last seats without members (they watch). Ownership never changes during a
-  session (`SetOwner()` has no command yet).
+- **Seats and party members:** `player_count()` (the ROM's `features.max_players`, 6 in `manifest.toml`) is
+  only a cap on how many people can be in the session. The host (seat 0) owns the whole party by default and
+  hands members to seats with `AssignSeat` (the portrait's right-click menu or the Party control window,
+  `PartyControl.py`; CLIENT.md §10a). Each host tick the server polls `player_active(p)` for every seat
+  (`FollowSeats` in `ValhallaExports.cpp`): a seat that joins gets the party's details (its key view comes from
+  Valhalla), a seat that leaves stops being heard and its members go back to the host by an `AssignSeat` of the
+  session itself (seat 255, applied with the next simulation tick, so replays and other instances agree). The
+  view header carries the active seats; each party record its owner. A single player is "the host owns all": no
+  assignment, no `game/seats` hash section, the single-player golden hashes unchanged.
 
 ### Resource I/O for a large install
 
@@ -330,7 +333,7 @@ real disk, and the time to bind 3 GB.
 
 ## Tests and measurements
 
-- `Test_gemrb_core --gtest_filter='Valhalla*'` (11 tests): views list the demo's actors with the right
+- `Test_ValhallaServer.cpp` (15 tests): views list the demo's actors with the right
   positions, HP and ownership; two seats' commands apply in (seat, sequence) order whatever their arrival order
   and forged seat, tick and sequence fields; foreign actors, nobody's creatures, missing actors, other seats'
   party slots, batches hiding any of these, forbidden script actions, object references, unknown seats,
@@ -338,18 +341,27 @@ real disk, and the time to bind 3 GB.
   rate; **the golden hashes with the scripted commands sent as seat input**; two server instances fed the same
   input give identical views, hashes and events on all 150 ticks; 20 000 fuzzed inputs (random bytes, bit
   flips, truncations, huge varints) and 20 000 fuzzed views and events decode safely; views stay within
-  `view_max`; pause is a seat command.
+  `view_max`; pause is a seat command. Seats (CLIENT.md §10a): the host owns the party until it assigns members,
+  players can neither command unassigned members nor assign, malformed assignments are refused, an assignment
+  is hashed and lets the seat command its member and not the host; a reassignment applies before the old
+  owner's commands of the same tick; a seat that leaves is no longer heard and its members return to the host
+  by a session command; a joining seat gets every party member's details, nobody else does. The combat golden
+  run hands protagonist 2 to seat 1 on tick 1 (`CombatSeatsGolden`); without the assignment every checkpoint
+  hashes to `CombatGolden`, so the simulation is the single-player one.
 - `gemrb-valhalla-smoke` drives `valhalla_server_init`/`valhalla_server_tick` against a fake host linked into
   the same module (definitions take precedence over the `valhalla` imports): four host ticks per simulation
   tick, garbage input from every seat now and then, Valhalla's limits checked where the host would trap.
   ctest runs it for both scenarios; `platforms/wasm/run-valhalla-smoke.sh` runs it under wasmtime and, with
-  `NATIVE=…`, compares the output digest with the native build's.
+  `NATIVE=…`, compares the output digest with the native build's.  `--play N` runs the configured game with `--seats N`, `--exec T:SLOT:ACTION`
+  (seat 0's script action), `--assign T:SLOT:SEAT` (the host's `AssignSeat`), `--join`/`--leave T:SEAT`
+  (`player_active`) and `--dump-views FILE` (`--dump-seat N`: that seat's), checking every view's owners and
+  active seats against the game.
 
 | wasmtime 51 (`-W exceptions=y`), x86_64 host shared with other builds | native (GCC 13) | wasm32-wasip1 (clang 23) |
 |---|---|---|
 | golden checkpoints through the exports (party + combat) | 38/38 | 38/38 |
 | output digest (every view and event published), party / combat, view v1 without details | `0x6D7DAC2257B78E1C` / `0x4B62249B53F11C64` | identical |
-| the same with view v2 and details (the default since `client-split`), combat | `0x25E0E232BF2B341B` | not rechecked yet |
+| the same with view v2 and details (the default since `client-split`), party / combat; since `client-party` the header carries the active seats and the combat run hands protagonist 2 to seat 1 | `0x47CD69EE89283868` / `0x059F9AF3FFAE1A86` | identical |
 | garbage inputs rejected and reported, party / combat | 134 / 534 | 134 / 534 |
 | linear memory | | 25.1 MiB |
 | `gemrb-valhalla-server.wasm` | | 9.8 MB, 4.1 MB stripped (gemrb-sim: 4.0 MB) |
@@ -400,14 +412,12 @@ cache have to answer. Details: `platforms/wasm/README.md`.
 
 - Starting a **new** real game in a session (chargen, the start-of-game scripts); a session starts from a save
   (`ValhallaLoadSave`, above) or the demo.
-- Seats follow `player_count()` (the ROM's player slots), not who joined: members of absent seats can't be
-  commanded until ownership can change by command.
 - A cache in guest memory, and dropping pointer-keyed or address-dependent state from anything a snapshot
   restore could disturb (the S4 risks list).
 - ~~The client module~~ (CLIENT.md M5: `client.wasm` with the GUI, video, input, audio); in the view: equipment appearance, visual effects, area animations; deltas.
 - More presentation hooks: journal notices, movies, music changes, screen shake and fades, portrait icons,
   `GameControl::SetDisplayText` (centred messages); a dialogue test (needs a demo area with a talker).
-- Seat ownership changes by command (`SetOwner()` exists, no verb carries it), a per-seat held item in the
+- A per-seat held item in the
   view (`Game::GetHeldItem(seat)`), a per-seat selection (selection is global game state today).
 - Policy: `CheckPeerCommand()` lets peers send `SetStat` on actors they command and `PartyGold` changes within
   ±1 000 000 (the record screen and stores use them); a session that must not trust its players would want

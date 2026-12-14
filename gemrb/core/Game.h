@@ -297,6 +297,9 @@ private:
 	std::map<uint8_t, OpenBag> openBags; // by seat
 	// the player's own journal notes (CommandVerb::JournalEntry): strref (PlayerNoteBase + n) -> UTF-8
 	std::map<ieDword, std::string> playerNotes;
+	// which player seat commands a party member (CommandVerb::AssignSeat): global ID -> seat;
+	// party members without an entry are the host's (single player: all of them)
+	std::map<ieDword, uint8_t> seatAssignments;
 
 public:
 	std::vector<Actor*> selected;
@@ -596,6 +599,20 @@ public:
 	const std::string* GetPlayerNote(ieStrRef strref) const;
 	const std::map<ieDword, std::string>& GetPlayerNotes() const noexcept { return playerNotes; }
 	void SetPlayerNotes(std::map<ieDword, std::string> notes) { playerNotes = std::move(notes); }
+	/** The seat that commands party members nobody else was given: the session's host. */
+	static constexpr uint8_t HostSeat = 0;
+	/** Player seats a party member can be given to (Valhalla::MaxSeats). */
+	static constexpr uint8_t MaxSeats = 16;
+	/** The seat commanding party member actor (HostSeat unless assigned); HostSeat for others. */
+	uint8_t SeatOf(const Actor* actor) const;
+	uint8_t SeatOf(ieDword globalID) const;
+	/** Party member globalID is commanded by seat from now on (HostSeat: back to the host). */
+	void AssignSeat(ieDword globalID, uint8_t seat);
+	/** Every party member of seat goes back to the host; returns how many. */
+	size_t ReleaseSeat(uint8_t seat);
+	/** The party members given to other seats than the host's, by global ID (only party members). */
+	const std::map<ieDword, uint8_t>& GetSeatAssignments() const noexcept { return seatAssignments; }
+	void SetSeatAssignments(std::map<ieDword, uint8_t> assignments);
 	CommandQueue& GetCommandQueue() noexcept { return commands; }
 	const CommandQueue& GetCommandQueue() const noexcept { return commands; }
 	bool IsPaused() const noexcept { return paused; }

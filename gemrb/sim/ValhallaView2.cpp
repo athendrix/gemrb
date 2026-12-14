@@ -109,7 +109,7 @@ namespace Valhalla {
 		w.U16(0); // sections, patched
 		w.U32(seat < lastSequence.size() ? lastSequence[seat] : 0);
 		w.I16(Short(game->Reputation));
-		w.U16(0);
+		w.U16(ActiveSeats());
 
 		// the party, as version 1
 		for (int i = 0; i < partySize; ++i) {

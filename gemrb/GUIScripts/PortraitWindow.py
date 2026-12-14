@@ -193,9 +193,9 @@ def SetupPortraitButton (Button, pcID, needControls = 0):
 	GUICommon.SetButtonAnchor (Button, xAnchor, yAnchor)
 
 	if needControls or GameCheck.IsIWD2 ():
-		Button.OnRightPress (GUICommonWindows.OpenInventoryWindowClick)
+		Button.OnRightPress (lambda btn: PortraitRightPress (btn, GUICommonWindows.OpenInventoryWindowClick))
 	else:
-		Button.OnRightPress (GUICommonWindows.PortraitButtonOnPress)
+		Button.OnRightPress (lambda btn: PortraitRightPress (btn, GUICommonWindows.PortraitButtonOnPress))
 
 	Button.OnPress (GUICommonWindows.PortraitButtonOnPress)
 	Button.OnShiftPress (GUICommonWindows.PortraitButtonOnShiftPress)
@@ -206,6 +206,7 @@ def SetupPortraitButton (Button, pcID, needControls = 0):
 	Button.SetAction (lambda: GemRB.GameControlLocateActor(-1), IE_ACT_MOUSE_LEAVE)
 
 	AddStatusFlagLabel (Button, pcID)
+	AddSeatLabel (Button, pcID)
 	SetupButtonBorders (Button)
 	if GameCheck.IsIWD1 () or GameCheck.IsIWD2 ():
 		AddHPLabel (Button, pcID)
@@ -225,6 +226,22 @@ def AddStatusFlagLabel (Button, i):
 	label = Button.CreateLabel (199 + i, StatesFont, "", align) #level up icon is on the right
 	label.SetFrame (Button.GetInsetFrame (4))
 	return label
+
+# in a session with several players: which seat commands the member (PartyControl.py)
+def AddSeatLabel (Button, i):
+	align = IE_FONT_ALIGN_BOTTOM | IE_FONT_ALIGN_RIGHT | IE_FONT_SINGLE_LINE
+	label = Button.CreateLabel (299 + i, "NUMBER", "", align)
+	label.SetFrame (Button.GetInsetFrame (4, 4, 6, 6))
+	label.SetFlags (IE_GUI_VIEW_IGNORE_EVENTS, OP_OR)
+	return label
+
+def PortraitRightPress (btn, default):
+	"""The host's right-click opens the party control (who commands whom) once another player
+	joined; else as before."""
+	import PartyControl
+	if PartyControl.IsHost () and PartyControl.Shared () and PartyControl.OpenPartyControlWindow (btn.Value):
+		return
+	default (btn)
 
 # overlay a label, so we can display the hp with the correct font. Regular button label
 #   is used by effect icons
@@ -320,6 +337,8 @@ def UpdatePortraitWindow ():
 	if not Window:
 		return
 
+	import PartyControl
+	PartyControl.UpdatePartyControlWindow ()
 	pc = GemRB.GameGetSelectedPCSingle ()
 
 	def SetIcons(Button):
@@ -365,6 +384,13 @@ def UpdatePortraitWindow ():
 			states.append(effects[x])
 
 		Button.SetText(states)
+
+		SeatLabel = Window.GetControl (299 + pcID)
+		if SeatLabel:
+			badge = PartyControl.SeatBadge (pcID)
+			SeatLabel.SetText (badge[0] if badge else "")
+			if badge:
+				SeatLabel.SetColor (badge[1])
 
 	def EnablePortrait(Button):
 		Button.SetVisible(True)

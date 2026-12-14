@@ -299,12 +299,64 @@ int Game::DelPC(unsigned int slot, bool autoFree)
 		return -1;
 	}
 	SelectActor(PCs[slot], false, SELECT_NORMAL);
+	// a seat commands only party members: one that leaves is nobody's (and the host's if it rejoins)
+	seatAssignments.erase(PCs[slot]->GetGlobalID());
 	if (autoFree) {
 		delete (PCs[slot]);
 	}
 	std::vector<Actor*>::iterator m = PCs.begin() + slot;
 	PCs.erase(m);
 	return 0;
+}
+
+uint8_t Game::SeatOf(ieDword globalID) const
+{
+	const auto it = seatAssignments.find(globalID);
+	return it == seatAssignments.end() ? HostSeat : it->second;
+}
+
+uint8_t Game::SeatOf(const Actor* actor) const
+{
+	if (!actor || !actor->InParty) return HostSeat;
+	return SeatOf(actor->GetGlobalID());
+}
+
+void Game::AssignSeat(ieDword globalID, uint8_t seat)
+{
+	SimulationWriteGuard::Note("Game::AssignSeat");
+	if (seat == HostSeat || seat >= MaxSeats) {
+		seatAssignments.erase(globalID);
+	} else {
+		seatAssignments[globalID] = seat;
+	}
+}
+
+size_t Game::ReleaseSeat(uint8_t seat)
+{
+	if (seat == HostSeat) return 0;
+	size_t released = 0;
+	for (auto it = seatAssignments.begin(); it != seatAssignments.end();) {
+		if (it->second == seat) {
+			it = seatAssignments.erase(it);
+			++released;
+		} else {
+			++it;
+		}
+	}
+	if (released) SimulationWriteGuard::Note("Game::ReleaseSeat");
+	return released;
+}
+
+void Game::SetSeatAssignments(std::map<ieDword, uint8_t> assignments)
+{
+	for (auto it = assignments.begin(); it != assignments.end();) {
+		if (it->second == HostSeat || it->second >= MaxSeats) {
+			it = assignments.erase(it);
+		} else {
+			++it;
+		}
+	}
+	seatAssignments = std::move(assignments);
 }
 
 bool Game::ReplacePC(Actor* pc, Actor* replacement)
@@ -393,6 +445,7 @@ int Game::LeaveParty(Actor* actor, bool returnCriticalItems)
 	if (slot < 0) {
 		return slot;
 	}
+	seatAssignments.erase(actor->GetGlobalID()); // nobody's now; the host's if it rejoins
 	std::vector<Actor*>::iterator m = PCs.begin() + slot;
 	PCs.erase(m);
 	// if it was the last selected creature, select someone else

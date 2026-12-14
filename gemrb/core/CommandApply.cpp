@@ -557,6 +557,8 @@ namespace {
 				return core->SetPause(cmd.ints[0] ? PauseState::On : PauseState::Off, cmd.ints[1]);
 			case CommandVerb::DismissTextScreen:
 				return cmd.ints[0] > 0 && game.DismissTextScreen(uint32_t(cmd.ints[0]));
+			case CommandVerb::AssignSeat:
+				return CommandDetail::ApplyAssignSeat(game, cmd, value);
 			case CommandVerb::SetModal:
 				{
 					if (cmd.ints[0] < 0 || cmd.ints[0] >= int(Modal::count)) return false;

@@ -252,6 +252,54 @@ namespace SimulationSave {
 			w.EndChunk(chunk);
 		}
 
+		bool SameName(const Scriptable& scr, const std::string& name);
+
+		// which seat commands which party member (CommandVerb::AssignSeat), by party slot and
+		// scripting name: the global IDs of a loaded game are its own
+		void WriteSeatAssignments(Writer& w, const Game& game)
+		{
+			if (game.GetSeatAssignments().empty()) return; // no chunk while the host has everyone
+			std::vector<std::pair<uint32_t, uint8_t>> entries;
+			for (int i = 0; i < game.GetPartySize(false); ++i) {
+				const Actor* pc = game.GetPC(size_t(i), false);
+				const uint8_t seat = game.SeatOf(pc);
+				if (pc && seat != Game::HostSeat) entries.emplace_back(uint32_t(i), seat);
+			}
+			if (entries.empty()) return;
+			const size_t chunk = w.BeginChunk("SEAT");
+			w.U32(uint32_t(entries.size()));
+			for (const auto& entry : entries) {
+				const auto& name = game.GetPC(entry.first, false)->GetScriptName();
+				w.U32(entry.first);
+				w.U32(entry.second);
+				w.Name(name.c_str(), name.length());
+			}
+			w.EndChunk(chunk);
+		}
+
+		// untrusted: party slots that exist and hold the named member, seats in range
+		size_t ReadSeatAssignments(Reader& r, Game& game)
+		{
+			const uint32_t count = r.U32();
+			if (r.Failed() || count > uint32_t(game.GetPartySize(false))) return 0;
+			std::map<ieDword, uint8_t> assignments;
+			for (uint32_t i = 0; i < count && !r.Failed(); ++i) {
+				const uint32_t slot = r.U32();
+				const uint32_t seat = r.U32();
+				const std::string name = r.Name();
+				if (r.Failed() || seat >= Game::MaxSeats) return 0;
+				const Actor* pc = slot < uint32_t(game.GetPartySize(false)) ? game.GetPC(slot, false) : nullptr;
+				if (!pc || !SameName(*pc, name)) {
+					Log(WARNING, "SimulationSave", "Party slot {} is no longer '{}': its seat is the host's", slot, name);
+					continue;
+				}
+				assignments[pc->GetGlobalID()] = uint8_t(seat);
+			}
+			const size_t read = assignments.size();
+			game.SetSeatAssignments(std::move(assignments));
+			return read;
+		}
+
 		// untrusted like any file: the note rules, the strref range, the count and size caps
 		size_t ReadPlayerNotes(Reader& r, Game& game)
 		{
@@ -640,6 +688,9 @@ namespace SimulationSave {
 			} else if (std::memcmp(tag, "NOTE", 4) == 0) {
 				Reader r(data.data() + V1Size + chunks.Pos(), chunkSize);
 				applied += ReadPlayerNotes(r, game);
+			} else if (std::memcmp(tag, "SEAT", 4) == 0) {
+				Reader r(data.data() + V1Size + chunks.Pos(), chunkSize);
+				applied += ReadSeatAssignments(r, game);
 			}
 			chunks.Skip(chunkSize);
 		}
@@ -672,6 +723,7 @@ namespace SimulationSave {
 		WriteHeldItems(w, game);
 		WritePlayerNotes(w, game);
 		WriteTextScreen(w, game);
+		WriteSeatAssignments(w, game);
 
 		FileStream str;
 		const path_t path = PathJoin(folder, FileName);

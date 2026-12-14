@@ -8,6 +8,7 @@
 // view, and malformed messages from either side are refused without harm.
 
 #include "LiveGameFixture.h"
+#include "ValhallaSeats.h"
 
 #include "../../client/ClientLink.h"
 #include "../../client/ClientProtocol.h"
@@ -72,6 +73,7 @@ protected:
 	{
 		std::string error;
 		ASSERT_TRUE(server.Start(Config(), &error)) << error;
+		HandOutParty(server);
 		GoldenScenarios::CombatSetup(server.GetGame());
 	}
 
@@ -630,6 +632,126 @@ TEST_F(ClientLinkTest, AWalkFromAClientSeatMovesThePartyMemberTheClientSees)
 			       << (server.GetGame()->IsPaused() ? "paused" : "running");
 	// the walk applies at the next tick and the first step is that tick's
 	EXPECT_LE(movedAt, WalkAt + 2);
+}
+
+// players join and leave mid-session (fork/CLIENT.md §10a): the host owns the party until it
+// hands a member to a seat, a client that joins late gets a key view and the party's details,
+// and one that goes away gives its members back; all of it matches the direct feed
+TEST_F(ClientLinkTest, PlayersJoinAndLeaveAndTheHostAssignsThePartyMatchingTheDirectFeed)
+{
+	constexpr unsigned int JoinAt = 5, AssignAt = 6, WalkAt = 8, LeaveAt = 12, Ticks = 16;
+	const auto assign = [](ieDword actor, uint8_t seat) {
+		Command cmd(CommandVerb::AssignSeat);
+		cmd.actors.push_back(actor);
+		cmd.ints[0] = seat;
+		return cmd;
+	};
+	const auto plan = [&](unsigned int tick, uint8_t seat, ieDword pc1) -> std::vector<Command> {
+		if (seat == 0 && tick == 2) {
+			Command unpause(CommandVerb::Pause);
+			unpause.ints[1] = PF_QUIET | PF_FORCED;
+			return { unpause };
+		}
+		if (seat == 0 && tick == AssignAt) return { assign(pc1, 1) };
+		if (seat == 1 && tick == WalkAt) return { Command::Action(pc1, "MoveToPoint([700.800])") };
+		return {};
+	};
+
+	std::vector<uint64_t> hashes;
+	{
+		Server server;
+		std::string error;
+		ASSERT_TRUE(server.Start(Config(), &error)) << error;
+		GoldenScenarios::CombatSetup(server.GetGame());
+		server.SetSeatActive(1, false); // nobody in seat 1 yet
+		const ieDword pc0 = PC(server, 0), pc1 = PC(server, 1);
+		LinkServer host(server);
+		std::unique_ptr<LinkClient> links[2];
+		LoopbackTransport* seat1End = nullptr;
+		ClientWorld worlds[2];
+		const auto connect = [&](uint8_t seat) {
+			auto pair = LoopbackTransport::CreatePair();
+			host.AddClient(std::move(pair.first));
+			if (seat == 1) seat1End = pair.second.get();
+			links[seat].reset(new LinkClient(std::move(pair.second), seat));
+		};
+		connect(0);
+		host.Poll();
+		links[0]->Poll(worlds[0], 0);
+		ASSERT_TRUE(links[0]->Welcomed());
+		EXPECT_EQ(server.ActiveSeats(), 0x1);
+
+		for (unsigned int tick = 1; tick <= Ticks; ++tick) {
+			if (tick == JoinAt) connect(1);
+			if (tick == LeaveAt) seat1End->Close();
+			for (uint8_t seat = 0; seat < 2; ++seat) {
+				const std::vector<Command> cmds = plan(tick, seat, pc1);
+				if (!cmds.empty() && links[seat]) {
+					ASSERT_TRUE(links[seat]->SendCommands(SerializeCommands(cmds)));
+				}
+			}
+			host.Poll();
+			if (tick == JoinAt) {
+				// the late client is welcomed with a key view of the game as it is now, and the
+				// details of the whole party, which went out long before it joined
+				links[1]->Poll(worlds[1], tick * 66);
+				ASSERT_TRUE(links[1]->Welcomed()) << links[1]->Error();
+				EXPECT_EQ(worlds[1].LatestBytes(), server.View(1));
+				for (ieDword id : { pc0, pc1 }) {
+					EXPECT_NE(worlds[1].Detail(id), nullptr) << id;
+				}
+				EXPECT_EQ(server.ActiveSeats(), 0x3);
+			}
+			server.HostTick();
+			host.Publish();
+			for (uint8_t seat = 0; seat < 2; ++seat) {
+				if (!links[seat] || (seat == 1 && tick >= LeaveAt)) continue;
+				links[seat]->Poll(worlds[seat], tick * 66);
+				ASSERT_TRUE(links[seat]->Open()) << links[seat]->Error();
+				ASSERT_EQ(worlds[seat].LatestBytes(), server.View(seat)) << "tick " << tick << " seat " << int(seat);
+				for (const auto& event : worlds[seat].TakeEvents()) {
+					EXPECT_NE(event.type, Valhalla::EventType::CommandRejected) << "tick " << tick << ": " << event.text;
+				}
+			}
+			const Game* game = server.GetGame();
+			if (tick == AssignAt) {
+				EXPECT_EQ(game->SeatOf(pc1), 1);
+				EXPECT_EQ(worlds[1].Latest().party[1].owner, 1);
+				EXPECT_EQ(worlds[0].Latest().party[1].owner, 1);
+			}
+			if (tick == WalkAt) {
+				ASSERT_FALSE(server.LastApplied().empty());
+				EXPECT_EQ(server.LastApplied().back().seat, 1);
+			}
+			if (tick == LeaveAt) {
+				// the server noticed the closed link: the seat left and its member is the host's
+				EXPECT_EQ(game->SeatOf(pc1), uint8_t(Game::HostSeat));
+				EXPECT_EQ(worlds[0].Latest().activeSeats, 0x1);
+				EXPECT_EQ(worlds[0].Latest().party[1].owner, uint8_t(Game::HostSeat));
+			}
+			hashes.push_back(server.StateHash());
+		}
+	}
+
+	// the same commands and the same joins and leaves, straight to a second server
+	Server direct;
+	std::string error;
+	ASSERT_TRUE(direct.Start(Config(), &error)) << error;
+	GoldenScenarios::CombatSetup(direct.GetGame());
+	direct.SetSeatActive(1, false);
+	const ieDword pc1 = PC(direct, 1);
+	for (unsigned int tick = 1; tick <= Ticks; ++tick) {
+		if (tick == JoinAt) direct.SetSeatActive(1, true);
+		if (tick == LeaveAt) direct.SetSeatActive(1, false);
+		for (uint8_t seat = 0; seat < 2; ++seat) {
+			const std::vector<Command> cmds = plan(tick, seat, pc1);
+			if (cmds.empty()) continue;
+			const std::vector<uint8_t> bytes = SerializeCommands(cmds);
+			direct.Submit(seat, bytes.data(), bytes.size());
+		}
+		direct.HostTick();
+		ASSERT_EQ(direct.StateHash(), hashes[tick - 1]) << "tick " << tick;
+	}
 }
 
 TEST_F(ClientLinkTest, AClientThatMissesViewsRecoversFromAKeyView)

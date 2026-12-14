@@ -419,6 +419,38 @@ void ClientPresenter::Apply(const ClientWorld& world, Game& game)
 	game.GameTime = view.gameTime;
 	// the party's gold (the inventory, the stores and the record screen show it)
 	game.PartyGold = view.partyGold;
+	SyncSeats(game, view);
+}
+
+void ClientPresenter::SyncSeats(Game& game, const Valhalla::ViewData& view) const
+{
+	// who commands whom (the server's assignment) and who is in the session: the portraits
+	// show it, the host's party control changes it (fork/CLIENT.md §10a)
+	std::map<ieDword, uint8_t> seats;
+	for (const Valhalla::ViewPartyMember& pc : view.party) {
+		if (pc.owner != Game::HostSeat && pc.owner < Game::MaxSeats) seats[pc.id] = pc.owner;
+	}
+	CommandQueue& queue = game.GetCommandQueue();
+	// a server older than the seat mask: every seat it has
+	const uint16_t active = view.activeSeats ? view.activeSeats : uint16_t((1u << std::min<unsigned>(view.seats, 16)) - 1);
+	if (seats == game.GetSeatAssignments() && queue.sessionSeats == active && queue.sessionSeat == view.seat) return;
+	const bool first = queue.sessionSeats == 0;
+	std::vector<std::pair<Actor*, bool>> changed; // party members this seat gained or lost
+	for (const Valhalla::ViewPartyMember& pc : view.party) {
+		Actor* actor = Mirror(pc.id);
+		if (!actor || game.InParty(actor) < 0) continue;
+		const bool had = game.SeatOf(actor) == queue.sessionSeat;
+		const bool has = pc.owner == view.seat;
+		if (!first && had != has) changed.emplace_back(actor, has);
+	}
+	game.SetSeatAssignments(std::move(seats));
+	queue.sessionSeats = active;
+	queue.sessionSeat = view.seat;
+	// what the seat now commands is selected, what it lost is not
+	for (const auto& change : changed) {
+		game.SelectActor(change.first, change.second, SELECT_QUIET);
+	}
+	core->SetEventFlag(EF_PORTRAIT);
 }
 
 void ClientPresenter::SyncDoors(Map& area, const ViewArea& record) const

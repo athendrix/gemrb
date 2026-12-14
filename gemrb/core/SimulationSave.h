@@ -70,6 +70,11 @@ class Game;
  *         sum of the class levels) and XP still match; a character another engine changed keeps
  *         its CRE class and level.
  *
+ *   SEAT  (only while a party member is another seat's than the host's) the seat assignments
+ *         (Game::SeatOf, CommandVerb::AssignSeat): count, then per party member its party slot,
+ *         seat and scripting name. Applied in every mode with NOTE and CLSL; a slot whose
+ *         member is no longer that one goes back to the host.
+ *
  * Not kept: visual effects (no IE format stores them; effect-owned overlays are recreated by
  * their effects with fresh timing) and projectiles in flight (not saved at all), so neither
  * are their clocks. What the GAM stores (weather bits, game time in seconds, ...) is not
@@ -78,7 +83,7 @@ class Game;
  * Later versions may only append (new chunks, or new fields at the end of a chunk); a reader
  * takes the version 1 prefix of any newer file and the chunks it knows.
  *
- * Saving always writes the file. Loading applies it (except CLSL) only in deterministic mode, so normal play
+ * Saving always writes the file. Loading applies it (except CLSL, NOTE, SEAT) only in deterministic mode, so normal play
  * keeps its time-seeded RNG and a reload still rerolls. A missing, unreadable or stale file
  * (its game time or real time does not match the GAM, e.g. because another engine rewrote the
  * save) leaves the freshly seeded RNG in place.

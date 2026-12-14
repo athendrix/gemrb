@@ -119,6 +119,47 @@ namespace GoldenScenarios {
 		return golden;
 	}
 
+	/**
+	 * The combat scenario as two seats of a session server play it (fork/CLIENT.md §10a): the host
+	 * (seat 0) owns the party and hands the second protagonist to seat 1 on tick 1 with this
+	 * command, then each seat commands its own. Only the assignment (game/seats) differs from the
+	 * single-player run, so these hashes differ from CombatGolden() from tick 1 on; the test
+	 * (ValhallaServerTest.GoldenScenariosThroughSeatCommands) checks that, without the assignment,
+	 * each checkpoint's state hashes to CombatGolden()'s.
+	 */
+	inline GemRB::Command HandOverSecond(const Game* game, uint8_t seat = 1)
+	{
+		GemRB::Command cmd(CommandVerb::AssignSeat);
+		cmd.actors.push_back(game->GetPC(1, false)->GetGlobalID());
+		cmd.ints[0] = seat;
+		return cmd;
+	}
+
+	inline const std::vector<uint64_t>& CombatSeatsGolden()
+	{
+		static const std::vector<uint64_t> golden = {
+			0x7A2F70169E998412ULL, // tick 0
+			0x81C03FE70154B79DULL, // tick 25
+			0xD83BE11821A2A8FDULL, // tick 50
+			0xB3B0C69016A1D9F6ULL, // tick 75
+			0x264A3C7209FEA8D3ULL, // tick 100
+			0x989D462F95B5DB0CULL, // tick 125
+			0xA3F7F9C1E4BEC96CULL, // tick 150
+			0xACDF0E23181EEAC1ULL, // tick 175
+			0xA5BED5F789B82E60ULL, // tick 200
+			0x3DFB6C80A5FCBFC3ULL, // tick 225
+			0xC87F55CBE5017C93ULL, // tick 250
+			0xE07CF6655A8B25E2ULL, // tick 275
+			0x9F0FC968B43BAFB1ULL, // tick 300
+			0x27EB2D9C16F57A4AULL, // tick 325
+			0xA75115B308E4753BULL, // tick 350
+			0x16EBA0A188A3205CULL, // tick 375
+			0x0A7C2C54F74C3B0FULL, // tick 400
+			0x9CBA53892A860E36ULL, // tick 425
+			0x8D800341AAAE5DE4ULL, // tick 450
+		};
+		return golden;
+	}
 }
 }
 
