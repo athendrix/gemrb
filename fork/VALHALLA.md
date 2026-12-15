@@ -328,12 +328,13 @@ opening 18 game seconds in. Skipped without the variables; run on their own, lik
 ### Seats
 
 The seats are Valhalla's `player_count()`, the manifest's `max_players`: 6 for the converted game, which a layer
-cannot change. They are only a cap: the host owns the whole party and hands members to seats (see the Server,
-Client and Seats notes above, and CLIENT.md §10a). `ValhallaSeats = N` lowers the cap: the server reads
-`server/game/valhalla.cfg` after `server/gemrb.cfg`, so any upper rune can set it; `PLAYERS=2 make-save-layer.sh
-...` writes it (also without a save: `make-save-layer.sh - PARENT OUT`). Seats past N get no view and their
-commands are refused. With the bound engine, `PLAYERS=N pack-game-rom.sh ...` writes the same `valhalla.cfg` into
-the game rune.
+cannot change. Every game is a six-player game: a party has six places, whoever joins plays (creates a character or
+is handed one), and `make-bg2ee-hall.sh` sets no limit. They are only a cap: the host owns the whole party and hands
+members to seats (see the Server, Client and Seats notes above, and CLIENT.md §10a). `ValhallaSeats = N` lowers the
+cap for tests and special setups: the server reads `server/game/valhalla.cfg` after `server/gemrb.cfg`, so any upper
+rune can set it; `PLAYERS=2 make-save-layer.sh ...` writes it (also without a save: `make-save-layer.sh - PARENT
+OUT`). Seats past N get no view and their commands are refused. With the bound engine, `PLAYERS=N pack-game-rom.sh
+...` writes the same `valhalla.cfg` into the game rune.
 
 ### Saves (SPEC §28.3, §28.6)
 
