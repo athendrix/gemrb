@@ -525,6 +525,50 @@ choices, the characters and the start are session commands that the server runs 
   when 5erules.2da gets such switches; `NewGame` while *playing* is refused (load a save instead); a client's
   `gemrb.cfg` needs `ValhallaLoadSave = menu` (or no join save) to show the start screen.
 
+### Portraits and voice sets
+
+Every machine of a session plays from the same game files (the ROM), so a portrait or voice set only one player has
+travels through the session, as BG's own saves keep the portraits of imported characters (`core/SessionAssets.h`):
+
+- **What goes.** When a client sends its character (`SessionSubmitCharacter`), a portrait or voice set the
+  description names that this machine has as *loose files* goes to the server first: `<name>.bmp` in the game's or
+  the profile's `portraits/` or `characters/`, the `<set><suffix>.wav` files of a voice set (suffixes `0-9`, `_`,
+  `a-z`) in `sounds/` or `characters/`. What the game's archives or `lang/<language>/sounds` hold needs nothing (every
+  machine has it). Today those folders are the ROM's (the converter copies `portraits/` and `sounds/`), so the
+  upload is the path a player's own file will take once Valhalla lets a client offer one (request 29, below).
+- **The command.** `CharacterAsset` (verb 54): `ints[0]` the kind (0 the large portrait, 1 the small one, 2 a voice
+  clip), `ints[1]` the offset, `ints[2]` the file's size, `ints[3]` a clip's suffix index and its set's clip count;
+  `text` at most 896 bytes (Valhalla's `command_max` is 1024). The client sends one a tick before its other session
+  commands (`PresentationClient::SendSessionUpload`), so the `CreateCharacter` after them finds them; the start screen
+  shows the progress ("Sending your character's portrait and voice set to the server: N%"). BG2:EE-sized portraits
+  (210x330 24-bit, 54x84) take about 15 s, a voice set of 450 KiB about 35 s.
+- **Untrusted bytes.** `CheckSessionCommand` bounds the fields; the server (`SessionAssets::TakeChunk`) takes the parts
+  of one file at a time, in order, and refuses anything else (the file arriving is dropped); at most four parts a
+  seat a tick. A complete file is checked before anything reads it: a portrait is an uncompressed 4/8/24/32-bit BMP
+  with the plain 40-byte header, bottom-up, at most 256 KiB, 64x64 to 512x512 (large) or 16x16 to 128x160 (small),
+  its palette and rows inside the file (what GemRB's BMP importer needs to read it safely); a clip is at most 192 KiB,
+  an Ogg stream of one logical Vorbis stream (every page's CRC, sequence and lacing checked; mono or stereo, 8 to
+  48 kHz; as BG2:EE's own) or a RIFF PCM WAV (8/16-bit); a voice set at most 37 clips and 2 MiB. A seat keeps at
+  most two portraits and one voice set waiting. Tests fuzz the checks and the parts (20 000 mutations each,
+  `Test_SessionAssets.cpp`); the real game's 489 voice clips all pass.
+- **Names and storage.** A file is named by its content (FNV-1a): `#xxxxxxl`/`#xxxxxxs` for portraits, `#xxxxxx` for
+  a voice set (files `#xxxxxx<suffix>.wav`), so the client knows the name the server will use and puts it in the
+  description; another portrait with the same 24-bit name is refused ("choose another"). When the character is made
+  (`Server::CharacterNow`) the files go into the game's cache, and `Interface::SavedExtension` keeps exactly these
+  names in a save's `.sav`, which `SAVImporter` puts back in the cache on a load. Only the uploading seat's
+  character may use its waiting files; one already in the cache any character may use.
+- **To the clients.** The save channel carries them (`SaveAction::Assets`): to every seat when a character with them
+  is made, to a seat that joins (all the cache's), and in every save. A client checks them as the server did, keeps
+  them, and puts them back in its cache after a load clears it.
+- **The staging is part of the session's hash** (`SessionHash`: a digest of every part taken), so replicas that took
+  different parts disagree at once.
+
+**Request 29.** Once a client can offer a file the player picks (read-only, size-capped), `LooseFiles` in
+`GUIScript.cpp` (the folders searched) becomes "the files the player offered", and the import window lists the
+offered `.chr` files too; the server is unchanged: it never reads the player's file system, only the bytes of the
+`CharacterAsset` commands. The `.chr` itself would then travel the same way (a fourth kind), checked by the importer
+the server already uses for the game's characters folder.
+
 ### Level-ups
 
 A level-up in a session is computed by the server from the player's choices (`LevelUp`, verb 53,

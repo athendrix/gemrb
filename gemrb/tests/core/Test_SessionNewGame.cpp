@@ -11,8 +11,10 @@
 #include "ie_stats.h"
 
 #include "LiveGameFixture.h"
+#include "SessionAssetsSamples.h"
 
 #include "../../core/ActorMgr.h"
+#include "../../core/CacheDir.h"
 #include "../../core/Command.h"
 #include "../../core/CommandVerbs.h"
 #include "../../core/Determinism.h"
@@ -20,7 +22,9 @@
 #include "../../core/Interface.h"
 #include "../../core/Inventory.h"
 #include "../../core/Map.h"
+#include "../../core/SaveGameIterator.h"
 #include "../../core/Scriptable/Actor.h"
+#include "../../core/SessionAssets.h"
 #include "../../core/SessionCharGen.h"
 #include "../../core/SessionLevelUp.h"
 #include "../../core/StateHash.h"
@@ -816,6 +820,115 @@ TEST_F(SessionRealDataTest, SeatsCreateTheirCharactersAndTheHostStarts)
 		EXPECT_EQ(view.party[1].owner, 1);
 	}
 	EXPECT_EQ(startHash[0], startHash[1]);
+}
+
+TEST_F(SessionRealDataTest, PortraitsAndVoiceSetsTravelThroughTheSession)
+{
+	// a seat's own portrait and voice set (made up here): uploaded in parts, checked, kept in the
+	// cache under their content's names, sent to every seat and kept by the game's saves
+	const std::vector<uint8_t> large = AssetSamples::Bmp(210, 330, 24, 7);
+	const std::vector<uint8_t> small = AssetSamples::Bmp(54, 84, 8, 7);
+	const std::map<char, std::vector<uint8_t>> clips { { 'a', AssetSamples::Ogg(9000, 1) }, { 'b', AssetSamples::Ogg(5000, 2) }, { '0', AssetSamples::Wav(4000, 3) } };
+	const std::string largeName = SessionAssets::PortraitName(large, true);
+	const std::string smallName = SessionAssets::PortraitName(small, false);
+	const std::string setName = SessionAssets::VoiceSetName(clips);
+	std::vector<Command> upload;
+	const auto add = [&upload](const std::vector<SessionAssets::Chunk>& chunks) {
+		for (const SessionAssets::Chunk& chunk : chunks) {
+			Command cmd(CommandVerb::CharacterAsset);
+			cmd.ints = { chunk.kind, chunk.offset, chunk.total, chunk.clip };
+			cmd.text = chunk.bytes;
+			upload.push_back(std::move(cmd));
+		}
+	};
+	add(SessionAssets::Chunks(SessionAssets::Kind::LargePortrait, large));
+	add(SessionAssets::Chunks(SessionAssets::Kind::SmallPortrait, small));
+	for (const auto& clip : clips) {
+		add(SessionAssets::Chunks(SessionAssets::Kind::VoiceClip, clip.second, clip.first, clips.size()));
+	}
+
+	uint64_t hashes[2] = {};
+	for (int replica = 0; replica < 2; ++replica) {
+		Server server;
+		StartLobby(server);
+		NewCampaign(server, false);
+		CacheDir& cache = core->GetCache();
+		for (const std::string& file : { largeName + ".bmp", smallName + ".bmp", setName + "a.wav", setName + "b.wav", setName + "0.wav" }) {
+			cache.Remove(file);
+		}
+		const SessionCharGen::Roll roll1 = RollFor(server, 1, "ELF", "THIEF");
+		SessionCharGen::Description d = Describe("ELF", "THIEF", 0x13, roll1, false, "Upload");
+		d.portraitLarge = ResRef(largeName);
+		d.portraitSmall = ResRef(smallName);
+		d.sound = setName;
+		// before the files: refused (and nothing kept)
+		EXPECT_TRUE(Refused(server, 1, d));
+		// the parts, one a command (Valhalla's command_max), a few a tick
+		for (size_t i = 0; i < upload.size(); ++i) {
+			ASSERT_EQ(Send(server, 1, { upload[i] }).accepted, 1u) << i;
+			if (i % 4 != 3 && i + 1 < upload.size()) continue;
+			server.SimTick();
+			ASSERT_FALSE(HasEvent(server, 1, Valhalla::EventType::CommandRejected)) << i;
+		}
+		// a fifth part in a tick is refused
+		for (size_t i = 0; i < 5; ++i) {
+			Send(server, 2, { upload[i] });
+		}
+		server.SimTick();
+		EXPECT_TRUE(HasEvent(server, 2, Valhalla::EventType::CommandRejected));
+		// a bad part is refused when it runs
+		Command bad = upload[1];
+		ASSERT_EQ(Send(server, 1, { bad }).accepted, 1u);
+		server.SimTick();
+		EXPECT_TRUE(HasEvent(server, 1, Valhalla::EventType::CommandRejected));
+		// another seat cannot use seat 1's uploads
+		const SessionCharGen::Roll roll2 = RollFor(server, 2, "ELF", "THIEF");
+		SessionCharGen::Description other = Describe("ELF", "THIEF", 0x13, roll2, false, "Borrower");
+		other.portraitLarge = d.portraitLarge;
+		other.portraitSmall = d.portraitSmall;
+		EXPECT_TRUE(Refused(server, 2, other));
+		EXPECT_FALSE(cache.Exists(largeName + ".bmp"));
+
+		ASSERT_EQ(Send(server, 1, { Character(d) }).accepted, 1u);
+		server.SimTick();
+		ASSERT_FALSE(HasEvent(server, 1, Valhalla::EventType::CommandRejected));
+		ASSERT_EQ(server.PendingCharacters(), 1u);
+		for (const std::string& file : { largeName + ".bmp", smallName + ".bmp", setName + "a.wav", setName + "b.wav", setName + "0.wav" }) {
+			EXPECT_TRUE(cache.Exists(file)) << file;
+			EXPECT_EQ(core->SavedExtension(file), 2) << file;
+		}
+		// every seat gets them on the save channel, as assets
+		bool sent = false;
+		for (int i = 0; i < 20 && !sent; ++i) {
+			for (const Valhalla::EventData& event : SeatEvents(server, 2)) {
+				sent = sent || (event.type == Valhalla::EventType::SaveReady && event.kind == uint8_t(Valhalla::SaveAction::Assets) && event.chunks == 5);
+			}
+			if (!sent) server.SimTick();
+		}
+		EXPECT_TRUE(sent);
+
+		const SessionCharGen::Roll roll0 = RollFor(server, 0, "HUMAN", "FIGHTER");
+		ASSERT_EQ(Send(server, 0, { Character(Describe("HUMAN", "FIGHTER", 0x11, roll0, false, "Host")) }).accepted, 1u);
+		server.SimTick();
+		ASSERT_EQ(Send(server, 0, { Command(CommandVerb::StartGame) }).accepted, 1u);
+		server.SimTick();
+		ASSERT_EQ(server.Phase(), SessionPhase::Playing);
+		const Actor* pc = server.GetGame()->FindPC(2);
+		ASSERT_NE(pc, nullptr);
+		EXPECT_EQ(pc->SmallPortrait, ResRef(smallName));
+		EXPECT_EQ(pc->LargePortrait, ResRef(largeName));
+		ASSERT_NE(pc->PCStats, nullptr);
+		EXPECT_EQ(MBStringFromString(pc->GetSoundFolder(0, ResRef())), setName);
+		// the game's save keeps them (its .sav names its files in the clear)
+		std::vector<uint8_t> sav;
+		ASSERT_TRUE(SaveGameIterator::ReadSaveFile(server.SessionSave(), "BALDUR.SAV", sav, 64u << 20));
+		const std::string savText(sav.begin(), sav.end());
+		for (const std::string& file : { largeName + ".bmp", smallName + ".bmp", setName + "a.wav", setName + "0.wav" }) {
+			EXPECT_NE(savText.find(file), std::string::npos) << file;
+		}
+		hashes[replica] = server.StateHash();
+	}
+	EXPECT_EQ(hashes[0], hashes[1]);
 }
 
 TEST_F(SessionRealDataTest, ThroneOfBhaalStartsWithItsExperienceAndGear)

@@ -119,7 +119,13 @@ def ClearButtons ():
 		SetButton (i, "", None)
 
 def SetStatus (Text, Info = None):
-	if Info and Info["Rejection"]:
+	if Info and Info["UploadLeft"]:
+		# a portrait or voice set only this machine has goes to the server first (SessionOfferPortrait)
+		Done = 100 - 100 * Info["UploadLeft"] // max (1, Info["UploadTotal"])
+		Text = "Sending your character's portrait and voice set to the server: %d%%.\nYour character is made when they have arrived." % Done
+	if Token ("ValhallaSubmitError"):
+		Text = Text + "\n(Your character could not be sent: " + Token ("ValhallaSubmitError") + ")"
+	elif Info and Info["Rejection"]:
 		Text = Text + "\n(The server said: " + Info["Rejection"] + ")"
 	StatusLabel.SetText (Text)
 
@@ -288,9 +294,11 @@ def Quit ():
 
 # CharGenEnd.py in a session: the character goes to the server; back to this screen
 def SubmitCharacter (Slot, ClassName):
+	GemRB.SetToken ("ValhallaSubmitError", "")
 	try:
 		GemRB.SessionSubmitCharacter (Slot, ClassName)
 	except RuntimeError as e:
+		GemRB.SetToken ("ValhallaSubmitError", str (e))
 		GemRB.Log (LOG_ERROR, "ValhallaStart", "the character could not be sent: %s" % e)
 	BackFromCharGen ()
 

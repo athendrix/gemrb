@@ -14,6 +14,7 @@
 #include "Interface.h"
 #include "Map.h"
 #include "Rules5e.h"
+#include "SessionAssets.h"
 #include "SessionLevelUp.h"
 #include "Spellbook.h"
 #include "TileMap.h"
@@ -457,6 +458,7 @@ namespace {
 			case CommandVerb::CreateCharacter:
 			case CommandVerb::RollAbilities:
 			case CommandVerb::StartGame:
+			case CommandVerb::CharacterAsset:
 				return CheckSessionCommand(cmd, reason);
 			case CommandVerb::AssignSeat:
 				// the host hands party members to the seats; a leaving seat's go back (the session's own)
@@ -509,7 +511,7 @@ namespace {
 				if (cmd.ints[0] == 1) {
 					if (cmd.text.size() > 32) return Refuse(reason, "sound set name too long");
 					for (char c : cmd.text) {
-						if (!isalnum(static_cast<unsigned char>(c)) && c != '_' && c != '-') return Refuse(reason, "sound set name");
+						if (!isalnum(static_cast<unsigned char>(c)) && c != '_' && c != '-' && c != '#') return Refuse(reason, "sound set name");
 					}
 					return true;
 				}
@@ -577,6 +579,7 @@ bool IsSessionVerb(CommandVerb verb)
 		case CommandVerb::CreateCharacter:
 		case CommandVerb::RollAbilities:
 		case CommandVerb::StartGame:
+		case CommandVerb::CharacterAsset:
 			return true;
 		default:
 			return false;
@@ -630,6 +633,12 @@ bool CheckSessionCommand(const Command& cmd, std::string* reason)
 			if (!noObjects || cmd.ints[0] || cmd.ints[1] || cmd.ints[2] || cmd.ints[3] || cmd.text.empty() ||
 			    cmd.text.size() > MaxCharacterDescription || cmd.text.find('\0') != std::string::npos) {
 				return Refuse(reason, "character description");
+			}
+			return true;
+		case CommandVerb::CharacterAsset:
+			// the bytes are checked by the server once the file is complete (SessionAssets::TakeChunk)
+			if (!noObjects || !SessionAssets::CheckChunkFields(cmd.ints[0], cmd.ints[1], cmd.ints[2], cmd.ints[3], cmd.text.size())) {
+				return Refuse(reason, "upload fields");
 			}
 			return true;
 		default:

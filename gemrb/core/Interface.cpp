@@ -39,6 +39,7 @@
 #include "SaveGameIterator.h"
 #include "SaveGameMgr.h"
 #include "ScriptedAnimation.h"
+#include "SessionAssets.h"
 #include "SimulationSave.h"
 #include "SymbolMgr.h"
 #include "TileMap.h"
@@ -3271,6 +3272,8 @@ int Interface::SavedExtension(const path_t& filename) const
 {
 	size_t pos = filename.find_first_of('.');
 	if (pos == path_t::npos) return 0;
+	// a player's portrait or voice set a session took (SessionAssets): kept as BG's saves keep portraits
+	if (SessionAssets::IsAssetFile(filename)) return 2;
 
 	for (const auto ext : saved_extensions) {
 		if (ext && !stricmp(ext, &filename[pos])) return 2;

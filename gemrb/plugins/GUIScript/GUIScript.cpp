@@ -6,6 +6,7 @@
 
 #include "ie_stats.h"
 
+#include "CacheDir.h"
 #include "CharAnimations.h"
 #include "Command.h"
 #include "CommandVerbs.h"
@@ -27,6 +28,7 @@
 #include "PythonErrors.h"
 #include "RNG.h"
 #include "SaveGameIterator.h"
+#include "SessionAssets.h"
 #include "SessionCharGen.h"
 #include "SessionLevelUp.h"
 #include "Spell.h"
@@ -58,8 +60,11 @@
 #include "Video/Video.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
+#include <cstring>
 #include <cwctype>
+#include <map>
 
 using namespace GemRB;
 
@@ -730,7 +735,8 @@ host's seat), 'PartySize', 'PartyMax', 'Owners' and 'Pending' (seat bit \n\
 masks), 'HasCharacter' (this seat has a party member or one waiting), \n\
 'Saves' (folder names, newest first), 'RollSerial', 'Roll' (6 scores), \n\
 'RollStrExtra', 'RollTotal', 'JoinWaiting', 'Rejection', 'Rejections', \n\
-'Serial' (the session state's)\n\
+'Serial' (the session state's), 'UploadLeft' and 'UploadTotal' (the parts of \n\
+this seat's portrait and voice set uploads: SessionOfferPortrait)\n\
 \n\
 **See also:** [SessionNewGame](SessionNewGame.md), [SessionSubmitCharacter](SessionSubmitCharacter.md)\n\
 ");
@@ -772,6 +778,8 @@ static PyObject* GemRB_GetSessionInfo(PyObject* /*self*/, PyObject* /*args*/)
 	Py_DECREF(rejection);
 	SetDictLong(dict, "Rejections", long(info->rejections));
 	SetDictLong(dict, "Serial", long(info->serial));
+	SetDictLong(dict, "UploadLeft", long(info->uploadLeft));
+	SetDictLong(dict, "UploadTotal", long(info->uploadTotal));
 	return dict;
 }
 
@@ -910,13 +918,18 @@ PyDoc_STRVAR(GemRB_SessionSubmitCharacter__doc,
 \n\
 **Description:** Sends the character made in a party slot of this \n\
 client's scratch game to the session's server, which checks it against the \n\
-rules and its rolls and makes it for this seat (CharGenEnd.py in a session).\n\
+rules and its rolls and makes it for this seat (CharGenEnd.py in a session). \n\
+A portrait or voice set this machine has as loose files goes first \n\
+(SessionOfferPortrait, SessionOfferVoiceSet; GetSessionInfo's 'UploadLeft').\n\
 \n\
 **Parameters:**\n\
   * slot - the party slot\n\
   * class - the classes.2da row name\n\
 \n\
 **Return value:** N/A");
+
+static bool OfferPortrait(const std::string& ref, bool large, std::string& name, std::string* why);
+static bool OfferVoiceSet(const std::string& set, std::string& name, std::string* why);
 
 static PyObject* GemRB_SessionSubmitCharacter(PyObject* /*self*/, PyObject* args)
 {
@@ -928,6 +941,17 @@ static PyObject* GemRB_SessionSubmitCharacter(PyObject* /*self*/, PyObject* args
 	SessionCharGen::Description description;
 	std::string why;
 	if (!SessionCharGen::Describe(*actor, MBStringFromString(PyString_AsStringObj(cls)), description, &why)) return RuntimeError(why);
+	// a portrait or voice set only this machine has goes to the server first, by its content's name
+	std::string large;
+	std::string small;
+	std::string sound;
+	if (!OfferPortrait(description.portraitLarge.c_str(), true, large, &why) || !OfferPortrait(description.portraitSmall.c_str(), false, small, &why) ||
+	    !OfferVoiceSet(description.sound, sound, &why)) {
+		return RuntimeError(why);
+	}
+	description.portraitLarge = ResRef(large);
+	description.portraitSmall = ResRef(small);
+	description.sound = sound;
 	Command cmd(CommandVerb::CreateCharacter);
 	cmd.text = SessionCharGen::Encode(description);
 	if (cmd.text.size() > MaxCharacterDescription) return RuntimeError("the character's description is too long");
@@ -1008,6 +1032,197 @@ static PyObject* GemRB_SessionCharacterFiles(PyObject* /*self*/, PyObject* /*arg
 	return list;
 }
 
+// A player's own files (fork/VALHALLA.md, "Portraits and voice sets"): loose files of the game's
+// characters/, portraits/ and sounds/ folders and of the profile's (Valhalla request 29 will add
+// the files a player picks); the bytes of the game's archives every machine has need no upload.
+static std::vector<path_t> LooseFolders(bool sounds)
+{
+	std::vector<path_t> out;
+	const path_t profile = PathJoin(UserProfilePath(), core->config.GameProfile);
+	for (const char* folder : { sounds ? "sounds" : "portraits", "characters" }) {
+		out.push_back(PathJoin(core->config.GamePath, folder));
+		out.push_back(PathJoin(profile, folder));
+	}
+	return out;
+}
+
+// name (lower case) -> path of the first folder's file with it
+static std::map<std::string, path_t> LooseFiles(bool sounds, const std::string& stem, size_t length, const char* ext)
+{
+	std::map<std::string, path_t> out;
+	for (const path_t& folder : LooseFolders(sounds)) {
+		DirectoryIterator dir(folder);
+		if (!dir) continue;
+		dir.SetFlags(DirectoryIterator::Files);
+		do {
+			std::string file = dir.GetName();
+			std::transform(file.begin(), file.end(), file.begin(), [](char ch) { return char(std::tolower(uint8_t(ch))); });
+			if (file.size() != length + 4 || file.compare(0, stem.size(), stem) != 0 || file.compare(length, 4, ext) != 0) continue;
+			out.emplace(file, PathJoin(folder, dir.GetName()));
+		} while (++dir);
+	}
+	return out;
+}
+
+static bool ReadLoose(const path_t& path, size_t max, std::vector<uint8_t>& bytes)
+{
+	FileStream file;
+	if (!file.Open(path) || file.Size() <= 0 || size_t(file.Size()) > max) return false;
+	bytes.resize(size_t(file.Size()));
+	return file.Read(bytes.data(), bytes.size()) == static_cast<strret_t>(bytes.size());
+}
+
+static bool KeepLocal(const std::string& file, const std::vector<uint8_t>& bytes)
+{
+	std::unique_ptr<DataStream> out { core->GetCache().Create(file) };
+	return out && out->Write(bytes.data(), bytes.size()) == static_cast<strret_t>(bytes.size());
+}
+
+static bool SendUpload(PresentationClient* client, const std::vector<SessionAssets::Chunk>& chunks)
+{
+	std::vector<Command> commands;
+	for (const SessionAssets::Chunk& chunk : chunks) {
+		Command cmd(CommandVerb::CharacterAsset);
+		cmd.ints = { chunk.kind, chunk.offset, chunk.total, chunk.clip };
+		cmd.text = chunk.bytes;
+		commands.push_back(std::move(cmd));
+	}
+	return !commands.empty() && client->SendSessionUpload(commands);
+}
+
+PyDoc_STRVAR(GemRB_SessionOfferPortrait__doc,
+	     "===== SessionOfferPortrait =====\n\
+\n\
+**Prototype:** GemRB.SessionOfferPortrait (ResRef, Large)\n\
+\n\
+**Description:** In a session, a portrait the player has as a loose file \n\
+(the game's or the profile's portraits/ or characters/ folder) goes to the \n\
+server in CharacterAsset commands, under the name of its content, which this \n\
+client's cache keeps too. Portraits of the game's own archives need nothing.\n\
+\n\
+**Parameters:**\n\
+  * ResRef - the portrait's name\n\
+  * Large - 1 the large portrait, 0 the small one\n\
+\n\
+**Return value:** the name the character's description uses: the upload's \n\
+(#xxxxxxl, #xxxxxxs) or ResRef itself; a RuntimeError when the file is no \n\
+portrait the server takes (SessionAssets::CheckPortrait)");
+
+// the name a character's description uses for portrait ref (the upload's, or ref); false and why
+static bool OfferPortrait(const std::string& ref, bool large, std::string& name, std::string* why)
+{
+	name = ref;
+	PresentationClient* client = core->GetPresentationClient();
+	if (!client || !client->GetSessionInfo() || ref.empty() || ref.size() > 8 || SessionAssets::IsPortraitName(ref)) return true;
+	std::string stem = ref;
+	std::transform(stem.begin(), stem.end(), stem.begin(), [](char ch) { return char(std::tolower(uint8_t(ch))); });
+	const std::map<std::string, path_t> files = LooseFiles(false, stem, stem.size(), ".bmp");
+	if (files.empty()) return true;
+	std::vector<uint8_t> bytes;
+	std::string problem;
+	if (!ReadLoose(files.begin()->second, SessionAssets::MaxPortrait, bytes)) {
+		*why = "the portrait " + ref + " is over 256 KiB";
+		return false;
+	}
+	if (!SessionAssets::CheckPortrait(bytes.data(), bytes.size(), large, &problem)) {
+		*why = "the portrait " + ref + ": " + problem;
+		return false;
+	}
+	const std::string upload = SessionAssets::PortraitName(bytes, large);
+	const SessionAssets::Kind kind = large ? SessionAssets::Kind::LargePortrait : SessionAssets::Kind::SmallPortrait;
+	if (!KeepLocal(upload + ".bmp", bytes) || !SendUpload(client, SessionAssets::Chunks(kind, bytes))) {
+		*why = "too much to upload at once";
+		return false;
+	}
+	name = upload;
+	return true;
+}
+
+static PyObject* GemRB_SessionOfferPortrait(PyObject* /*self*/, PyObject* args)
+{
+	const char* ref = nullptr;
+	int large = 1;
+	PARSE_ARGS(args, "si", &ref, &large);
+	std::string name;
+	std::string why;
+	if (!OfferPortrait(ref, large != 0, name, &why)) return RuntimeError(why);
+	return SessionText(name);
+}
+
+PyDoc_STRVAR(GemRB_SessionOfferVoiceSet__doc,
+	     "===== SessionOfferVoiceSet =====\n\
+\n\
+**Prototype:** GemRB.SessionOfferVoiceSet (Name)\n\
+\n\
+**Description:** In a session, a voice set the player has as loose files \n\
+(<Name><suffix>.wav in the game's or the profile's sounds/ or characters/ \n\
+folder) goes to the server as SessionOfferPortrait's portraits do. The game's \n\
+own sets (its archives, lang/<language>/sounds) need nothing.\n\
+\n\
+**Parameters:**\n\
+  * Name - the voice set (at most 7 characters)\n\
+\n\
+**Return value:** the name the character uses: the upload's (#xxxxxx) or \n\
+Name itself; a RuntimeError when a file is no sound the server takes");
+
+static bool OfferVoiceSet(const std::string& set, std::string& name, std::string* why)
+{
+	name = set;
+	PresentationClient* client = core->GetPresentationClient();
+	if (!client || !client->GetSessionInfo() || set.empty() || set.size() > 7 || SessionAssets::IsVoiceSetName(set)) return true;
+	std::string stem = set;
+	std::transform(stem.begin(), stem.end(), stem.begin(), [](char ch) { return char(std::tolower(uint8_t(ch))); });
+	std::map<char, std::vector<uint8_t>> clips;
+	size_t total = 0;
+	for (const auto& file : LooseFiles(true, stem, stem.size() + 1, ".wav")) {
+		const char suffix = file.first[stem.size()];
+		if (!std::strchr(SessionAssets::ClipSuffixes, suffix) || clips.count(suffix)) continue;
+		std::vector<uint8_t> bytes;
+		std::string problem;
+		if (!ReadLoose(file.second, SessionAssets::MaxClip, bytes)) {
+			*why = "the voice set's " + file.first + " is over 192 KiB";
+			return false;
+		}
+		if (!SessionAssets::CheckClip(bytes.data(), bytes.size(), &problem)) {
+			*why = "the voice set's " + file.first + ": " + problem;
+			return false;
+		}
+		total += bytes.size();
+		if (total > SessionAssets::MaxVoiceSet) {
+			*why = "the voice set " + set + " is over 2 MiB";
+			return false;
+		}
+		clips[suffix] = std::move(bytes);
+	}
+	if (clips.empty()) return true;
+	const std::string upload = SessionAssets::VoiceSetName(clips);
+	std::vector<SessionAssets::Chunk> chunks;
+	for (const auto& clip : clips) {
+		if (!KeepLocal(upload + std::string(1, clip.first) + ".wav", clip.second)) {
+			*why = "the voice set cannot be kept";
+			return false;
+		}
+		std::vector<SessionAssets::Chunk> part = SessionAssets::Chunks(SessionAssets::Kind::VoiceClip, clip.second, clip.first, clips.size());
+		chunks.insert(chunks.end(), part.begin(), part.end());
+	}
+	if (!SendUpload(client, chunks)) {
+		*why = "too much to upload at once";
+		return false;
+	}
+	name = upload;
+	return true;
+}
+
+static PyObject* GemRB_SessionOfferVoiceSet(PyObject* /*self*/, PyObject* args)
+{
+	const char* set = nullptr;
+	PARSE_ARGS(args, "s", &set);
+	std::string name;
+	std::string why;
+	if (!OfferVoiceSet(set, name, &why)) return RuntimeError(why);
+	return SessionText(name);
+}
+
 PyDoc_STRVAR(GemRB_SessionImportCharacter__doc,
 	     "===== SessionImportCharacter =====\n\
 \n\
@@ -1028,7 +1243,7 @@ compares it with its own copy.\n\
   * tob - 1 for a Throne of Bhaal game\n\
 \n\
 **Return value:** a dict: 'Name', 'SmallPortrait', 'LargePortrait' (empty \n\
-if the game has no such portraits)");
+if the game has no such portraits), 'Sound' (the voice set, empty for none)");
 
 static PyObject* GemRB_SessionImportCharacter(PyObject* /*self*/, PyObject* args)
 {
@@ -1054,6 +1269,9 @@ static PyObject* GemRB_SessionImportCharacter(PyObject* /*self*/, PyObject* args
 	Py_DECREF(value);
 	value = SessionText(identity.portraitLarge.c_str());
 	PyDict_SetItemString(dict, "LargePortrait", value);
+	Py_DECREF(value);
+	value = SessionText(identity.sound);
+	PyDict_SetItemString(dict, "Sound", value);
 	Py_DECREF(value);
 	return dict;
 }
@@ -13214,6 +13432,8 @@ static PyMethodDef GemRBMethods[] = {
 	METHOD(SessionCreateLocal, METH_VARARGS),
 	METHOD(SessionHold, METH_VARARGS),
 	METHOD(SessionCharacterFiles, METH_NOARGS),
+	METHOD(SessionOfferPortrait, METH_VARARGS),
+	METHOD(SessionOfferVoiceSet, METH_VARARGS),
 	METHOD(SessionImportCharacter, METH_VARARGS),
 	METHOD(SessionLevelUp, METH_VARARGS),
 	METHOD(SessionLevelUpInfo, METH_VARARGS),

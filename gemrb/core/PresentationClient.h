@@ -46,6 +46,9 @@ struct SessionInfo {
 	bool joinWaiting = false; // the server's game arrived and waits for SessionJoin()
 	std::string rejection; // why the server refused this seat's last command
 	uint32_t rejections = 0;
+	// this seat's portrait and voice set going to the server (SessionAssets): parts left, and of
+	uint32_t uploadLeft = 0;
+	uint32_t uploadTotal = 0;
 };
 
 class GEM_EXPORT PresentationClient {
@@ -63,6 +66,12 @@ public:
 	 * False if this client cannot send it (the GUI then does nothing).
 	 */
 	virtual bool SendSessionCommand(const Command& /*cmd*/) { return false; }
+	/**
+	 * The CharacterAsset commands of a file (SessionAssets::Chunks), sent one per tick before the
+	 * session's other commands, so that a character sent after them finds them at the server.
+	 * False if this client cannot send them (or too much waits already).
+	 */
+	virtual bool SendSessionUpload(const std::vector<Command>& /*chunks*/) { return false; }
 	/** The session's state, nullptr where there is no session (single player, the native client). */
 	virtual const SessionInfo* GetSessionInfo() const { return nullptr; }
 	/**

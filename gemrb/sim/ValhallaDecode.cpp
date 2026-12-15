@@ -386,7 +386,7 @@ namespace Valhalla {
 			case EventType::SaveReady:
 				if (!r.U32(event.subject) || !r.U8(event.kind) || !r.Text(event.text, true) || !r.Text(event.resource, true)) return false;
 				if (!r.U16(event.chunks) || !r.U32(event.total)) return false;
-				if (event.kind < uint8_t(SaveAction::Join) || event.kind > uint8_t(SaveAction::Saved)) return false;
+				if (event.kind < uint8_t(SaveAction::Join) || event.kind > uint8_t(SaveAction::Assets)) return false;
 				if (event.text.empty() || event.text.size() > MaxSaveFolderName || event.chunks > MaxSaveFiles || event.total > MaxSaveTransfer) return false;
 				break;
 			case EventType::Session:

@@ -279,6 +279,14 @@ enum class CommandVerb : uint8_t {
 	 * picked follow in the same batch, which it must open.
 	 */
 	LevelUp = 53,
+	/**
+	 * A part of a file of the seat's own, for its next character (fork/VALHALLA.md, "Portraits and
+	 * voice sets"): ints[0] the kind (SessionAssets::Kind), ints[1] the offset of text in the file,
+	 * ints[2] the file's size, ints[3] for a voice clip its suffix and the set's clip count
+	 * (SessionAssets::Chunks); text the bytes (at most SessionAssets::ChunkSize). The server checks
+	 * the complete file and keeps it by the name of its content. Any seat.
+	 */
+	CharacterAsset = 54,
 
 	Count
 };
@@ -492,12 +500,12 @@ GEM_EXPORT int PredictCommand(const Game& game, const Command& cmd);
  */
 GEM_EXPORT bool CheckPeerCommand(const Game& game, const Command& cmd, std::string* reason = nullptr);
 /**
- * The checks of the commands a session's server runs between ticks (SaveGame .. StartGame) that
+ * The checks of the commands a session's server runs between ticks (SaveGame .. StartGame, CharacterAsset) that
  * need no game (a session's start menu has none): their fields and who may send them. True for
  * every other verb. CheckPeerCommand() runs it for these verbs.
  */
 GEM_EXPORT bool CheckSessionCommand(const Command& cmd, std::string* reason = nullptr);
-/** Whether verb is one of the session's own (SaveGame, LoadGame, NewGame .. StartGame). */
+/** Whether verb is one of the session's own (SaveGame, LoadGame, NewGame .. StartGame, CharacterAsset). */
 GEM_EXPORT bool IsSessionVerb(CommandVerb verb);
 /** The script action names a non-host seat may send in an Action command. */
 GEM_EXPORT bool IsPeerAllowedAction(const std::string& actionName) noexcept;

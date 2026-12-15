@@ -841,6 +841,7 @@ namespace {
 			case CommandVerb::CreateCharacter:
 			case CommandVerb::RollAbilities:
 			case CommandVerb::StartGame:
+			case CommandVerb::CharacterAsset:
 				// a session's server runs them between ticks (Valhalla::Server); nothing to apply
 				return false;
 			case CommandVerb::None:

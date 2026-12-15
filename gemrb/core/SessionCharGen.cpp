@@ -1669,7 +1669,7 @@ namespace SessionCharGen {
 		if (large.size() > 8 || small.size() > 8) return Fail(why, "the portrait has a long name");
 		d.portraitLarge = ResRef(large);
 		d.portraitSmall = ResRef(small);
-		if (actor.PCStats) d.sound = MBStringFromString(actor.PCStats->SoundFolder);
+		if (actor.PCStats) d.sound = MBStringFromString(actor.GetSoundFolder(0, ResRef()));
 		d.name = token("CHARNAME");
 		d.bio = token("BIO");
 		if (d.bio.size() > MaxBio) {
@@ -1788,7 +1788,7 @@ namespace SessionCharGen {
 			if (d.portraitLarge.IsEmpty()) d.portraitSmall.Reset();
 		}
 		if (actor->PCStats) {
-			const std::string sound = MBStringFromString(actor->PCStats->SoundFolder);
+			const std::string sound = MBStringFromString(actor->GetSoundFolder(0, ResRef()));
 			if (ResourceName(sound, MaxSound)) d.sound = sound;
 		}
 		std::string longName = MBStringFromString(actor->GetName());

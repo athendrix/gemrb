@@ -8,6 +8,7 @@
 
 #include "ie_stats.h"
 
+#include "CacheDir.h"
 #include "CommandVerbs.h"
 #include "Determinism.h"
 #include "DialogHandler.h"
@@ -33,6 +34,7 @@
 #include "System/VFS.h"
 
 #include <algorithm>
+#include <cctype>
 #include <fmt/format.h>
 #include <memory>
 #include <set>
@@ -489,6 +491,9 @@ namespace Valhalla {
 			if (!sendDetails) return;
 			// the session's state first: a seat joining a lobby or character creation shows it
 			if (sessionEvents) AddEvent(seat, SessionEvent());
+			// the players' portraits and voice sets the game has (its save has them too)
+			const std::vector<std::string> assets = AssetFiles();
+			if (!assets.empty()) StreamAssets(seat, assets);
 			if (!game || phase != SessionPhase::Playing) return;
 			for (std::vector<uint8_t>& event : DetailsForJoin(seat)) {
 				AddEvent(seat, std::move(event));
@@ -496,6 +501,7 @@ namespace Valhalla {
 			return;
 		}
 		// (a character it made that waits for the protagonist is still made: the host's then)
+		if (seat < uploads.size()) uploads[seat] = SessionAssets::Staging();
 		if (seat == Game::HostSeat || !game) return;
 		// a seat that left: its party members go back to the host, by a command of the session's
 		// own seat for the coming tick (recorded and replayed like any command)
@@ -740,6 +746,15 @@ namespace Valhalla {
 	{
 		for (const Command& cmd : requests) {
 			std::string why;
+			if (cmd.verb == CommandVerb::CharacterAsset) {
+				const size_t mark = pendingEvents.size();
+				UploadNow(cmd);
+				if (mark < pendingEvents.size()) {
+					events.insert(events.end(), std::make_move_iterator(pendingEvents.begin() + std::ptrdiff_t(mark)), std::make_move_iterator(pendingEvents.end()));
+					pendingEvents.resize(mark);
+				}
+				continue;
+			}
 			if (cmd.verb == CommandVerb::NewGame || cmd.verb == CommandVerb::StartGame || cmd.verb == CommandVerb::RollAbilities || cmd.verb == CommandVerb::CreateCharacter) {
 				bool ok = true;
 				const size_t mark = pendingEvents.size();
@@ -966,7 +981,16 @@ namespace Valhalla {
 			}
 			total += contents[i].size();
 		}
+		return StreamFiles(seat, name, master, action, files, contents, total, why);
+	}
 
+	bool Server::StreamFiles(int seat, const std::string& name, const std::string& master, SaveAction action, const std::vector<std::string>& files,
+				 std::vector<std::vector<uint8_t>>& contents, size_t total, std::string* why)
+	{
+		if (files.empty() || files.size() != contents.size() || files.size() > MaxSaveFiles || total > MaxSaveTransfer) {
+			*why = "bad file list";
+			return false;
+		}
 		const uint32_t transfer = ++saveTransfer;
 		const uint32_t tick = game ? game->RealTime : 0;
 		for (size_t i = 0; i < files.size(); ++i) {
@@ -1117,6 +1141,7 @@ namespace Valhalla {
 		rolls.assign(config.seats, {});
 		rollSerial.assign(config.seats, 0);
 		pendingCharacters.clear();
+		uploads.assign(config.seats, {});
 	}
 
 	void Server::StartLobby()
@@ -1192,6 +1217,9 @@ namespace Valhalla {
 				Mix(h, uint64_t(roll.strExtra));
 			}
 		}
+		for (const SessionAssets::Staging& staging : uploads) {
+			Mix(h, staging.digest);
+		}
 		for (const PendingCharacter& pending : pendingCharacters) {
 			Mix(h, pending.seat);
 			for (char c : SessionCharGen::Encode(pending.description)) {
@@ -1235,6 +1263,13 @@ namespace Valhalla {
 				return;
 			}
 			++counts.saves;
+		} else if (cmd.verb == CommandVerb::CharacterAsset) {
+			size_t& count = counts.uploads[std::min<size_t>(cmd.seat, MaxSeats)];
+			if (count >= MaxUploadChunksPerSeat) {
+				Reject(cmd.seat, 0, RejectReason::TooMany, "too many parts of an upload at once");
+				return;
+			}
+			++count;
 		} else {
 			size_t& count = counts.chargen[std::min<size_t>(cmd.seat, MaxSeats)];
 			if (count >= MaxCharGenRequestsPerSeat) {
@@ -1386,27 +1421,142 @@ namespace Valhalla {
 				if (pending.seat == seat) return Fail(why, "this seat's character waits for the protagonist already");
 			}
 		}
+		// the seat's own portrait and voice set, uploaded before (SessionAssets): into the cache
+		std::vector<std::string> installed;
+		if (!InstallAssets(seat, description, installed, why)) return false;
+		const auto undo = [this, &installed]() {
+			for (const std::string& file : installed) {
+				core->GetCache().Remove(file);
+			}
+			return false;
+		};
 		const SessionCharGen::Campaign c { campaign == SessionCampaign::ThroneOfBhaal };
-		if (!SessionCharGen::Validate(description, c, rolls[seat], why)) return false;
+		if (!SessionCharGen::Validate(description, c, rolls[seat], why)) return undo();
 		if (game->GetPartySize(false) == 0) {
 			if (!host) {
 				// the protagonist is the host's: this one joins after it
-				if (phase != SessionPhase::CharGen) return Fail(why, "the party has no protagonist");
-				if (1 + pendingCharacters.size() >= PartyMax()) return Fail(why, "the party is full");
+				if (phase != SessionPhase::CharGen) return Fail(why, "the party has no protagonist") || undo();
+				if (1 + pendingCharacters.size() >= PartyMax()) return Fail(why, "the party is full") || undo();
 				pendingCharacters.push_back({ seat, description });
-				rolls[seat].clear();
-				SessionChanged();
-				return true;
+			} else {
+				if (!CreateNow(seat, description, why)) return undo();
+				CreatePending();
 			}
-			if (!CreateNow(seat, description, why)) return false;
-			rolls[seat].clear();
-			CreatePending();
-			SessionChanged();
-			return true;
+		} else if (!CreateNow(seat, description, why)) {
+			return undo();
 		}
-		if (!CreateNow(seat, description, why)) return false;
 		rolls[seat].clear();
+		// every seat shows the character with its portrait (and a joiner gets them: SetSeatActive)
+		if (!installed.empty()) StreamAssets(-1, installed);
 		SessionChanged();
+		return true;
+	}
+
+	// --- a player's own portrait and voice set (fork/VALHALLA.md, "Portraits and voice sets") ------
+
+	void Server::UploadNow(const Command& cmd)
+	{
+		const uint8_t seat = cmd.seat < config.seats ? cmd.seat : Game::HostSeat;
+		if (seat >= uploads.size()) return;
+		std::string done;
+		std::string why;
+		if (!SessionAssets::TakeChunk(uploads[seat], cmd.ints[0], cmd.ints[1], cmd.ints[2], cmd.ints[3], cmd.text, &done, &why)) {
+			notes.push_back(fmt::format("seat {}'s upload refused at tick {}: {}", seat, simTicks, why));
+			Reject(cmd.seat, 0, RejectReason::Refused, "your upload was refused: " + why);
+			return;
+		}
+		if (!done.empty()) notes.push_back(fmt::format("seat {} uploaded {} at tick {}", seat, done, simTicks));
+	}
+
+	bool Server::InstallAssets(uint8_t seat, const SessionCharGen::Description& d, std::vector<std::string>& installed, std::string* why)
+	{
+		CacheDir& cache = core->GetCache();
+		const auto lower = [](std::string text) {
+			std::transform(text.begin(), text.end(), text.begin(), [](char ch) { return char(std::tolower(uint8_t(ch))); });
+			return text;
+		};
+		const auto write = [&](const std::string& file, const std::vector<uint8_t>& bytes) {
+			std::unique_ptr<DataStream> out { cache.Create(file) };
+			if (!out || out->Write(bytes.data(), bytes.size()) != static_cast<strret_t>(bytes.size())) {
+				cache.Remove(file);
+				return false;
+			}
+			installed.push_back(file);
+			return true;
+		};
+		const SessionAssets::Staging* staged = seat < uploads.size() ? &uploads[seat] : nullptr;
+		const std::pair<const ResRef*, char> portraits[2] = { { &d.portraitLarge, 'l' }, { &d.portraitSmall, 's' } };
+		for (const auto& portrait : portraits) {
+			const std::string name = lower(portrait.first->c_str());
+			if (!SessionAssets::IsPortraitName(name)) continue;
+			if (name.back() != portrait.second) return Fail(why, "an uploaded portrait in the wrong place");
+			const std::string file = name + ".bmp";
+			const auto at = staged ? staged->portraits.find(name) : decltype(staged->portraits.end())();
+			const bool arrived = staged && at != staged->portraits.end();
+			if (cache.Exists(file)) {
+				// the same content has the same name; another with it (24 bits) is refused
+				if (!arrived) continue;
+				std::vector<uint8_t> kept;
+				std::unique_ptr<DataStream> in { cache.OpenRead(file) };
+				if (in && in->Size() == at->second.size()) {
+					kept.resize(at->second.size());
+					in->Read(kept.data(), kept.size());
+				}
+				if (kept != at->second) return Fail(why, "another portrait has this one's name: choose another");
+				continue;
+			}
+			if (!arrived) return Fail(why, "your portrait has not arrived");
+			if (!write(file, at->second)) return Fail(why, "the portrait cannot be kept");
+		}
+		const std::string sound = lower(d.sound);
+		if (SessionAssets::IsVoiceSetName(sound)) {
+			const auto at = staged ? staged->voiceSets.find(sound) : decltype(staged->voiceSets.end())();
+			if (staged && at != staged->voiceSets.end()) {
+				for (const auto& clip : at->second) {
+					const std::string file = sound + std::string(1, clip.first) + ".wav";
+					if (!cache.Exists(file) && !write(file, clip.second)) return Fail(why, "the voice set cannot be kept");
+				}
+			} else {
+				const std::vector<path_t> files = cache.List();
+				const bool kept = std::any_of(files.begin(), files.end(), [&](const path_t& file) {
+					return SessionAssets::IsAssetFile(file) && lower(file.substr(0, 7)) == sound && lower(file.substr(9)) == "wav";
+				});
+				if (!kept) return Fail(why, "your voice set has not arrived");
+			}
+		}
+		return true;
+	}
+
+	std::vector<std::string> Server::AssetFiles() const
+	{
+		std::vector<std::string> out;
+		for (const path_t& file : core->GetCache().List()) {
+			if (SessionAssets::IsAssetFile(file)) out.push_back(file);
+		}
+		std::sort(out.begin(), out.end());
+		return out;
+	}
+
+	bool Server::StreamAssets(int seat, const std::vector<std::string>& files)
+	{
+		std::vector<std::vector<uint8_t>> contents;
+		std::vector<std::string> names;
+		size_t total = 0;
+		for (const std::string& file : files) {
+			std::unique_ptr<DataStream> in { core->GetCache().OpenRead(file) };
+			if (!in || in->Size() > SessionAssets::MaxPortrait || in->Size() > MaxSaveTransfer - total || names.size() >= MaxSaveFiles) continue;
+			std::vector<uint8_t> bytes(in->Size());
+			if (in->Read(bytes.data(), bytes.size()) != static_cast<strret_t>(bytes.size())) continue;
+			total += bytes.size();
+			names.push_back(file);
+			contents.push_back(std::move(bytes));
+		}
+		if (names.empty()) return false;
+		std::string why;
+		if (!StreamFiles(seat, "assets", std::string(), SaveAction::Assets, names, contents, total, &why)) {
+			notes.push_back(fmt::format("the uploaded files could not be sent: {}", why));
+			return false;
+		}
 		return true;
 	}
 

@@ -20,6 +20,7 @@
 #include "Command.h"
 #include "InterfaceConfig.h"
 #include "PresentationEvents.h"
+#include "SessionAssets.h"
 #include "SessionCharGen.h"
 
 #include <array>
@@ -91,7 +92,8 @@ namespace Valhalla {
 
 	enum class SaveAction : uint8_t {
 		Join = 1, // the session's game is this save now: load it and play on (the start, a load)
-		Saved = 2 // a save the server wrote: list it with the others
+		Saved = 2, // a save the server wrote: list it with the others
+		Assets = 3 // the players' portraits and voice sets (SessionAssets): into the cache, nothing loaded
 	};
 
 	constexpr uint8_t MaxSeats = 16;
@@ -161,6 +163,8 @@ namespace Valhalla {
 	/** Character creation requests (rolls, characters) one simulation tick runs per seat (the rest are
 	 * refused), so that no seat can crowd out the others. */
 	constexpr size_t MaxCharGenRequestsPerSeat = 2;
+	/** Parts of a seat's portrait or voice set upload (CharacterAsset) one simulation tick takes. */
+	constexpr size_t MaxUploadChunksPerSeat = 4;
 
 	enum class DetailKind : uint8_t {
 		PartyMember = 1, // CHR export, modified stats
@@ -394,6 +398,7 @@ namespace Valhalla {
 		struct RequestCounts {
 			size_t saves = 0;
 			std::array<size_t, MaxSeats + 1> chargen {}; // per seat; the last for the server's own
+			std::array<size_t, MaxSeats + 1> uploads {};
 		};
 		void TakeSessionRequest(Command& cmd, std::vector<Command>& requests, RequestCounts& counts);
 		void SessionTick();
@@ -406,6 +411,12 @@ namespace Valhalla {
 		void FlushSession();
 		bool CreateNow(uint8_t seat, const SessionCharGen::Description& description, std::string* why);
 		bool CharacterNow(const Command& cmd, std::string* why);
+		void UploadNow(const Command& cmd);
+		bool InstallAssets(uint8_t seat, const SessionCharGen::Description& description, std::vector<std::string>& installed, std::string* why);
+		std::vector<std::string> AssetFiles() const;
+		bool StreamAssets(int seat, const std::vector<std::string>& files);
+		bool StreamFiles(int seat, const std::string& name, const std::string& master, SaveAction action, const std::vector<std::string>& files,
+				 std::vector<std::vector<uint8_t>>& contents, size_t total, std::string* why);
 		void CreatePending();
 		void SessionChanged();
 		uint64_t SessionHash() const;
@@ -431,6 +442,7 @@ namespace Valhalla {
 			SessionCharGen::Description description;
 		};
 		std::vector<PendingCharacter> pendingCharacters; // in the order they came
+		std::vector<SessionAssets::Staging> uploads; // per seat: portraits and voice sets arriving
 		uint64_t hash = 0;
 		uint32_t simTicks = 0;
 		uint64_t hostTicks = 0;

@@ -24,6 +24,7 @@
 #include "InterfaceConfig.h"
 #include "PresentationClient.h"
 #include "SaveGameIterator.h"
+#include "SessionAssets.h"
 #include "ValhallaDisplay.h"
 #include "ValhallaExports.h" // the import declarations, VALHALLA_IMPORT/EXPORT
 #include "ValhallaServer.h"
@@ -39,7 +40,9 @@
 #include <algorithm>
 #include <array>
 #include <cstdlib>
+#include <deque>
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -119,6 +122,7 @@ public:
 		}
 		entered = &game;
 		applied = 0;
+		RestoreAssets();
 		// whatever the GUI queued for the local game it made is not the server's business
 		CommandQueue& queue = game.GetCommandQueue();
 		queue.Clear();
@@ -131,6 +135,17 @@ public:
 	{
 		if (sessionCommands.size() >= 8) return false; // a player hammering save
 		sessionCommands.push_back(cmd);
+		return true;
+	}
+
+	bool SendSessionUpload(const std::vector<Command>& chunks) override
+	{
+		// at most a few portraits and voice sets at once (each at most 2 MiB)
+		if (uploads.size() + chunks.size() > 4 * (SessionAssets::MaxVoiceSet / SessionAssets::ChunkSize)) return false;
+		uploads.insert(uploads.end(), chunks.begin(), chunks.end());
+		if (session.uploadLeft == 0) session.uploadTotal = 0;
+		session.uploadTotal += uint32_t(chunks.size());
+		session.uploadLeft = uint32_t(uploads.size());
 		return true;
 	}
 
@@ -207,7 +222,15 @@ public:
 	std::vector<uint8_t> TakeCommands(size_t maxBytes)
 	{
 		std::vector<uint8_t> list;
-		// the session's own (saving, loading) first, alone: they need no game here
+		// an upload's parts first, one a tick (Valhalla's command_max), then the session's own
+		// (saving, loading, a character that may use the upload), alone: they need no game here
+		if (!uploads.empty()) {
+			list = SerializeCommands({ uploads.front() });
+			uploads.pop_front();
+			session.uploadLeft = uint32_t(uploads.size());
+			if (list.size() <= maxBytes) return list;
+			list.clear();
+		}
 		if (!sessionCommands.empty()) {
 			list = SerializeCommands({ sessionCommands.front() });
 			sessionCommands.erase(sessionCommands.begin());
@@ -244,6 +267,23 @@ private:
 	Game* entered = nullptr;
 	uint64_t applied = 0;
 	std::vector<Command> sessionCommands;
+	std::deque<Command> uploads;
+
+public:
+	/** The players' portraits and voice sets the server sent (SaveAction::Assets), by file name. */
+	std::map<std::string, std::vector<uint8_t>> assets;
+
+	/** Puts the received assets into the cache (again after a load, which clears it). */
+	void RestoreAssets() const
+	{
+		if (!core) return;
+		CacheDir& cache = core->GetCache();
+		for (const auto& asset : assets) {
+			if (cache.Exists(asset.first)) continue;
+			std::unique_ptr<DataStream> out { cache.Create(asset.first) };
+			if (out) out->Write(asset.second.data(), asset.second.size());
+		}
+	}
 };
 
 // The save channel's receiving end (fork/VALHALLA.md, "Saves"): the server's SaveFile chunks
@@ -615,6 +655,24 @@ static void JoinSavedGame(std::string folder, const std::string& master)
 // windows list it), and for a Join the game this client mirrors from now on.
 static void TakeSaveFolder(ClientState& state, SaveReceiver::Folder& received)
 {
+	if (received.action == Valhalla::SaveAction::Assets) {
+		// the players' portraits and voice sets: checked as the server did, then into the cache
+		if (!state.play) return;
+		size_t kept = 0;
+		for (auto& file : received.files) {
+			std::string why;
+			if (!SessionAssets::CheckAssetFile(file.first, file.second, &why)) {
+				HostLog(fmt::format("the server's file {} is refused: {}", file.first, why));
+				continue;
+			}
+			if (state.play->assets.size() >= 4096 && !state.play->assets.count(file.first)) continue;
+			state.play->assets[file.first] = std::move(file.second);
+			++kept;
+		}
+		state.play->RestoreAssets();
+		HostLog(fmt::format("the server's portraits and voice sets: {} files", kept));
+		return;
+	}
 	if (received.action == Valhalla::SaveAction::Join && state.play && state.play->holdJoin) {
 		// the start screen or character creation is up: the game waits for GemRB.SessionHold (0)
 		state.heldJoin = std::move(received);
