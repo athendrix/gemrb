@@ -1436,6 +1436,8 @@ namespace Valhalla {
 				pc->SetPosition(protagonist ? protagonist->Pos : pc->Pos, true, Size(4, 4));
 			}
 			SessionCharGen::FinishCharacter(*game, *pc, c);
+			// the campaign's experience, as the others got at the start: it levels up in the game
+			SessionCharGen::GrantStartExperience(*game, *pc, c);
 		}
 		// the host's unless a player in the session made it
 		if (seat != Game::HostSeat && seat < config.seats && active[seat]) game->AssignSeat(pc->GetGlobalID(), seat);

@@ -456,8 +456,17 @@ choices, the characters and the start are session commands that the server runs 
   `PREPARED_PRIESTS`, `NO_OPPOSITION`, `NO_SPECIALIST_SLOT`); 5erules.2da has no point buy or race/class
   switch, so abilities are rolled as in bg2. One character per guest seat (a second is refused); the host's first
   is the protagonist.
+- **Level 1, then the campaign's experience.** A session's characters, created and imported alike, are made at level 1
+  with no experience (GUICG2 in a session chargen sets XP 0; the server's `Derive` likewise), so chargen offers the
+  first level's proficiencies, skills and spells. `StartGame` (`SessionCharGen::EnterNewGame`) gives every character
+  the seats made (scripting name `none`; companions who join later keep their own levels) the campaign's starting
+  experience (`GrantStartExperience`: clskills.2da `STARTXP`, 89 000 in Shadows of Amn, or `STARTXP2`, 2 500 000 in
+  Throne of Bhaal), and a character made in the running game gets it at once. They then level up in the game with
+  the normal Level Up button, **one level at a time** as the original games do (`LevelUp.OneLevelAtATime` and
+  `SessionLevelUp::Offered` raise each class by at most one level per level-up; the rest of the experience waits
+  for the next press). The client's message window says so once per character (`ValhallaStart.LevelUpHint`).
 - **The character** (`SessionCharGen::Create`) is made as the single player chargen makes it, step for step (CharGen.py's
-  `charbase`, GUICG2's class and starting XP, GUICG22's kit, GUICG4's abilities, CharGen6's spell levels and priest
+  `charbase`, GUICG2's class (level 1), GUICG22's kit, GUICG4's abilities, CharGen6's spell levels and priest
   spells, GUICG6 skills, GUICG9 proficiencies, CharGenEnd's saving throws, THAC0, lore, hit points, class abilities,
   the ToB Bhaal powers, starting gold, `FillPlayerInfo`), from the server's dice.
 - **The client.** Without a save to join, `valhalla_init` runs `GUIScripts/ValhallaStart.py` instead of `Start.py`
@@ -481,7 +490,7 @@ choices, the characters and the start are session commands that the server runs 
   breaks the chargen rules (`ValidateIdentity`: race/class/kit/alignment, the ability limits, exceptional strength
   only for its classes) or whose identity differs from the description's, and otherwise validates the rest exactly
   as for a new character (no roll is needed: the file stands in for it). The character is then made by `Create`, at
-  the campaign's start (its XP, gold and items). Reading the file creates a creature (an actor ID and the
+  the campaign's start (level 1, its gold and items; the start's experience as everyone's). Reading the file creates a creature (an actor ID and the
   creature's saving-throw rolls come from the simulation), deterministically on every replica. A ROM made by the
   converter has no `characters/` folder: bind the game's folder or add one in a layer.
 - **Seats.** Characters are in join order; each goes to its seat (`AssignSeat`). A guest that leaves keeps its character
@@ -494,14 +503,15 @@ choices, the characters and the start are session commands that the server runs 
   own: GemRB keeps values from a game's data in statics, so a real game's engine would change the demo tests after
   it; otherwise they skip): rolls come from the simulation and repeat, illegal
   characters (race/class, kit, alignment, abilities, skills, profs, spells, name) are refused, two seats make their
-  characters and the host starts (Player1 the host's, 89000 XP, AR0602, both replicas equal), a ToB start
-  (2500000 XP, BALDUR25, the ToB items), a late seat's character joining the running game, and imports (a
-  3 000 000 XP fighter/mage with 50 000 gold and a +2 sword starts at 89 000 XP without them; a file with STR 25, a
+  characters (level 1, 0 XP) and the host starts (Player1 the host's, both at level 1 with 89000 XP, AR0602, both replicas equal), a ToB start
+  (2500000 XP at level 1, BALDUR25, the ToB items), a late seat's character joining the running game (89000 XP at level 1), and imports (a
+  3 000 000 XP fighter/mage with 50 000 gold and a +2 sword is made at level 1 with 0 XP without them, and gets 89 000 XP at the start; a file with STR 25, a
   dual-classed one, a missing one, a description whose abilities or alignment differ from the file's are refused).
   `client/session-chargen-check.sh SMOKE CLIENT_HOST MANIFEST GEMRBPATH PLUGINSPATH GAMEPATH WORKDIR` compares, on the
   real data, characters made by single player chargen (`CharGenEnd.py`) with the server's from the same choices
   (all stats base and modified, spellbooks, inventory, name, portraits, leaving out the rolled HP and gold): a
-  berserker, an elf fighter/mage with spells, a halfling thief, a cleric and a ranger are identical; it also shoots
+  berserker, an elf fighter/mage with spells, a halfling thief, a cleric and a ranger are identical, made at level 1
+  with 0 XP and given the campaign's experience as the start gives it; it also shoots
   the start screens and the chargen window; with `compare-tob` the same for a ToB start, and the level-ups
   ("Level-ups" below).
 - **Not yet.** Importing a character's history (its XP, items, spells: an import is a new character with the file's
@@ -520,7 +530,7 @@ A level-up in a session is computed by the server from the player's choices (`Le
   stars 0–5, points 1–250, at most 64 rows and 16 skills, no repeats, no leading zeros, 512 bytes). It opens the
   level-up batch (`LevelUp.LevelUpDonePress`: `LevelUp`, then the HLA and spell picks, `LevelUpPicks`).
 - **What the server computes** (`SessionLevelUp::Offered`/`Apply`, the arithmetic of `LevelUp.py`, `LUCommon.py`,
-  `LUProfsSelection.py`, `LUSkillsSelection.py` ported): the levels due for the XP (`GetNextLevels`, multiclass,
+  `LUProfsSelection.py`, `LUSkillsSelection.py` ported): the levels due for the XP, at most one more per class and level-up in a session (`GetNextLevels`, multiclass,
   dual-class with the old class swapped in while it is inactive, 5e `MULTICLASS_TOGETHER`/`DUALCLASS_5E`), the hit
   points (`hpclass.2da` dice rolled with the simulation's RNG, `hpconbon.2da`, the difficulty's and the "Maximum HP"
   option's maximum, the 5e multiclass rule), THAC0 and saves (the best of the classes' tables), lore, the proficiency
@@ -543,12 +553,14 @@ A level-up in a session is computed by the server from the player's choices (`Le
 - **Tests.** `SessionCommands.LevelUpChoicesRoundTripAndFuzz` (round trip, malformed texts, 20000 mutations); with the
   real data `SessionRealData*.LevelUpsAreComputedFromTheChoices` (a seat's thief at 250 000 XP: raising levels, HP,
   THAC0, skills, lore or proficiencies by `SetStat`/`Proficiency` refused, wrong choices, another seat's character,
-  `LevelUp` not first in its batch and an HLA not due refused, the right choices give the levels, more HP and the
-  skill points, a second `LevelUp` refused, two replicas equal). `client/session-chargen-check.sh` also runs
+  `LevelUp` not first in its batch and an HLA not due refused, the right choices give the next level, more HP and
+  the skill points; the start's 89 000 XP offer level 2 only, then each level-up one more until level 11 at 250 000 XP;
+  two replicas equal). `client/session-chargen-check.sh` also runs
   `client/session-levelup-check.py`: single player `LevelUp.py` (window opened, points spent, Done pressed) against the
   server's `LevelUp` with the same choices, "Maximum HP" on so the HP compare: a berserker, an elf fighter/mage, a
   halfling thief, a cleric, a ranger, a fighter→mage dual-class (old class inactive) and a thief→fighter dual-class are
-  identical (all stats, preview of saves/THAC0/lore); and a ToB start (`compare-tob`: single player `FixToBCharacter`
+  identical (all stats, preview of saves/THAC0/lore), each levelled from level 1 one level per level-up until none is
+  due (6 to 9 level-ups each, every one compared); and a ToB start (`compare-tob`: single player `FixToBCharacter`
   against the session's ToB chargen, 2 500 000 XP): the five characters are identical.
 
 ### Resource I/O for a large install

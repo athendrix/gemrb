@@ -77,6 +77,28 @@ def Poll ():
 	Abilities = sys.modules.get ("GUICG4")
 	if Abilities and getattr (Abilities, "SessionRollWaiting", None) is not None:
 		Abilities.SessionRollArrived ()
+	try:
+		LevelUpHint ()
+	except Exception:
+		pass # no game GUI (yet)
+
+# a session's characters start at level 1 with the campaign's experience: say how to level up,
+# once for each character, in the game's message window
+LevelUpHinted = set ()
+
+def LevelUpHint ():
+	if GemRB.GetSessionSeats () is None or not GemRB.GetPartySize ():
+		return
+	Messages = GemRB.GetView ("MsgSys", 0)
+	if not Messages:
+		return
+	import LUCommon
+	for Slot in range (1, GemRB.GetPartySize () + 1):
+		Name = GemRB.GetPlayerName (Slot, 0)
+		if Name in LevelUpHinted or not LUCommon.CanLevelUp (Slot):
+			continue
+		LevelUpHinted.add (Name)
+		Messages.Append ("[color=ffff00]%s can level up: click the level-up mark on the portrait or open the character record and press LEVEL UP, once for each new level.[/color]\n" % Name)
 
 def SetButton (Index, Text, Callback):
 	Button = StartWindow.GetControl (Index)

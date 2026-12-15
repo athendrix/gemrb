@@ -143,7 +143,11 @@ def SetClass():
 		ClassName = "FIGHTER"
 
 	# bgt does this substitution for starting a game: soa->bg1, tutorial->soa, (tob->tob)
-	if GameCheck.IsTOB():
+	import ValhallaStart
+	if ValhallaStart.InSessionCharGen ():
+		# a session: level 1; the campaign's experience comes when the game starts (fork/VALHALLA.md)
+		GemRB.SetPlayerStat (MyChar, IE_XP, 0)
+	elif GameCheck.IsTOB():
 		GemRB.SetPlayerStat (MyChar, IE_XP, CommonTables.ClassSkills.GetValue (ClassName, "STARTXP2"))
 	else:
 		if GameCheck.IsBGT ("bg1"):

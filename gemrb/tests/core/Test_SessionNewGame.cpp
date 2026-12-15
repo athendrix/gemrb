@@ -772,7 +772,11 @@ TEST_F(SessionRealDataTest, SeatsCreateTheirCharactersAndTheHostStarts)
 		EXPECT_EQ(server.OwnerOf(second), 1);
 		EXPECT_EQ(protagonist->GetBase(IE_CLASS), 1u);
 		EXPECT_EQ(second->GetBase(IE_RACE), 4u); // DWARF
-		EXPECT_EQ(protagonist->GetBase(IE_XP), 89000u); // clskills STARTXP: BG2 starts at level 7-8
+		// made at level 1 with no experience: the campaign's comes with the start
+		EXPECT_EQ(protagonist->GetBase(IE_XP), 0u);
+		EXPECT_EQ(protagonist->GetBase(IE_LEVEL), 1u);
+		EXPECT_EQ(second->GetBase(IE_XP), 0u);
+		EXPECT_EQ(second->GetBase(IE_LEVEL), 1u);
 		EXPECT_GT(protagonist->GetBase(IE_MAXHITPOINTS), 0u);
 		EXPECT_GT(protagonist->spellbook.GetKnownSpellsCount(IE_SPELL_TYPE_WIZARD, 0), 0u);
 
@@ -784,6 +788,14 @@ TEST_F(SessionRealDataTest, SeatsCreateTheirCharactersAndTheHostStarts)
 		EXPECT_EQ(game->GetCurrentArea()->GetScriptRef(), ResRef("AR0602")); // Irenicus' dungeon
 		EXPECT_FALSE(server.SessionSave().empty());
 		EXPECT_EQ(server.SavesDone(), 1u);
+		// every character the seats made gets the campaign's experience (clskills STARTXP: BG2
+		// starts at level 7-8) and stays at level 1 until it levels up in the game
+		for (unsigned int slot : { 1u, 2u }) {
+			const Actor* pc = game->FindPC(slot);
+			ASSERT_NE(pc, nullptr);
+			EXPECT_EQ(pc->GetBase(IE_XP), 89000u);
+			EXPECT_EQ(pc->GetBase(IE_LEVEL), 1u);
+		}
 		startHash[replica] = server.StateHash();
 		// the session's save goes to every seat as a Join
 		bool joined = false;
@@ -822,7 +834,8 @@ TEST_F(SessionRealDataTest, ThroneOfBhaalStartsWithItsExperienceAndGear)
 	Game* game = server.GetGame();
 	const Actor* pc = game->FindPC(1);
 	ASSERT_NE(pc, nullptr);
-	EXPECT_EQ(pc->GetBase(IE_XP), 2500000u); // clskills STARTXP2
+	EXPECT_EQ(pc->GetBase(IE_XP), 2500000u); // clskills STARTXP2, given at the start
+	EXPECT_EQ(pc->GetBase(IE_LEVEL), 1u); // to level up in the game
 	EXPECT_GE(game->Expansion, 5u);
 	EXPECT_EQ(core->GlobalScript, ResRef("BALDUR25"));
 	const auto intob = game->locals.find("INTOB");
@@ -867,6 +880,9 @@ TEST_F(SessionRealDataTest, ALateSeatCreatesItsCharacterInTheRunningGame)
 	EXPECT_EQ(server.OwnerOf(pc), 2);
 	EXPECT_EQ(pc->GetCurrentArea(), protagonist->GetCurrentArea());
 	EXPECT_LT(Distance(pc->Pos, protagonist->Pos), 400u);
+	// level 1 with the campaign's experience, as the others started
+	EXPECT_EQ(pc->GetBase(IE_XP), 89000u);
+	EXPECT_EQ(pc->GetBase(IE_LEVEL), 1u);
 	for (int i = 0; i < 10; ++i) {
 		server.SimTick();
 	}
@@ -929,8 +945,9 @@ TEST_F(SessionRealDataTest, ImportedCharactersStartAsNewOnes)
 	ASSERT_TRUE(SessionCharGen::PrepareImport(*first.GetGame(), file, 2, SessionCharGen::Campaign { false }, &why)) << why;
 	const Actor* scratch = first.GetGame()->FindPC(2);
 	ASSERT_NE(scratch, nullptr);
-	EXPECT_EQ(scratch->GetBase(IE_XP), 89000u);
-	EXPECT_LT(scratch->GetBase(IE_LEVEL), 17u);
+	EXPECT_EQ(scratch->GetBase(IE_XP), 0u);
+	EXPECT_EQ(scratch->GetBase(IE_LEVEL), 1u);
+	EXPECT_EQ(scratch->GetBase(IE_LEVEL2), 1u);
 	core->GetTokenDictionary()["ValhallaImport"] = u"VETERAN";
 	core->GetTokenDictionary()["CHARNAME"] = u"Veteran";
 	core->GetTokenDictionary()["LargePortrait"] = StringFromUtf8(file.portraitLarge.c_str());
@@ -982,13 +999,22 @@ TEST_F(SessionRealDataTest, ImportedCharactersStartAsNewOnes)
 	const Actor* pc = server.GetGame()->FindPC(1);
 	ASSERT_NE(pc, nullptr);
 	EXPECT_EQ(pc->GetName(), StringFromUtf8("Veteran"));
-	EXPECT_EQ(pc->GetBase(IE_XP), 89000u);
-	EXPECT_LT(pc->GetBase(IE_LEVEL), 17u);
+	EXPECT_EQ(pc->GetBase(IE_XP), 0u); // level 1, as a new character
+	EXPECT_EQ(pc->GetBase(IE_LEVEL), 1u);
+	EXPECT_EQ(pc->GetBase(IE_LEVEL2), 1u);
 	EXPECT_LT(pc->GetBase(IE_GOLD), 50000u);
 	EXPECT_EQ(pc->inventory.FindItem(ResRef("SW1H08"), 0), -1);
 	EXPECT_EQ(pc->GetBase(IE_STR), ieDword(file.abilities[0]));
 	EXPECT_EQ(pc->GetBase(IE_ALIGNMENT), ieDword(file.alignment));
 	EXPECT_EQ(pc->GetBase(IE_CLASS), veteranClass); // veteran was a different game's
+	// the start gives it the campaign's experience, as a new character's
+	ASSERT_EQ(Send(server, 0, { Command(CommandVerb::StartGame) }).accepted, 1u);
+	server.SimTick();
+	ASSERT_EQ(server.Phase(), SessionPhase::Playing);
+	pc = server.GetGame()->FindPC(1);
+	ASSERT_NE(pc, nullptr);
+	EXPECT_EQ(pc->GetBase(IE_XP), 89000u);
+	EXPECT_EQ(pc->GetBase(IE_LEVEL), 1u);
 }
 
 namespace {
@@ -1063,14 +1089,17 @@ TEST_F(SessionRealDataTest, LevelUpsAreComputedFromTheChoices)
 		const ieDword id = thief->GetGlobalID();
 		std::string reason;
 
-		// nothing is due yet
+		// the start's experience is due at level 1 (89000 XP: thief level 9), one level at a time
 		SessionLevelUp::Offer offer;
-		EXPECT_FALSE(SessionLevelUp::Offered(*thief, offer, &reason));
-		EXPECT_FALSE(CheckPeerCommand(*game, LevelUpCommand(id, {}), &reason));
+		const ieDword level = thief->GetBase(IE_LEVEL);
+		EXPECT_EQ(level, 1u);
+		EXPECT_EQ(thief->GetBase(IE_XP), 89000u);
+		ASSERT_TRUE(SessionLevelUp::Offered(*thief, offer, &reason)) << reason;
+		EXPECT_EQ(offer.levels[0], 2);
+		EXPECT_FALSE(CheckPeerCommand(*game, LevelUpCommand(id, {}), &reason)) << "the level's points unspent";
 		thief->SetBase(IE_XP, 250000); // as the game gives it
 		ASSERT_TRUE(SessionLevelUp::Offered(*thief, offer, &reason)) << reason;
-		const ieDword level = thief->GetBase(IE_LEVEL);
-		EXPECT_GT(offer.levels[0], int(level));
+		EXPECT_EQ(offer.levels[0], int(level) + 1);
 		EXPECT_GT(offer.skillPoints, 0);
 		EXPECT_FALSE(offer.skills.empty());
 		EXPECT_EQ(offer.hlaCount, 0);
@@ -1134,8 +1163,18 @@ TEST_F(SessionRealDataTest, LevelUpsAreComputedFromTheChoices)
 			if (skill.first == "OPEN_LOCKS") spentOnLocks = skill.second;
 		}
 		EXPECT_EQ(thief->GetBase(IE_LOCKPICKING), lockpicking + ieDword(spentOnLocks));
-		// and only once
-		EXPECT_FALSE(SessionLevelUp::Offered(*thief, offer, &reason));
+		// the next level takes its own level-up
+		// the rest of the experience, one level per level-up, until none is due
+		for (int next = int(thief->GetBase(IE_LEVEL)) + 1; SessionLevelUp::Offered(*thief, offer, &reason); ++next) {
+			ASSERT_EQ(offer.levels[0], next);
+			ASSERT_LE(next, 40);
+			ASSERT_EQ(Send(server, 1, { PeerBatch({ LevelUpCommand(id, SpendAll(offer)) }) }).accepted, 1u);
+			server.SimTick();
+			server.SimTick();
+			ASSERT_FALSE(HasEvent(server, 1, Valhalla::EventType::CommandRejected));
+			ASSERT_EQ(int(thief->GetBase(IE_LEVEL)), next);
+		}
+		EXPECT_EQ(thief->GetBase(IE_LEVEL), 11u); // xplevel.2da: a thief has level 11 at 220 000 XP, 12 at 440 000
 		EXPECT_FALSE(CheckPeerCommand(*game, LevelUpCommand(id, good), &reason));
 		hashes[replica] = server.StateHash();
 	}

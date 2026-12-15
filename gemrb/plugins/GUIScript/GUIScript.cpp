@@ -949,7 +949,7 @@ It is not checked against the rules.\n\
   * tob - 1 for a Throne of Bhaal start\n\
   * start - 1: also what the start of the game gives the character \n\
 (SessionCharGen::EnterNewGame: the Throne of Bhaal items and innates, the \n\
-weapon equipped, a sorcerer's spells charged)\n\
+weapon equipped, a sorcerer's spells charged, the campaign's experience)\n\
 \n\
 **Return value:** N/A");
 
@@ -978,6 +978,7 @@ static PyObject* GemRB_SessionCreateLocal(PyObject* /*self*/, PyObject* args)
 	if (start) {
 		if (campaign.tob && game->Expansion < 5) SessionCharGen::FixToBCharacter(*game, *actor);
 		SessionCharGen::FinishCharacter(*game, *actor, campaign);
+		SessionCharGen::GrantStartExperience(*game, *actor, campaign);
 	}
 	Py_RETURN_NONE;
 }

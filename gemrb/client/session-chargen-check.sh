@@ -8,8 +8,9 @@
 # game from its start menu, and a client (gemrb-valhalla-client-host on its views) opens the
 # chargen of its start screen and runs session-chargen-check.py, which makes characters both ways
 # (CharGenEnd.py and the server's SessionCharGen::Create) and compares them, for a Shadows of Amn
-# and a Throne of Bhaal start, then session-levelup-check.py, which levels characters up both ways
-# (LevelUp.py and the server's SessionLevelUp). Also writes shots of the host's start screen, a
+# and a Throne of Bhaal start (made at level 1 with no experience, then the campaign's experience as the
+# start gives it), then session-levelup-check.py, which levels characters up both ways, one level per
+# level-up until none is due (LevelUp.py and the server's SessionLevelUp). Also writes shots of the host's start screen, a
 # guest's, and the chargen window.
 # usage: session-chargen-check.sh SMOKE CLIENT_HOST MANIFEST GEMRBPATH PLUGINSPATH GAMEPATH WORKDIR
 set -eu

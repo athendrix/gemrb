@@ -230,6 +230,12 @@ namespace SessionLevelUp {
 			for (size_t i = 0; i < 3; ++i) {
 				const unsigned int stat = p.swap ? (i == 0 ? IE_LEVEL2 : (i == 1 ? IE_LEVEL : IE_LEVEL3)) : LevelStats[i];
 				p.diff[i] = std::max(0, p.level[i] - int(actor.GetStat(stat)));
+				// a session levels up one level at a time, as the original games do (LevelUp.py's
+				// OneLevelAtATime): the rest of the experience waits for the next level-up
+				if (p.diff[i] > 1) {
+					p.level[i] -= p.diff[i] - 1;
+					p.diff[i] = 1;
+				}
 			}
 			if (p.diff[0] + p.diff[1] + p.diff[2] <= 0) return Fail(why, "no level is due");
 			return true;

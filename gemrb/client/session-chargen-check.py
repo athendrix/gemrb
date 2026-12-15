@@ -8,6 +8,9 @@
 # that description in another slot as the session's server does (GemRB.SessionCreateLocal),
 # then compare the two creatures. Rolled values (hit points, gold), the biography's string
 # reference and the reputation (set by the game's difficulty) are left out.
+# Both are made at level 1 with no experience (a session's rule, fork/VALHALLA.md "A new game"), and
+# both get the campaign's starting experience as the server's start gives it (single player's side
+# by hand, the server's by SessionCharGen::GrantStartExperience); the level-ups follow in the game.
 # Expects CHECK_OUT, the file the result lines go to. With CHECK_TOB = 1 the characters start a
 # Throne of Bhaal game: single player's chargen (oldgame 0) and its start (Game.FixProtagonist:
 # the ToB items and innates; CharGenEnd's postSetup) against the server's ToB character and
@@ -143,15 +146,25 @@ def Check():
 				# (postSetup's EquipWeapon() is an action: it waits for the game to run)
 				if Spellbook.HasSorcererBook (single):
 					GemRB.ChargeSpells (single)
-			GemRB.SessionCreateLocal (session, text, tob, tob)
+			# a session's character is made at level 1 with no experience (GUICG2 in a session
+			# chargen, as both sides were made here); the start gives it the campaign's
+			# (SessionCharGen::GrantStartExperience), to level up in the game
+			made = (GemRB.GetPlayerStat (single, IE_XP, 1), GemRB.GetPlayerStat (single, IE_LEVEL, 1))
+			startXP = CommonTables.ClassSkills.GetValue (GUICommon.GetClassRowName (single), "STARTXP2" if tob else "STARTXP", GTV_INT)
+			GemRB.SetPlayerStat (single, IE_XP, startXP)
+			GemRB.SessionCreateLocal (session, text, tob, 1)
 			a = Snapshot (single)
 			b = Snapshot (session)
 			diffs = [k for k in a if a[k] != b[k]]
-			if diffs:
+			if made != (0, 1) or GemRB.GetPlayerStat (session, IE_LEVEL, 1) != 1 or GemRB.GetPlayerStat (session, IE_XP, 1) != startXP or startXP <= 0:
+				failed += 1
+				lines.append ("DIFF %s: made with %d XP at level %d, started with %d XP at level %d (want 0 XP at level 1, then %d XP)" % (spec[0],
+					made[0], made[1], GemRB.GetPlayerStat (session, IE_XP, 1), GemRB.GetPlayerStat (session, IE_LEVEL, 1), startXP))
+			elif diffs:
 				failed += 1
 				lines.append ("DIFF %s: %s" % (spec[0], "; ".join ("%s %s/%s" % (k, a[k], b[k]) for k in diffs[:20])))
 			else:
-				lines.append ("SAME %s (%s, %d XP, %d values)" % (spec[0], cls, GemRB.GetPlayerStat (single, IE_XP, 1), len(a)))
+				lines.append ("SAME %s (%s, made at level 1, starts with %d XP, %d values)" % (spec[0], cls, GemRB.GetPlayerStat (single, IE_XP, 1), len(a)))
 	except Exception as e:
 		import traceback
 		lines.append ("ERROR " + traceback.format_exc ().replace ("\n", " | "))

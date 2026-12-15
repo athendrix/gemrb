@@ -122,11 +122,11 @@ namespace SessionCharGen {
 			c.kitName = c.kitIndex ? kitlist.Get(TableMgr::index_t(c.kitIndex), "ROWNAME") : c.className;
 			c.sorcererKit = c.className == "SORCERER" && c.kitIndex;
 
-			// GUICG2.SetClass: the starting XP and the levels
-			Table clskills("clskills");
-			const std::string xpClass = d.classRow == "BARBARIAN" ? std::string("FIGHTER") : d.classRow;
-			const bool tob = campaign.tob && gamedata->Exists(ResRef("worldm25"), IE_WMP_CLASS_ID, true);
-			c.xp = ieDword(std::max<long>(0, clskills.Int(xpClass, tob ? "STARTXP2" : "STARTXP")));
+			// GUICG2.SetClass: the levels of the starting XP, which in a session is none: a character
+			// starts at level 1 and gets the campaign's experience when the game starts
+			// (GrantStartExperience), to level up in the game one level at a time
+			(void) campaign;
+			c.xp = 0;
 			const std::vector<long> list = c.multi.empty() ? std::vector<long> { c.classID } : c.multi;
 			Table xplevel("xplevel");
 			const bool multi5e = Rules().multiclassTogether && c.multi.size() > 1;
@@ -1570,11 +1570,33 @@ namespace SessionCharGen {
 				}
 			}
 		}
-		// CharGenEnd.RunGame's postSetup: the weapon equipped, a sorcerer's spells charged
+		// CharGenEnd.RunGame's postSetup: the weapon equipped, a sorcerer's spells charged; and the
+		// campaign's experience for every character the seats made (level-ups in the game)
 		for (int i = 0; i < game.GetPartySize(false); ++i) {
 			Actor* pc = game.GetPC(size_t(i), false);
-			if (pc) FinishCharacter(game, *pc, campaign);
+			if (!pc) continue;
+			FinishCharacter(game, *pc, campaign);
+			if (pc->GetScriptName() == ieVariable("none")) GrantStartExperience(game, *pc, campaign);
 		}
+	}
+
+	ieDword StartExperience(const Actor& pc, const Campaign& campaign)
+	{
+		// GUICG2.SetClass's starting XP (clskills STARTXP, STARTXP2 for Throne of Bhaal), by the
+		// class row of the character's class (a barbarian is a fighter by its class)
+		Table clskills("clskills");
+		const std::string className = ClassRowName(long(pc.GetBase(IE_CLASS)));
+		if (className.empty() || !clskills.HasRow(className)) return 0;
+		const bool tob = campaign.tob && gamedata->Exists(ResRef("worldm25"), IE_WMP_CLASS_ID, true);
+		return ieDword(std::max<long>(0, clskills.Int(className, tob ? "STARTXP2" : "STARTXP")));
+	}
+
+	void GrantStartExperience(Game& game, Actor& pc, const Campaign& campaign)
+	{
+		const ieDword xp = StartExperience(pc, campaign);
+		if (pc.GetBase(IE_XP) >= xp) return;
+		Steps steps(game, pc);
+		steps.Stat(IE_XP, long(xp));
 	}
 
 	void FinishCharacter(Game& game, Actor& pc, const Campaign& campaign)

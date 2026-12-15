@@ -147,6 +147,16 @@ namespace SessionCharGen {
 	 */
 	GEM_EXPORT void FinishCharacter(Game& game, Actor& pc, const Campaign& campaign);
 
+	/**
+	 * The campaign's starting experience for a character's class (GUICG2.SetClass: clskills.2da
+	 * STARTXP, or STARTXP2 for Throne of Bhaal). A session's characters are made at level 1 with
+	 * no experience (fork/VALHALLA.md, "A new game") and get it when the game starts, or at once
+	 * when made in a running game, then level up in the game (the LevelUp verb, one level at a time).
+	 */
+	GEM_EXPORT ieDword StartExperience(const Actor& pc, const Campaign& campaign);
+	/** Raises the character's experience to StartExperience() (never lowers it). */
+	GEM_EXPORT void GrantStartExperience(Game& game, Actor& pc, const Campaign& campaign);
+
 	GEM_EXPORT bool AddNewArea(const ResRef& table, std::string* why);
 
 	/**

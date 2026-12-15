@@ -626,7 +626,15 @@ commands, and the session's start screen (`ValhallaStart.py`) runs bg2's chargen
 end (`CharGenEnd.py`) sends the character's description (`CreateCharacter`) instead of finishing it; the server
 checks it and makes the character from its own dice (VALHALLA.md, "A new game"). Chargen's *Import* reads a `.chr`
 of the game's characters folder into that scratch game as a new character's identity (`SessionImportCharacter`);
-the description names the file and the server checks it against its own copy.
+the description names the file and the server checks it against its own copy. The scratch character is made at level 1
+with no experience (GUICG2 in a session), as the server makes it; the campaign's experience comes with the start and
+the levels with the in-game Level Up, one level per press (`LevelUp.OneLevelAtATime`, the server's `LevelUp`).
+
+The start screen (`ValhallaStart.py`) always names the next step: its status line says what to press and what the
+others wait for, the step's button is the first one (New Shadows of Amn game; Create your character; Start the
+game, with Create another character beside it), slots without a choice are hidden, the server's refusals show as
+such, and Start the game shows "Starting the game..." until the server's game arrives or is refused. In the game,
+the message window tells each character's player once that it can level up (`ValhallaStart.LevelUpHint`).
 
 The M4 left-overs (effects and spells from the GUI, `PrepareSpontaneousCast`, `ConsolidateLoot`, bags, the
 journal's own notes, `LeaveParty`, `EndCutSceneMode`, and the store's gold) are commands now (§10). What

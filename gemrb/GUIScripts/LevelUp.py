@@ -161,6 +161,13 @@ def OpenLevelUpWindow():
 	# get the next target levels and difference between levels
 	Level = LUCommon.GetNextLevels(pc, Classes)
 	LevelDiff = LUCommon.GetLevelDiff(pc, Level)
+	if OneLevelAtATime ():
+		# a session: one level per class and level-up, the rest of the experience waits for
+		# the next one (the server's SessionLevelUp counts the same way)
+		for i in range (len (LevelDiff)):
+			if LevelDiff[i] > 1:
+				Level[i] -= LevelDiff[i] - 1
+				LevelDiff[i] = 1
 
 	# 5e per-class levels: one level of the chosen class
 	PerClass = PerClassLevelUp.Active (pc)
@@ -320,6 +327,11 @@ def OpenLevelUpWindow():
 			# 5erules.2da PREPARED_PRIESTS: choose from the class's priest spells (the window
 			# closes itself when the known spells table gives nothing new at this level)
 			OpenPriestSpellsWindow (pc, ClassName, Level[c], LevelDiff[c])
+
+def OneLevelAtATime ():
+	"""A session (in its game or its character creation) levels up one level at a time, as the
+	original games do: a character with the experience for several presses Level Up for each."""
+	return GemRB.GetSessionSeats () is not None or GemRB.GetSessionInfo () is not None
 
 def ComputedBySession ():
 	"""A session (GemRB.GetSessionSeats): the server levels the character up from the choices

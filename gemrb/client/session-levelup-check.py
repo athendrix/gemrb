@@ -5,7 +5,8 @@
 # Run inside a session client's chargen (session-chargen-check.sh), after session-chargen-check.py's
 # helpers are defined (CHECK_LIBRARY = 1): for each character below, make it twice from the same
 # description (GemRB.SessionCreateLocal, the hit points and gold made equal), give both the same
-# experience (and for the dual-classes the same dual-class), then level one up with single player's
+# experience (and for the dual-classes the same dual-class), then level one up, one level at a time
+# (a session's rule) until no level is due, with single player's
 # LevelUp.py (its window, the proficiency and skill buttons pressed as a player would, Done) and the
 # other with the server's computation of the same choices (GemRB.SessionLevelUp, which applies at
 # once in this scratch game; SessionCreateLocal replaces what a slot held), and compare the two creatures, hit points included ("Maximum HP" makes
@@ -121,36 +122,58 @@ def CheckLevelUps():
 				if dual:
 					DualClass (slot, *dual)
 				GemRB.SetPlayerStat (slot, IE_XP, xp)
-			before = Snap (single)
-			if before != Snap (session):
+			start = Snap (single)
+			if start != Snap (session):
 				failed += 1
-				lines.append ("DIFF %s before the level-up" % spec[0])
+				lines.append ("DIFF %s before the level-ups" % spec[0])
 				continue
-			info = GemRB.SessionLevelUpInfo (session)
-			(profs, skills), left, shown = LevelUpSingle (single)
-			if left != (0, 0, 0):
-				lines.append ("NOTE %s: points left in the window %s" % (spec[0], str(left)))
-			applied = GemRB.SessionLevelUp (session, profs, skills)
-			a = Snap (single)
-			b = Snap (session)
-			diffs = [k for k in a if a[k] != b[k]]
-			preview = []
-			if info:
+			# a session levels up one level at a time (LevelUp.OneLevelAtATime, SessionLevelUp):
+			# both sides level up until no level is due, compared after each
+			steps = 0
+			problem = None
+			last = None
+			while steps < 40:
+				info = GemRB.SessionLevelUpInfo (session)
+				if not info:
+					break
+				before = Snap (single)
+				(profs, skills), left, shown = LevelUpSingle (single)
+				if left != (0, 0, 0):
+					lines.append ("NOTE %s: points left in the window %s" % (spec[0], str(left)))
+				applied = GemRB.SessionLevelUp (session, profs, skills)
+				a = Snap (single)
+				b = Snap (session)
+				diffs = [k for k in a if a[k] != b[k]]
+				preview = []
 				if list (info["Saves"]) != shown[0]:
 					preview.append ("saves")
 				if info["Thac0"] != shown[1]:
 					preview.append ("thac0")
 				if info["Lore"] != shown[2]:
 					preview.append ("lore")
-			levels = "%d/%d/%d -> %d/%d/%d" % (before["base %d" % IE_LEVEL], before["base %d" % IE_LEVEL2], before["base %d" % IE_LEVEL3],
-				a["base %d" % IE_LEVEL], a["base %d" % IE_LEVEL2], a["base %d" % IE_LEVEL3])
-			if not applied or diffs or preview or not info:
+				# (the unused level stats of a single class go to 0)
+				gained = sum (max (0, a["base %d" % s] - before["base %d" % s]) for s in (IE_LEVEL, IE_LEVEL2, IE_LEVEL3))
+				levels = "%d/%d/%d -> %d/%d/%d" % (before["base %d" % IE_LEVEL], before["base %d" % IE_LEVEL2], before["base %d" % IE_LEVEL3],
+					a["base %d" % IE_LEVEL], a["base %d" % IE_LEVEL2], a["base %d" % IE_LEVEL3])
+				steps += 1
+				# one level per class at most (a multiclass's classes may rise together)
+				oneEach = all (a["base %d" % s] - before["base %d" % s] <= 1 for s in (IE_LEVEL, IE_LEVEL2, IE_LEVEL3))
+				if not applied or diffs or preview or gained <= 0 or not oneEach:
+					problem = "DIFF %s (level-up %d, %s; applied %s, preview %s, gained %d): %s" % (spec[0], steps, levels, applied,
+						",".join (preview) or "ok", gained, "; ".join ("%s %s/%s" % (k, a[k], b[k]) for k in diffs[:20]))
+					break
+				last = (levels, profs, skills, before["base %d" % IE_MAXHITPOINTS], a["base %d" % IE_MAXHITPOINTS])
+			if problem:
 				failed += 1
-				lines.append ("DIFF %s (%s; applied %s, preview %s): %s" % (spec[0], levels, applied, ",".join (preview) or ("ok" if info else "none"),
-					"; ".join ("%s %s/%s" % (k, a[k], b[k]) for k in diffs[:20])))
+				lines.append (problem)
+			elif steps < 2 or GemRB.SessionLevelUpInfo (session):
+				failed += 1
+				lines.append ("DIFF %s: %d level-ups, %s" % (spec[0], steps, "more due" if steps >= 2 else "want several, one level each"))
 			else:
-				lines.append ("SAME %s (%s %s, profs %s, skills %s, hp %d->%d)" % (spec[0], cls, levels, profs, skills,
-					before["base %d" % IE_MAXHITPOINTS], a["base %d" % IE_MAXHITPOINTS]))
+				lines.append ("SAME %s (%s, %d level-ups one level each: %d/%d/%d -> %d/%d/%d; the last %s, profs %s, skills %s, hp %d->%d)" % (spec[0], cls, steps,
+					start["base %d" % IE_LEVEL], start["base %d" % IE_LEVEL2], start["base %d" % IE_LEVEL3],
+					GemRB.GetPlayerStat (single, IE_LEVEL, 1), GemRB.GetPlayerStat (single, IE_LEVEL2, 1), GemRB.GetPlayerStat (single, IE_LEVEL3, 1),
+					last[0], last[1], last[2], last[3], last[4]))
 	except Exception as e:
 		import traceback
 		lines.append ("ERROR " + traceback.format_exc ().replace ("\n", " | "))
