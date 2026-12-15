@@ -25,6 +25,7 @@ StatusLabel = None
 LoadIndex = 0
 LastSerial = -1
 Requested = False
+Starting = None # the rejections seen when the host pressed Start the game
 
 PollInterval = 250
 
@@ -36,19 +37,17 @@ def HasTOB ():
 	return GemRB.HasResource ("worldm25", RES_WMP)
 
 def OnLoad ():
-	global StartWindow, StatusLabel, Requested
+	global StartWindow, StatusLabel, Requested, Starting
 
 	GemRB.SessionHold (1)
 	Requested = False
+	Starting = None
 	StartWindow = GemRB.LoadWindow (0, "START")
 	StartWindow.AddAlias ("VALHALLASTART")
 	Frame = StartWindow.GetFrame ()
-	StatusLabel = StartWindow.CreateLabel (0x0fff0001, 0, Frame["h"] - 90, Frame["w"], 40, "REALMS", "", IE_FONT_ALIGN_CENTER | IE_FONT_ALIGN_MIDDLE)
-	for i in range (6):
-		Button = StartWindow.GetControl (i)
-		if Button:
-			Button.SetText ("")
-			Button.SetState (IE_GUI_BUTTON_DISABLED)
+	# what to do next, under the buttons: the screen's one instruction (fork/VALHALLA.md, "A new game")
+	StatusLabel = StartWindow.CreateLabel (0x0fff0001, 40, Frame["h"] - 120, Frame["w"] - 80, 70, "REALMS", "", IE_FONT_ALIGN_CENTER | IE_FONT_ALIGN_MIDDLE)
+	ClearButtons ()
 	Title = StartWindow.GetControl (6)
 	Logo = StartWindow.GetControl (7)
 	if Logo and Title:
@@ -83,6 +82,8 @@ def SetButton (Index, Text, Callback):
 	Button = StartWindow.GetControl (Index)
 	if not Button:
 		return
+	# a slot without a choice is hidden, not shown as a dead button
+	Button.SetVisible (bool (Text))
 	Button.SetText (Text)
 	if Callback:
 		Button.SetState (IE_GUI_BUTTON_ENABLED)
@@ -97,7 +98,7 @@ def ClearButtons ():
 
 def SetStatus (Text, Info = None):
 	if Info and Info["Rejection"]:
-		Text = Text + "\n(" + Info["Rejection"] + ")"
+		Text = Text + "\n(The server said: " + Info["Rejection"] + ")"
 	StatusLabel.SetText (Text)
 
 def Refresh ():
@@ -123,21 +124,24 @@ def Lobby (Info):
 	global LoadIndex
 	Saves = Info["Saves"]
 	if not Info["Host"]:
-		SetStatus ("Waiting for the host to choose a game", Info)
+		SetStatus ("Waiting for the host to choose a game...\nYou create your character as soon as the host starts a new one.", Info)
 		return
 	if Requested:
 		SetStatus ("Waiting for the server...", Info)
 		return
-	if Saves:
-		SetButton (0, "Continue", lambda: Continue (Saves[0]))
-		LoadIndex = LoadIndex % len (Saves)
-		SetButton (1, "Load: " + Saves[LoadIndex], lambda: Continue (Saves[LoadIndex]))
-		if len (Saves) > 1:
-			SetButton (4, "Next save", NextSave)
-	SetButton (2, "New Shadows of Amn game", lambda: NewGame (0))
+	SetButton (0, "New Shadows of Amn game", lambda: NewGame (0))
 	if HasTOB ():
-		SetButton (5, "New Throne of Bhaal game", lambda: NewGame (1))
-	SetStatus ("You are the host: continue a save or start a new game", Info)
+		SetButton (1, "New Throne of Bhaal game", lambda: NewGame (1))
+	if Saves:
+		SetButton (2, "Continue: " + Saves[0], lambda: Continue (Saves[0]))
+		if len (Saves) > 1:
+			LoadIndex = max (1, LoadIndex % len (Saves))
+			SetButton (4, "Load: " + Saves[LoadIndex], lambda: Continue (Saves[LoadIndex]))
+			if len (Saves) > 2:
+				SetButton (5, "Next save", NextSave)
+		SetStatus ("You are the host: start a new game, or continue the saved one.\nEveryone creates their own character in a new game.", Info)
+	else:
+		SetStatus ("You are the host: start a new game.\nEveryone creates their own character, then you start the game.", Info)
 
 def NextSave ():
 	global LoadIndex
@@ -161,34 +165,52 @@ def NewGame (ToB):
 def PartyText (Info):
 	return "Party: %d of %d" % (Info["PartySize"], Info["PartyMax"])
 
+def Waiting (Info):
+	"""How many characters of other seats wait for the protagonist (they join with it)."""
+	return bin (Info["Pending"] & ~(1 << Info["Seat"])).count ("1") if 0 <= Info["Seat"] < 16 else bin (Info["Pending"]).count ("1")
+
 def CharacterCreation (Info):
-	global Requested
+	global Requested, Starting
 	Requested = False
 	Mine = Info["HasCharacter"]
 	Pending = Info["Pending"] & (1 << Info["Seat"]) if 0 <= Info["Seat"] < 16 else 0
 	Room = Info["PartySize"] + bin (Info["Pending"]).count ("1") < Info["PartyMax"]
 	if Info["Host"]:
-		if Room:
-			SetButton (0, "Create a character", CreateCharacter)
+		if Starting is not None and Info["Rejections"] == Starting:
+			SetStatus ("Starting the game...", Info)
+			return
+		Starting = None
 		if Info["PartySize"] > 0:
-			SetButton (1, "Start the game", StartGame)
-			SetStatus (PartyText (Info) + ": start the game when you are ready", Info)
+			# the next step first: the party can grow after the start too
+			SetButton (0, "Start the game", StartGame)
+			if Room:
+				SetButton (1, "Create another character", CreateCharacter)
+			Text = "%s. Your character is ready.\nNext: press START THE GAME. Other players can create their characters now or after the start." % PartyText (Info)
+			if Waiting (Info):
+				Text = "%s. Your character is ready.\nNext: press START THE GAME (other players' characters join with it)." % PartyText (Info)
+			SetStatus (Text, Info)
 		else:
-			SetStatus ("Create your character, the protagonist", Info)
+			SetButton (0, "Create your character", CreateCharacter)
+			SetStatus ("A new game: you are the host.\nNext: press CREATE YOUR CHARACTER. It leads the party (the protagonist); then you start the game.", Info)
 		return
 	if not Mine and Room:
-		SetButton (0, "Create a character", CreateCharacter)
-		SetStatus (PartyText (Info) + ": create your character", Info)
+		SetButton (0, "Create your character", CreateCharacter)
+		SetStatus ("%s. The host has started a new game.\nNext: press CREATE YOUR CHARACTER." % PartyText (Info), Info)
 	elif Pending:
-		SetStatus ("Your character joins once the host has made the protagonist", Info)
+		SetStatus ("Your character is made. It joins the party with the host's character.\nWaiting for the host...", Info)
 	elif Mine:
-		SetStatus (PartyText (Info) + ": waiting for the host to start the game", Info)
+		SetStatus ("%s. Your character is in the party.\nWaiting for the host to start the game..." % PartyText (Info), Info)
 	else:
-		SetStatus ("The party is full: waiting for the host to start the game", Info)
+		SetStatus ("The party is full (%d of %d).\nWaiting for the host to start the game; the host can give you a party member then." % (Info["PartySize"], Info["PartyMax"]), Info)
 
 def StartGame ():
+	global Starting
+	Info = GemRB.GetSessionInfo ()
+	# the press is undone if the server refuses it (a CommandRejected counts)
+	Starting = Info["Rejections"] if Info else 0
 	GemRB.SessionStartGame ()
 	GemRB.SessionHold (0)
+	Refresh ()
 
 def Playing (Info):
 	Mine = Info["HasCharacter"]
@@ -197,9 +219,9 @@ def Playing (Info):
 		# nothing to do here: play
 		Join ()
 		return
-	SetButton (0, "Create a character", CreateCharacter)
+	SetButton (0, "Create your character", CreateCharacter)
 	SetButton (1, "Join the game", Join)
-	SetStatus (PartyText (Info) + ": create a character, or join and play who the host gives you", Info)
+	SetStatus ("%s. The game has started.\nNext: CREATE YOUR CHARACTER to join with it, or JOIN THE GAME to play a party member the host gives you." % PartyText (Info), Info)
 
 def Join ():
 	global StartWindow
