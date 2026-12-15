@@ -1424,7 +1424,7 @@ namespace Valhalla {
 		// the seat's own portrait and voice set, uploaded before (SessionAssets): into the cache
 		std::vector<std::string> installed;
 		if (!InstallAssets(seat, description, installed, why)) return false;
-		const auto undo = [this, &installed]() {
+		const auto undo = [&installed]() {
 			for (const std::string& file : installed) {
 				core->GetCache().Remove(file);
 			}
