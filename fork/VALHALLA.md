@@ -473,7 +473,7 @@ choices, the characters and the start are session commands that the server runs 
 - **The client.** Without a save to join, `valhalla_init` runs `GUIScripts/ValhallaStart.py` instead of `Start.py`
   and holds any `Join` save that arrives (`PresentationClient::HoldJoin`) until the player has finished there. It shows
   the game's start window (`START.CHU`): for the host *Continue* (the newest save), *Load* (the server's saves, one at a
-  time), *New Shadows of Amn game*, *New Throne of Bhaal game* (if the game has WORLDM25); for the others "waiting for
+  time), *Shadows of Amn*, *Throne of Bhaal* (a new game of either) (if the game has WORLDM25); for the others "waiting for
   the host". In *chargen* and *playing* everyone gets *Create a character* (if they have none and there is room), the
   host *Start the game* once its protagonist exists. Creating runs bg2's own chargen (`CharGen.py` …) in a local scratch
   game; `GUICG4`'s Roll asks the server (`SessionRollAbilities`) and shows its roll; `CharGenEnd.py` sends the

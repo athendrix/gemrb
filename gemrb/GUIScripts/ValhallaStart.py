@@ -79,12 +79,18 @@ def Poll ():
 		Abilities.SessionRollArrived ()
 	try:
 		LevelUpHint ()
-	except Exception:
-		pass # no game GUI (yet)
+	except Exception as e:
+		global HintError
+		if str (e) != HintError: # no game GUI yet; anything else is logged once
+			HintError = str (e)
+			GemRB.Log (LOG_DEBUG, "ValhallaStart", "level-up hint: %r" % e)
 
-# a session's characters start at level 1 with the campaign's experience: say how to level up,
-# once for each character, in the game's message window
-LevelUpHinted = set ()
+# a session's characters start at level 1 with the campaign's experience: say how to level up in
+# the game's message window, for each character that can, again every half minute until it has
+# (the window is small and combat messages scroll it)
+LevelUpHinted = {}
+HintError = None
+HintEvery = 120 # polls
 
 def LevelUpHint ():
 	if GemRB.GetSessionSeats () is None or not GemRB.GetPartySize ():
@@ -95,10 +101,14 @@ def LevelUpHint ():
 	import LUCommon
 	for Slot in range (1, GemRB.GetPartySize () + 1):
 		Name = GemRB.GetPlayerName (Slot, 0)
-		if Name in LevelUpHinted or not LUCommon.CanLevelUp (Slot):
+		if not LUCommon.CanLevelUp (Slot):
+			LevelUpHinted.pop (Name, None)
 			continue
-		LevelUpHinted.add (Name)
-		Messages.Append ("[color=ffff00]%s can level up: click the level-up mark on the portrait or open the character record and press LEVEL UP, once for each new level.[/color]\n" % Name)
+		Polls = LevelUpHinted.get (Name, 0)
+		LevelUpHinted[Name] = Polls + 1
+		if Polls % HintEvery:
+			continue
+		Messages.Append ("[color=ffff00]%s can level up: open the character record and press LEVEL UP, once for each new level.[/color]\n" % Name)
 
 def SetButton (Index, Text, Callback):
 	Button = StartWindow.GetControl (Index)
@@ -157,9 +167,9 @@ def Lobby (Info):
 	if Requested:
 		SetStatus ("Waiting for the server...", Info)
 		return
-	SetButton (0, "New Shadows of Amn game", lambda: NewGame (0))
+	SetButton (0, "Shadows of Amn", lambda: NewGame (0))
 	if HasTOB ():
-		SetButton (1, "New Throne of Bhaal game", lambda: NewGame (1))
+		SetButton (1, "Throne of Bhaal", lambda: NewGame (1))
 	if Saves:
 		SetButton (2, "Continue: " + Saves[0], lambda: Continue (Saves[0]))
 		if len (Saves) > 1:
@@ -167,9 +177,9 @@ def Lobby (Info):
 			SetButton (4, "Load: " + Saves[LoadIndex], lambda: Continue (Saves[LoadIndex]))
 			if len (Saves) > 2:
 				SetButton (5, "Next save", NextSave)
-		SetStatus ("You are the host: start a new game, or continue the saved one.\nEveryone creates their own character in a new game.", Info)
+		SetStatus ("You are the host. Next: press SHADOWS OF AMN or THRONE OF BHAAL for a new game, or continue the saved one.\nIn a new game everyone creates their own character.", Info)
 	else:
-		SetStatus ("You are the host: start a new game.\nEveryone creates their own character, then you start the game.", Info)
+		SetStatus ("You are the host. Next: press SHADOWS OF AMN or THRONE OF BHAAL to start a new game.\nEveryone creates their own character, then you start the game.", Info)
 
 def NextSave ():
 	global LoadIndex

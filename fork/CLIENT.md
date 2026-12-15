@@ -631,7 +631,7 @@ with no experience (GUICG2 in a session), as the server makes it; the campaign's
 the levels with the in-game Level Up, one level per press (`LevelUp.OneLevelAtATime`, the server's `LevelUp`).
 
 The start screen (`ValhallaStart.py`) always names the next step: its status line says what to press and what the
-others wait for, the step's button is the first one (New Shadows of Amn game; Create your character; Start the
+others wait for, the step's button is the first one (Shadows of Amn for a new game; Create your character; Start the
 game, with Create another character beside it), slots without a choice are hidden, the server's refusals show as
 such, and Start the game shows "Starting the game..." until the server's game arrives or is refused. In the game,
 the message window tells each character's player once that it can level up (`ValhallaStart.LevelUpHint`).
