@@ -575,6 +575,12 @@ public:
 	void UpdateMasterScript();
 
 	DirectoryIterator GetResourceDirectory(RESOURCE_DIRECTORY, bool profile = false) const;
+	/**
+	 * Every folder a player's choices of this kind come from, in order: the game's, for sounds
+	 * also the language's (an Enhanced Edition keeps its voice sets in lang/<language>/sounds,
+	 * which the resource search reads too), then the user's profile.
+	 */
+	std::vector<DirectoryIterator> GetResourceDirectories(RESOURCE_DIRECTORY) const;
 
 	size_t GetInventorySize() const { return SlotTypes - 1; }
 	ieDword FindSlot(unsigned int idx) const;

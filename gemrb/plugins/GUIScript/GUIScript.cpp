@@ -59,6 +59,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cwctype>
 
 using namespace GemRB;
 
@@ -5321,20 +5322,20 @@ static PyObject* GemRB_TextArea_ListResources(PyObject* self, PyObject* args)
 	TextArea* ta = GetView<TextArea>(self);
 	ABORT_IF_NULL(ta);
 
-	DirectoryIterator dirit = core->GetResourceDirectory(type);
 	bool dirs = false;
 	auto suffix = "S";
+	DirectoryIterator::FileFilterPredicate extra;
 	switch (type) {
 		case DIRECTORY_CHR_PORTRAITS:
 			if (flags & 1) suffix = "M";
 			if (flags & 2) suffix = "L";
-			dirit.SetFilterPredicate(std::make_shared<EndsWithFilter>(suffix), true);
+			extra = std::make_shared<EndsWithFilter>(suffix);
 			break;
 		case DIRECTORY_CHR_SOUNDS:
 			if (core->HasFeature(GFFlags::SOUNDFOLDERS)) {
 				dirs = true;
 			} else {
-				dirit.SetFilterPredicate(std::make_shared<EndsWithFilter>("A"), true);
+				extra = std::make_shared<EndsWithFilter>("A");
 			}
 			break;
 		case DIRECTORY_CHR_EXPORTS:
@@ -5345,35 +5346,23 @@ static PyObject* GemRB_TextArea_ListResources(PyObject* self, PyObject* args)
 
 	int itflags = DirectoryIterator::Files;
 	itflags |= dirs ? DirectoryIterator::Directories : 0;
-	dirit.SetFlags(itflags, true);
 
+	// the entries of every folder they come from (the game's, the language's for an EE's voice
+	// sets, the user's profile), each name once
 	std::vector<String> strings;
 	std::vector<SelectOption> TAOptions;
-	bool searchedProfile = false;
-	// construct the list with entries from both game and user paths
-	// both or neither could be empty
-	for (int i = 0; i < 2; i++) {
-		if (!dirit || i == 1) {
-			DirectoryIterator dirit2 = core->GetResourceDirectory(type, true);
-			dirit2.SetFlags(itflags, true);
-			dirit = std::move(dirit2);
-			searchedProfile = true;
-		}
-
-		if (!dirit && strings.empty()) {
-			ta->SetSelectOptions(TAOptions, false);
-			return MakePyList<const String&, PyString_FromStringObj>(strings);
-		}
-
+	for (DirectoryIterator& dirit : core->GetResourceDirectories(type)) {
+		if (extra) dirit.SetFilterPredicate(extra, true);
+		dirit.SetFlags(itflags, true);
 		ExtractPaths(strings, dirit, type, dirs);
-
-		// if we haven't already, look also into user paths, otherwise we're fine
-		if (searchedProfile) {
-			break;
-		}
 	}
-
-	std::sort(strings.begin(), strings.end());
+	std::sort(strings.begin(), strings.end(), [](const String& a, const String& b) {
+		return std::lexicographical_compare(a.begin(), a.end(), b.begin(), b.end(), [](char16_t x, char16_t y) { return towlower(x) < towlower(y); });
+	});
+	strings.erase(std::unique(strings.begin(), strings.end(), [](const String& a, const String& b) {
+			      return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](char16_t x, char16_t y) { return towlower(x) == towlower(y); });
+		      }),
+		      strings.end());
 	for (size_t i = 0; i < strings.size(); i++) {
 		TAOptions.emplace_back(i, strings[i]);
 	}

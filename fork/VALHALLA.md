@@ -477,7 +477,11 @@ choices, the characters and the start are session commands that the server runs 
   the host". In *chargen* and *playing* everyone gets *Create a character* (if they have none and there is room), the
   host *Start the game* once its protagonist exists. Creating runs bg2's own chargen (`CharGen.py` …) in a local scratch
   game; `GUICG4`'s Roll asks the server (`SessionRollAbilities`) and shows its roll; `CharGenEnd.py` sends the
-  description (`SessionSubmitCharacter`) instead of finishing the character, and the start screen returns. When the game
+  description (`SessionSubmitCharacter`) instead of finishing the character, and the start screen returns. The
+  voice list (GUICG19, and the record's sound window) shows the voice sets of every folder the resource search
+  reads them from: `sounds/`, for an Enhanced Edition also `lang/<language>/sounds/` (where BG2:EE keeps its 16 sets,
+  Female1–4, Male1–5 and the seven bdtp* ones, which the converter copies), then the profile's
+  (`Interface::GetResourceDirectories`); before, an EE game listed only "default". When the game
   is running the seat joins it through the save channel (`ValhallaJoin.py`).
 - **Importing a character.** Chargen's *Import* lists the `.chr` files of the game's own characters folder
   (`GameCharactersPath` under `GamePath`, never the player's profile; names of at most 8 letters, digits, `_`, `-`, `#`;

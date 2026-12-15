@@ -2504,6 +2504,20 @@ DirectoryIterator Interface::GetResourceDirectory(RESOURCE_DIRECTORY dir, bool p
 	return dirIt;
 }
 
+std::vector<DirectoryIterator> Interface::GetResourceDirectories(RESOURCE_DIRECTORY dir) const
+{
+	std::vector<DirectoryIterator> dirs;
+	dirs.push_back(GetResourceDirectory(dir));
+	if (dir == DIRECTORY_CHR_SOUNDS && !config.GameLanguagePath.empty()) {
+		// the "Sounds i18n" resource source (Interface's search path): the EE's voice sets
+		DirectoryIterator language(PathJoin(config.GamePath, config.GameLanguagePath, config.GameSoundsPath));
+		if (!HasFeature(GFFlags::SOUNDFOLDERS)) language.SetFilterPredicate(std::make_shared<ExtFilter>("WAV"));
+		dirs.push_back(std::move(language));
+	}
+	dirs.push_back(GetResourceDirectory(dir, true));
+	return dirs;
+}
+
 bool Interface::InitializeVarsWithINI(const path_t& iniFileName)
 {
 	if (!core->IsAvailable(IE_INI_CLASS_ID))
