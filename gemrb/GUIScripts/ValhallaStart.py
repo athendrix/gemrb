@@ -69,11 +69,17 @@ def Poll ():
 	import sys
 	Start = sys.modules.get ("ValhallaStart")
 	if Start and Start.StartWindow:
-		try:
-			Start.Refresh ()
-		except Exception:
-			# the window went with the screen (the game loaded)
+		if GemRB.GetView ("VALHALLASTART") is None:
+			# the window went with the screen (the game loaded): its controls are gone, and
+			# touching them would log a GUIScript error before the exception below
 			Start.StartWindow = None
+			Start.StatusLabel = None
+		else:
+			try:
+				Start.Refresh ()
+			except Exception:
+				Start.StartWindow = None
+	PollPick ()
 	Abilities = sys.modules.get ("GUICG4")
 	if Abilities and getattr (Abilities, "SessionRollWaiting", None) is not None:
 		Abilities.SessionRollArrived ()
@@ -322,3 +328,38 @@ def BackFromCharGen ():
 
 def InSessionCharGen ():
 	return GemRB.GetSessionInfo () is not None and GemRB.GetVar ("ValhallaCharGen") == 1
+
+# a file of the player's own (Valhalla asks them for it with its file prompt): a character exported
+# from another game, a picture for the portraits, a voice set as a .zip. The answer comes to
+# Callback (GemRB.SessionPickedFile's dict) from the poll; False where the host has no such files
+# (then the game's own characters, portraits and voice sets are all there is)
+PickCallback = None
+
+def PickFile (Kind, Callback):
+	global PickCallback
+	if not GemRB.SessionRequestFile (Kind):
+		return False
+	PickCallback = Callback
+	return True
+
+def PollPick ():
+	global PickCallback
+	if not PickCallback:
+		return
+	Answer = GemRB.SessionPickedFile ()
+	if Answer is None:
+		return # the player is still choosing
+	Callback = PickCallback
+	PickCallback = None
+	Callback (Answer)
+
+def PickNote (Answer, What):
+	"""The line to show a player after a pick: empty when it worked or they cancelled."""
+	if Answer["State"] == "failed":
+		Name = Answer["FileName"]
+		return "%s%s cannot be used: %s." % (What, (" " + Name) if Name else "", Answer["Why"])
+	return ""
+
+def PickingText (What):
+	return "Choose %s in the window that opened (or cancel it)." % What
+

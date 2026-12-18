@@ -25,6 +25,7 @@
 #include "Map.h"
 #include "PluginMgr.h"
 #include "Rules5e.h"
+#include "SessionAssets.h"
 #include "SessionRules.h"
 #include "Spell.h"
 #include "Spellbook.h"
@@ -33,6 +34,7 @@
 
 #include "Scriptable/Actor.h"
 #include "Streams/FileStream.h"
+#include "Streams/MemoryStream.h"
 #include "Strings/StringConversion.h"
 #include "System/VFS.h"
 
@@ -707,7 +709,7 @@ namespace SessionCharGen {
 		return true;
 	}
 
-	bool Validate(const Description& d, const Campaign& campaign, const std::vector<Roll>& rolls, std::string* why)
+	bool Validate(const Description& d, const Campaign& campaign, const std::vector<Roll>& rolls, std::string* why, const std::map<std::string, std::vector<uint8_t>>* uploads)
 	{
 		if (!ValidateIdentity(d, campaign, why)) return false;
 		Character c;
@@ -722,9 +724,19 @@ namespace SessionCharGen {
 			const bool rolled = std::any_of(rolls.begin(), rolls.end(), [&](const Roll& roll) { return roll.total == total && roll.strExtra == d.strExtra; });
 			if (!rolled) return Fail(why, "the ability scores are not those of a roll");
 		} else {
-			// an import: the identity of the file in the server's own characters folder
+			// an import: the identity of the file in the server's own characters folder, or of
+			// the one the seat sent (SessionAssets)
+			const std::vector<uint8_t>* sent = nullptr;
+			if (uploads) {
+				const auto same = [](const std::string& a, const std::string& b) {
+					return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](char x, char y) { return std::tolower(uint8_t(x)) == std::tolower(uint8_t(y)); });
+				};
+				for (const auto& upload : *uploads) {
+					if (same(upload.first, d.importFrom)) sent = &upload.second;
+				}
+			}
 			Description file;
-			if (!ReadCharacterFile(d.importFrom, file, why)) return false;
+			if (!ReadCharacterFile(d.importFrom, file, why, sent)) return false;
 			if (file.sex != d.sex || file.race != d.race || file.classRow != d.classRow || file.kit != d.kit || file.alignment != d.alignment) {
 				return Fail(why, "not the imported character's sex, race, class, kit or alignment");
 			}
@@ -1715,7 +1727,8 @@ namespace SessionCharGen {
 				const std::string file = it.GetName();
 				if (file.size() < 5 || file[0] == '.' || Lower(file.substr(file.size() - 4)) != ".chr") continue;
 				const std::string stem = file.substr(0, file.size() - 4);
-				if (!ValidImportName(stem)) continue;
+				// (an upload's name is never a file of the folder: ReadCharacterFile reads the upload)
+				if (!ValidImportName(stem) || SessionAssets::IsCharacterFileName(stem)) continue;
 				auto at = out.find(Lower(stem));
 				if (at == out.end()) {
 					out.emplace(Lower(stem), file);
@@ -1743,15 +1756,28 @@ namespace SessionCharGen {
 		return out;
 	}
 
-	bool ReadCharacterFile(const std::string& name, Description& d, std::string* why)
+	bool ReadCharacterFile(const std::string& name, Description& d, std::string* why, const std::vector<uint8_t>* uploaded)
 	{
 		d = Description();
 		if (!ValidImportName(name)) return Fail(why, "bad character file name");
-		const std::map<std::string, std::string> folder = CharacterFolder();
-		const auto at = folder.find(Lower(name));
-		if (at == folder.end()) return Fail(why, "no such character file in the game's characters folder");
-		const path_t path = PathJoin(core->config.GamePath, core->config.GameCharactersPath, at->second);
-		auto importer = GetImporter<ActorMgr>(IE_CRE_CLASS_ID, FileStream::OpenFile(path));
+		DataStream* stream = nullptr;
+		if (SessionAssets::IsCharacterFileName(name)) {
+			// a file the player picked, sent through the session (SessionAssets): untrusted bytes,
+			// checked before the creature importer sees them, and named by their content
+			if (!uploaded) return Fail(why, "your character file has not arrived");
+			if (!SessionAssets::CheckCharacterFile(uploaded->data(), uploaded->size(), why)) return false;
+			if (Lower(SessionAssets::CharacterFileName(*uploaded)) != Lower(name)) return Fail(why, "not the character file named");
+			void* copy = malloc(uploaded->size());
+			if (!copy) return Fail(why, "the character file cannot be read");
+			std::copy(uploaded->begin(), uploaded->end(), static_cast<uint8_t*>(copy));
+			stream = new MemoryStream(name + ".chr", copy, strpos_t(uploaded->size()));
+		} else {
+			const std::map<std::string, std::string> folder = CharacterFolder();
+			const auto at = folder.find(Lower(name));
+			if (at == folder.end()) return Fail(why, "no such character file in the game's characters folder");
+			stream = FileStream::OpenFile(PathJoin(core->config.GamePath, core->config.GameCharactersPath, at->second));
+		}
+		auto importer = GetImporter<ActorMgr>(IE_CRE_CLASS_ID, stream);
 		if (!importer) return Fail(why, "the character file cannot be read");
 		std::unique_ptr<Actor> actor(importer->GetActor(0));
 		if (!actor) return Fail(why, "the character file holds no character");

@@ -1431,7 +1431,9 @@ namespace Valhalla {
 			return false;
 		};
 		const SessionCharGen::Campaign c { campaign == SessionCampaign::ThroneOfBhaal };
-		if (!SessionCharGen::Validate(description, c, rolls[seat], why)) return undo();
+		// an import of a file the seat picked reads the one it sent (SessionAssets::Kind::CharacterFile)
+		const auto* sentFiles = seat < uploads.size() ? &uploads[seat].characters : nullptr;
+		if (!SessionCharGen::Validate(description, c, rolls[seat], why, sentFiles)) return undo();
 		if (game->GetPartySize(false) == 0) {
 			if (!host) {
 				// the protagonist is the host's: this one joins after it

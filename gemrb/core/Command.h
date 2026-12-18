@@ -283,7 +283,8 @@ enum class CommandVerb : uint8_t {
 	 * A part of a file of the seat's own, for its next character (fork/VALHALLA.md, "Portraits and
 	 * voice sets"): ints[0] the kind (SessionAssets::Kind), ints[1] the offset of text in the file,
 	 * ints[2] the file's size, ints[3] for a voice clip its suffix and the set's clip count
-	 * (SessionAssets::Chunks); text the bytes (at most SessionAssets::ChunkSize). The server checks
+	 * (SessionAssets::Chunks; kinds: the large and small portrait, a voice clip, a character
+	 * file); text the bytes (at most SessionAssets::ChunkSize). The server checks
 	 * the complete file and keeps it by the name of its content. Any seat.
 	 */
 	CharacterAsset = 54,

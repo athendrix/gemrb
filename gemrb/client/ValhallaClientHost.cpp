@@ -86,8 +86,21 @@ struct ResizeAt {
 	Size size;
 };
 
+// --pick-file KIND:PATH: the player's answer to the next request of that kind (PATH "-": cancelled)
+struct PickAnswer {
+	std::string kind;
+	std::string path;
+};
+
 struct Host {
 	std::string rom;
+	int32_t tickHz = 15; // the manifest's requirements.tick_hz
+	Size lastRenderDisplay; // display_changed: the display at the previous render
+	std::deque<PickAnswer> picks;
+	int32_t fileHandle = 0; // the open request (one at a time)
+	int32_t fileStatus = -1;
+	std::string fileName;
+	std::vector<uint8_t> fileBytes;
 	std::vector<Record> records;
 	size_t current = 0; // the record whose view is the latest
 	std::deque<std::vector<uint8_t>> events;
@@ -301,6 +314,82 @@ extern "C"
 	{
 		return int32_t(frames);
 	}
+	int32_t vh_tick_hz(void)
+	{
+		return host.tickHz;
+	}
+	int32_t vh_display_changed(void)
+	{
+		const bool changed = !host.lastRenderDisplay.IsInvalid() && host.lastRenderDisplay != host.display;
+		host.lastRenderDisplay = host.display;
+		return changed ? 1 : 0;
+	}
+	int32_t vh_render_time_raw(void* out16)
+	{
+		const uint64_t ns = uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+		uint8_t* out = static_cast<uint8_t*>(out16);
+		memset(out, 0, 16);
+		for (int i = 0; i < 8; ++i) {
+			out[i] = uint8_t(ns >> (8 * i));
+		}
+		Put16(out + 8, 60000 & 0xFFFF); // refresh_mhz, 60 Hz
+		out[10] = uint8_t(60000 >> 16);
+		return 0;
+	}
+	// players' own files (SPEC §20.11): answered at once from --pick-file
+	int32_t vh_file_request_n(const char* kind, size_t length)
+	{
+		const std::string k(kind, length);
+		if (k != "character" && k != "portrait" && k != "voice") return -1;
+		if (host.fileHandle && host.fileStatus == 0) return -2;
+		host.fileHandle += 1;
+		host.fileStatus = 2; // cancelled, unless a --pick-file answers
+		host.fileBytes.clear();
+		host.fileName.clear();
+		for (auto it = host.picks.begin(); it != host.picks.end(); ++it) {
+			if (it->kind != k) continue;
+			if (it->path != "-") {
+				std::ifstream in(it->path, std::ios::binary);
+				host.fileBytes.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+				const size_t slash = it->path.rfind('/');
+				host.fileName = slash == std::string::npos ? it->path : it->path.substr(slash + 1);
+				host.fileStatus = host.fileBytes.empty() ? 5 : 1;
+			}
+			host.picks.erase(it);
+			break;
+		}
+		fprintf(stderr, "[host] file request %s: %s\n", k.c_str(), host.fileStatus == 1 ? host.fileName.c_str() : "cancelled");
+		return host.fileHandle;
+	}
+	int32_t vh_file_status(int32_t handle)
+	{
+		return handle == host.fileHandle ? host.fileStatus : -1;
+	}
+	int32_t vh_file_size(int32_t handle)
+	{
+		return handle == host.fileHandle && host.fileStatus == 1 ? int32_t(host.fileBytes.size()) : -1;
+	}
+	int32_t vh_file_name(int32_t handle, void* dst, size_t cap)
+	{
+		if (handle != host.fileHandle || host.fileStatus != 1) return -1;
+		memcpy(dst, host.fileName.data(), std::min(cap, host.fileName.size()));
+		return int32_t(host.fileName.size());
+	}
+	int32_t vh_file_read(int32_t handle, int64_t offset, void* dst, size_t cap)
+	{
+		if (handle != host.fileHandle || host.fileStatus != 1 || offset < 0) return -1;
+		const size_t at = std::min(size_t(offset), host.fileBytes.size());
+		const size_t n = std::min(cap, host.fileBytes.size() - at);
+		memcpy(dst, host.fileBytes.data() + at, n);
+		return int32_t(n);
+	}
+	int32_t vh_file_close(int32_t handle)
+	{
+		if (handle != host.fileHandle) return -1;
+		host.fileStatus = -1;
+		host.fileBytes.clear();
+		return 0;
+	}
 }
 
 int main(int argc, char* argv[])
@@ -370,6 +459,12 @@ int main(int argc, char* argv[])
 			bench = true;
 		} else if (arg == "--shot" && hasValue) {
 			shot = argv[++i];
+		} else if (arg == "--pick-file" && hasValue) {
+			// KIND:PATH: what the player picks at the next request of that kind ("-": cancels)
+			const std::string v = argv[++i];
+			const size_t colon = v.find(':');
+			ok = colon != std::string::npos;
+			if (ok) host.picks.push_back({ v.substr(0, colon), v.substr(colon + 1) });
 		} else if (arg == "--seat" && hasValue) {
 			host.seat = int32_t(std::strtol(argv[++i], nullptr, 10));
 			ok = host.seat >= 0 && host.seat < 16;
@@ -380,7 +475,7 @@ int main(int argc, char* argv[])
 			fprintf(stderr, "usage: gemrb-valhalla-client-host --rom DIR --views FILE [--display WxH] [--resize-at R:WxH]\n"
 					"  [--pointer U:X,Y[,BUTTONS]]... [--viewport-at U]... [--renders-per-update N] [--updates N]\n"
 					"  [--python U:CODE]... [--shot-at U:FILE.ppm]... [--report-party]\n"
-					"  [--report-windows] [--bench] [--shot FILE.ppm] [--seat N]\n");
+					"  [--report-windows] [--bench] [--shot FILE.ppm] [--seat N] [--pick-file KIND:PATH]...\n");
 			return 2;
 		}
 	}
@@ -394,7 +489,13 @@ int main(int argc, char* argv[])
 	// init sees logical_size (Valhalla's hosts set the window's size before the first render)
 	std::vector<char> manifest;
 	ReadAsset("manifest.toml", 13, manifest);
-	const Valhalla::DisplaySpec spec = Valhalla::ParseManifestDisplay(std::string(manifest.begin(), manifest.end()));
+	const std::string manifestText(manifest.begin(), manifest.end());
+	const Valhalla::DisplaySpec spec = Valhalla::ParseManifestDisplay(manifestText);
+	const size_t hzAt = manifestText.find("\ntick_hz");
+	if (hzAt != std::string::npos) {
+		const size_t eq = manifestText.find('=', hzAt);
+		if (eq != std::string::npos) host.tickHz = std::max(1, std::min(1000, int(std::strtol(manifestText.c_str() + eq + 1, nullptr, 10))));
+	}
 	host.display = spec.logical;
 	valhalla_init();
 	if (!core) {

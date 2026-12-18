@@ -13,6 +13,8 @@ from ie_stats import IE_SEX
 
 VoiceList = 0
 CharSoundWindow = 0
+OwnVoice = "Your own voice set (.zip)..."
+OwnVoices = [] # the sets the player picked (by their content's names)
 
 # the available sounds
 SoundSequence = [
@@ -31,6 +33,11 @@ def OnLoad():
 	VoiceList = CharSoundWindow.GetControl (45)
 	Voices = VoiceList.ListResources (CHR_SOUNDS)
 	GUICommon.AddDefaultVoiceSet (VoiceList, Voices)
+	import ValhallaStart
+	if ValhallaStart.InSessionCharGen ():
+		# a session: also a voice set of the player's own (one .zip, Valhalla's file prompt)
+		Options = ["default"] + list (Voices) + OwnVoices + [OwnVoice]
+		VoiceList.SetOptions (Options)
 	VoiceList.OnSelect (ChangeVoice)
 	# preselect the default entry to avoid an infinite loop if Play is pressed immediately
 	VoiceList.SetValue (0)
@@ -85,7 +92,32 @@ def NextSound():
 def ChangeVoice():
 	global SoundIndex
 	SoundIndex = 0
+	if VoiceList.QueryText () == OwnVoice:
+		PickOwnVoice ()
 	return
+
+def PickOwnVoice ():
+	import ValhallaStart
+	Text = CharSoundWindow.GetControl (50)
+	def Picked (Answer):
+		if not CharSoundWindow:
+			return
+		if Answer["State"] == "picked":
+			if Answer["Sound"] not in OwnVoices:
+				OwnVoices.append (Answer["Sound"])
+			Voices = VoiceList.ListResources (CHR_SOUNDS)
+			Options = ["default"] + [V for V in Voices if V not in OwnVoices] + OwnVoices + [OwnVoice]
+			VoiceList.SetOptions (Options)
+			VoiceList.SetValue (Options.index (Answer["Sound"]))
+			Text.SetText ("Your voice set%s: press PLAY to hear it." % ((" (" + Answer["FileName"] + ")") if Answer["FileName"] else ""))
+		elif Answer["State"] == "failed":
+			Text.SetText (ValhallaStart.PickNote (Answer, "The voice set"))
+		else:
+			Text.SetText (11315)
+	if ValhallaStart.PickFile ("voice", Picked):
+		Text.SetText (ValhallaStart.PickingText ("a .zip with your voice set's sounds"))
+	else:
+		Text.SetText ("This game cannot open files of your own. The host can add voice sets to the game's sounds folder.")
 
 def BackPress():
 	global CharSoundWindow
@@ -99,6 +131,8 @@ def NextPress():
 	global CharSoundWindow
 
 	CharSound = VoiceList.QueryText ()
+	if CharSound == OwnVoice:
+		CharSound = "default"
 	MyChar = GemRB.GetVar ("Slot")
 	Gender = GemRB.GetPlayerStat (MyChar, IE_SEX)
 	CharSound = GUICommon.OverrideDefaultVoiceSet (Gender, CharSound)

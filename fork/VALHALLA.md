@@ -21,7 +21,8 @@ A session ROM (§20) with two modules:
 
 Manifest values the server expects: `command_max` ≥ the server's `ValhallaCommandMax` (default 1024, Valhalla's
 largest), `view_max` ≥ the server's `ValhallaViewMax` (default 64 KiB; at least 4120, a header and a full party;
-Valhalla's largest is 128 KiB), and `tick_hz = 60` with `ValhallaTicksPerSimTick = 4` (or `tick_hz = 15` with 1).
+Valhalla's largest is 128 KiB), and a `tick_hz` the server follows (`tick_hz` import: 15 Hz is one host tick per
+simulation tick, 60 Hz four; `ValhallaTicksPerSimTick` overrides it).
 
 ## ABI
 
@@ -36,6 +37,8 @@ interim part is where the game files come from (Game files, below).
 | import `seed() -> i64` | | `DeterministicSeed` (unless `ValhallaSeed` is configured) and the cosmetic RNG |
 | import `player_count() -> i32` | | the seats (1..16), read at init |
 | import `player_active(p) -> i32` | | views go to active players only |
+| import `player_generation(p) -> i32` | | a new number each time a seat is taken: a rejoin between two host ticks is a leave and a join |
+| import `tick_hz() -> i32` | | the manifest's rate: host ticks per simulation tick unless the cfg sets them |
 | import `command(p, ptr, cap) -> i32` | | seat `p`'s input; a length over `cap` is rejected as too long |
 | import `view_publish(p, ptr, len)` | | seat `p`'s view after each simulation tick (and after init) |
 | import `event_send(p, ptr, len)` | | events, `p = −1` for everyone; ≤ 1024 bytes each, fewer than 1024 per call |
@@ -50,7 +53,7 @@ everything else is an engine setting (defaults: `GamePath=/rom/game`, `GemRBPath
 
 | key | default | meaning |
 |---|---|---|
-| `ValhallaTicksPerSimTick` | 4 | host ticks per simulation tick (1..60) |
+| `ValhallaTicksPerSimTick` | from `tick_hz` | host ticks per simulation tick (1..60); unset, the manifest's `tick_hz` (the `tick_hz` import) over 15, rounded (15 Hz: 1, 60 Hz: 4) |
 | `ValhallaViewMax` | 65536 | the largest view the server builds (raised to 4120, capped at 131072); must not exceed the manifest's `view_max` |
 | `ValhallaCommandMax` | 1024 | the largest command list per seat and host tick |
 | `ValhallaHostSeat` | 255 (none) | a trusted seat that skips `CheckPeerCommand()` (a scripted host, debugging) |
@@ -70,13 +73,14 @@ drive.
 ## Tick rate
 
 GemRB's simulation runs at 15 Hz (`Game::SimulationTick()`); Valhalla calls `valhalla_server_tick()` at the
-manifest's `tick_hz`, normally 60. The server runs a simulation tick on every `ValhallaTicksPerSimTick`-th host
+manifest's `tick_hz`, which the server reads (the `tick_hz` import) to pick `ValhallaTicksPerSimTick` when the cfg
+does not set it: 60 Hz gives four host ticks per simulation tick. The server runs a simulation tick on every `ValhallaTicksPerSimTick`-th host
 tick, **the first included** (host ticks 0, 4, 8, …). Every host tick reads every seat's command (Valhalla
 delivers one per seat and host tick), so the commands of the three host ticks in between are kept and applied
 with the next simulation tick: a command waits at most three host ticks (50 ms). Views and events are
 published only on simulation ticks; views are latest-wins, so clients keep showing the last one in between (and
 can interpolate with the actors' stance clocks). Alternatively the manifest declares `tick_hz = 15` and the
-server runs with `ValhallaTicksPerSimTick = 1`: the demo ROM (`platforms/wasm/valhalla`) does this, since the
+server runs one host tick per simulation tick: the demo ROM (`platforms/wasm/valhalla`) does this, since the
 client draws between ticks by its own presentation clock (CLIENT.md §2) and 15 Hz updates cost a quarter of the
 host's tick work.
 
@@ -403,7 +407,8 @@ layer, beside any save runes provide. The client has no layer (`EROFS`) and cann
   only a cap on how many people can be in the session. The host (seat 0) owns the whole party by default and
   hands members to seats with `AssignSeat` (the portrait's right-click menu or the Party control window,
   `PartyControl.py`; CLIENT.md §10a). Each host tick the server polls `player_active(p)` for every seat
-  (`FollowSeats` in `ValhallaExports.cpp`): a seat that joins gets the party's details (its key view comes from
+  (`FollowSeats` in `ValhallaExports.cpp`, with `player_generation(p)`, so a player who leaves and another who
+  joins the same seat between two host ticks are seen as both): a seat that joins gets the party's details (its key view comes from
   Valhalla), a seat that leaves stops being heard and its members go back to the host by an `AssignSeat` of the
   session itself (seat 255, applied with the next simulation tick, so replays and other instances agree). The
   view header carries the active seats; each party record its owner. A single player is "the host owns all": no
@@ -534,10 +539,10 @@ travels through the session, as BG's own saves keep the portraits of imported ch
   description names that this machine has as *loose files* goes to the server first: `<name>.bmp` in the game's or
   the profile's `portraits/` or `characters/`, the `<set><suffix>.wav` files of a voice set (suffixes `0-9`, `_`,
   `a-z`) in `sounds/` or `characters/`. What the game's archives or `lang/<language>/sounds` hold needs nothing (every
-  machine has it). Today those folders are the ROM's (the converter copies `portraits/` and `sounds/`), so the
-  upload is the path a player's own file will take once Valhalla lets a client offer one (request 29, below).
+  machine has it). Those folders are the ROM's (the converter copies `portraits/` and `sounds/`). **A player's own
+  files** come from their machine (Valhalla's players' own files, §20.11, below) and take the same path.
 - **The command.** `CharacterAsset` (verb 54): `ints[0]` the kind (0 the large portrait, 1 the small one, 2 a voice
-  clip), `ints[1]` the offset, `ints[2]` the file's size, `ints[3]` a clip's suffix index and its set's clip count;
+  clip, 3 a character file), `ints[1]` the offset, `ints[2]` the file's size, `ints[3]` a clip's suffix index and its set's clip count;
   `text` at most 896 bytes (Valhalla's `command_max` is 1024). The client sends one a tick before its other session
   commands (`PresentationClient::SendSessionUpload`), so the `CreateCharacter` after them finds them; the start screen
   shows the progress ("Sending your character's portrait and voice set to the server: N%"). BG2:EE-sized portraits
@@ -563,11 +568,29 @@ travels through the session, as BG's own saves keep the portraits of imported ch
 - **The staging is part of the session's hash** (`SessionHash`: a digest of every part taken), so replicas that took
   different parts disagree at once.
 
-**Request 29.** Once a client can offer a file the player picks (read-only, size-capped), `LooseFiles` in
-`GUIScript.cpp` (the folders searched) becomes "the files the player offered", and the import window lists the
-offered `.chr` files too; the server is unchanged: it never reads the player's file system, only the bytes of the
-`CharacterAsset` commands. The `.chr` itself would then travel the same way (a fourth kind), checked by the importer
-the server already uses for the game's characters folder.
+**A player's own files (Valhalla §20.11, request 29).** The manifest declares three kinds of
+`[[session.player_files]]`: `character` (`.chr`, 64 KiB), `portrait` (`.bmp`/`.png`, 2 MiB) and `voice` (`.zip`,
+4 MiB), one each per session. The client asks with `file_request` when the player picks "Your own file (.chr)..."
+in the import window, "Custom" portraits in chargen, or "Your own voice set (.zip)..." in the voice window
+(`GemRB.SessionRequestFile`, `GemRB.SessionPickedFile`; `ValhallaStart.PickFile`); the host shows its file
+dialog, the client reads the bytes (`file_read`) and turns them into what the session already carries:
+
+- a `.chr` is checked (`SessionAssets::CheckCharacterFile`: the CHR and CRE headers and every list inside the
+  file) and named `#xxxxxxc` by its content; the import reads it from those bytes (`SessionCharGen::ReadCharacterFile`)
+  and `SessionSubmitCharacter` sends it first as `CharacterAsset` kind 3. The server keeps one waiting per seat and
+  `Validate` reads the import's identity from it (the same checks as a ROM folder file, which stays the fallback);
+- a picture is decoded locally (BMP or PNG, at most 4096x4096), cropped to the portrait's shape and scaled to the
+  game's large and small sizes (`NOPORTMD`/`NOPORTLG`, `NOPORTLS`/`NOPORTSM`) as 24-bit BMPs
+  (`SessionAssets::PortraitBmp`), then goes as kinds 0 and 1;
+- a voice set is a `.zip` of `<set><suffix>.wav|.ogg` files (stored or deflated; `SessionAssets::ReadVoiceSetZip`
+  takes the set with the most clips, each checked as `CheckClip` does), then goes as kind 2.
+
+The server is unchanged in what it trusts: it never reads a player's file system, only `CharacterAsset` bytes, and
+checks every file as before. A client does not use `file_offer` (the server's `offered_file_*`): one path for the
+native link and Valhalla, and the server needs no second upload route. The cost is the speed of `command_max`
+(896 bytes a tick; see request 30 in the mod's valhalla-requests.md). Cancelling a pick falls back to the ROM's
+lists (the custom portrait list, the characters folder). A headless run picks with
+`gemrb-valhalla-client-host --pick-file KIND:PATH` (`-` cancels).
 
 ### Level-ups
 

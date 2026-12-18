@@ -18,6 +18,7 @@
 #include "StateHash.h"
 #include "ValhallaExports.h"
 
+#include <array>
 #include <clocale>
 #include <cstdio>
 #include <cstdlib>
@@ -35,6 +36,11 @@ namespace {
 struct FakeHost {
 	int32_t seats = 2;
 	uint32_t active = ~0u; // player_active, per seat (--join, --leave)
+	std::array<int32_t, 32> generation = []() {
+		std::array<int32_t, 32> joins {};
+		joins.fill(1); // every seat joined once at the start
+		return joins;
+	}(); // player_generation: joins per seat
 	size_t viewMax = 65536;
 	std::string config; // server/gemrb.cfg
 	std::vector<std::vector<uint8_t>> input; // per seat, this host tick
@@ -96,6 +102,16 @@ extern "C"
 	int32_t vh_player_active(int32_t player)
 	{
 		return player >= 0 && player < host.seats && player < 32 && ((host.active >> player) & 1);
+	}
+
+	int32_t vh_player_generation(int32_t player)
+	{
+		return player >= 0 && player < host.seats && player < 32 ? host.generation[size_t(player)] : 0;
+	}
+
+	int32_t vh_tick_hz(void)
+	{
+		return 60; // the scenarios set ValhallaTicksPerSimTick themselves
 	}
 
 	int32_t vh_command(int32_t player, void* dst, size_t cap)
@@ -344,6 +360,7 @@ static int Play(unsigned int ticks, int seats, const std::string& dumpFile, int 
 		}
 		for (const PlaySeat& change : changes) {
 			if (change.tick != tick || change.seat < 0 || change.seat >= 32) continue;
+			if (change.active && !((host.active >> change.seat) & 1)) ++host.generation[change.seat];
 			host.active = change.active ? host.active | (1u << change.seat) : host.active & ~(1u << change.seat);
 		}
 		valhalla_server_tick();

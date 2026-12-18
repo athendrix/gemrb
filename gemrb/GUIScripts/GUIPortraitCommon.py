@@ -337,6 +337,31 @@ def PortraitCommonCustom(Size ='small'):
 	Preview.SetPicture(Portrait, EmptyPortraitData)
 
 def PortraitCustomPress():
+	# a session's character creation: a picture of the player's own first (Valhalla's file prompt);
+	# cancelling it shows the game's own custom portraits
+	if not InGUIRECMode:
+		import ValhallaStart
+		if ValhallaStart.InSessionCharGen () and ValhallaStart.PickFile ("portrait", OwnPortraitPicked):
+			return
+	PortraitCustomList ()
+
+def OwnPortraitPicked (Answer):
+	global AppearanceWindow
+	if Answer["State"] != "picked":
+		if Answer["State"] == "failed":
+			import ValhallaStart
+			GemRB.Log (LOG_ERROR, "GUIPortraitCommon", ValhallaStart.PickNote (Answer, "The picture"))
+		if AppearanceWindow:
+			PortraitCustomList ()
+		return
+	if AppearanceWindow:
+		AppearanceWindow.Close ()
+	GemRB.SetToken ("LargePortrait", Answer["Large"])
+	GemRB.SetToken ("SmallPortrait", Answer["Small"])
+	if GameCheck.IsIWD2() or GameCheck.UsesBG2GUI():
+		GemRB.SetNextScript ("CharGen2")
+
+def PortraitCustomList():
 	global PortraitsTable, LastPortrait
 	global PortraitList1, PortraitList2
 	global RowCount1, RowCount2

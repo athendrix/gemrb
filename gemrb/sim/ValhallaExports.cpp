@@ -108,27 +108,43 @@ void LogIOStats(const Valhalla::Server& server)
 			    double(io.chunksTouched) / 16.0, double(io.bytesOfFiles) / (1024.0 * 1024.0), cache.bytes / 1024, cache.misses));
 }
 
-// Valhalla's player_active, as last seen: seats join and leave mid-session (SPEC §24.18)
-std::vector<bool>& SeatsSeen()
+// Valhalla's player_active and player_generation, as last seen: seats join and leave
+// mid-session (SPEC §20.4, §24.18)
+struct SeatSeen {
+	bool on = true;
+	int32_t generation = -1; // -1: not read yet
+};
+
+std::vector<SeatSeen>& SeatsSeen()
 {
-	static std::vector<bool> seen;
+	static std::vector<SeatSeen> seen;
 	return seen;
 }
 
 // before a tick's commands: who left gives the host its party members back, who joined gets the
 // details sent before it came with the next tick's events (details go out only when they
-// change; the host sends it a key view itself)
-void FollowSeats(Valhalla::Server& server, bool first)
+// change; the host sends it a key view itself). A seat whose join count moved while it looked
+// active both times was left and taken again in one tick: a leave, then a join. Returns the
+// seats that joined (the first call: every active seat).
+std::vector<uint8_t> FollowSeats(Valhalla::Server& server, bool first)
 {
-	std::vector<bool>& seen = SeatsSeen();
+	std::vector<SeatSeen>& seen = SeatsSeen();
 	const uint8_t seats = server.Config().seats;
-	seen.resize(seats, true);
+	seen.resize(seats);
+	std::vector<uint8_t> joined;
 	for (uint8_t p = 0; p < seats; ++p) {
 		const bool on = vh_player_active(p) != 0;
-		if (!first && on == seen[p]) continue;
-		seen[p] = on;
+		const int32_t generation = vh_player_generation(p);
+		const bool rejoined = !first && on && seen[p].on && seen[p].generation >= 0 && generation != seen[p].generation;
+		const bool changed = first || on != seen[p].on || rejoined;
+		seen[p].generation = generation;
+		if (!changed) continue;
+		if (rejoined) server.SetSeatActive(p, false, true);
+		seen[p].on = on;
 		server.SetSeatActive(p, on, !first);
+		if (on) joined.push_back(p);
 	}
+	return joined;
 }
 
 std::vector<uint8_t>& CommandBuffer()
@@ -274,6 +290,8 @@ extern "C"
 		config.settings.Set("SavePath", "/cache");
 
 		bool seedGiven = false;
+		// 0: not in the config, then the manifest's tick_hz says (below)
+		config.hostTicksPerSimTick = 0;
 		// the ROM's config, then what a layer adds (server/game/valhalla.cfg: the seats of a
 		// converted game, make-save-layer.sh); a later line wins
 		for (const char* cfgName : { "server/gemrb.cfg", "server/game/valhalla.cfg" }) {
@@ -298,6 +316,12 @@ extern "C"
 		}
 		if (!seedGiven) {
 			config.seed = uint64_t(vh_seed());
+		}
+		if (config.hostTicksPerSimTick == 0) {
+			// the simulation's 15 Hz from the manifest's requirements.tick_hz (15: every host
+			// tick, 60: every fourth); a rate that is no multiple of 15 rounds to the nearest
+			const int32_t hz = vh_tick_hz();
+			config.hostTicksPerSimTick = unsigned(std::max(1, std::min(60, (std::max(1, hz) + 7) / 15)));
 		}
 
 		hostLog->level = LogLevel(config.logLevel);
@@ -336,16 +360,21 @@ extern "C"
 		Valhalla::Server& server = TheServer();
 		if (!server.Started()) return; // init failed (and said why): an idle server
 		std::vector<uint8_t>& buffer = CommandBuffer();
-		FollowSeats(server, false);
-		const uint8_t seats = server.Config().seats;
-		// a seat that joined gets the session's savegame, so its client loads the same game
-		static std::vector<bool> active;
-		active.resize(seats, false);
-		for (uint8_t p = 0; p < seats; ++p) {
-			const bool now = vh_player_active(p) != 0;
-			if (now && !active[p]) server.SendSessionSave(p);
-			active[p] = now;
+		// a seat that joined gets the session's savegame, so its client loads the same game (the
+		// seats active at init get it on the first tick)
+		static bool firstTick = true;
+		std::vector<uint8_t> joined = FollowSeats(server, false);
+		if (firstTick) {
+			firstTick = false;
+			joined.clear();
+			for (uint8_t p = 0; p < server.Config().seats; ++p) {
+				if (vh_player_active(p)) joined.push_back(p);
+			}
 		}
+		for (uint8_t p : joined) {
+			server.SendSessionSave(p);
+		}
+		const uint8_t seats = server.Config().seats;
 		for (uint8_t p = 0; p < seats; ++p) {
 			const int32_t n = vh_command(p, buffer.data(), buffer.size());
 			if (n <= 0) continue; // empty or absent

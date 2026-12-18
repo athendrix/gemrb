@@ -34,6 +34,12 @@ extern "C"
 	int32_t vh_player_count(void);
 	VALHALLA_IMPORT(player_active)
 	int32_t vh_player_active(int32_t player);
+	// joins counted per seat (SPEC §20.4): a leave and a rejoin within one tick are told apart
+	VALHALLA_IMPORT(player_generation)
+	int32_t vh_player_generation(int32_t player);
+	// the manifest's requirements.tick_hz
+	VALHALLA_IMPORT(tick_hz)
+	int32_t vh_tick_hz(void);
 	VALHALLA_IMPORT(command)
 	int32_t vh_command(int32_t player, void* dst, size_t cap);
 	VALHALLA_IMPORT(view_publish)
