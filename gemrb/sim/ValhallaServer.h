@@ -156,7 +156,8 @@ namespace Valhalla {
 	enum class SessionCampaign : uint8_t {
 		None = 0, // a save's game (or none yet)
 		ShadowsOfAmn = 1,
-		ThroneOfBhaal = 2
+		ThroneOfBhaal = 2,
+		BaldursGate = 3 // BG1: EET's BG1 campaign (campaign.2da), or a BG:EE game's own
 	};
 	/** Newest saves the Session event lists (its names fit an event). */
 	constexpr size_t MaxSessionSaves = 8;

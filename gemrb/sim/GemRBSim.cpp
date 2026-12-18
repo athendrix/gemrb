@@ -39,7 +39,7 @@ void Usage()
 	fmt::print(stderr,
 		   "usage: gemrb-sim [-c FILE] [-s KEY=VALUE]... [--scenario party|combat|all] [--sections] [--trace] [--verbose]\n"
 		   "       gemrb-sim [-c FILE] [-s KEY=VALUE]... (--load SAVEDIR | --new-game --party A,B,...)\n"
-		   "                 [--ticks N] [--hash-every N] [--master-script SCRIPT,WMP[,WMP2]] [--save NAME]\n"
+		   "                 [--ticks N] [--hash-every N] [--master-script SCRIPT,WMP[,WMP2]] [--campaign NAME] [--save NAME]\n"
 		   "  -c, --config FILE    GemRB configuration to start from (e.g. the build's tester.cfg)\n"
 		   "  -s, --set KEY=VALUE  replace one setting (GamePath, GameType, GemRBPath, SavePath, CachePath,\n"
 		   "                       CacheInMemory, PlayMode, ...)\n"
@@ -58,6 +58,7 @@ void Usage()
 		   "  --hash-every N       print the state hash every N ticks (default 25; 0: only at the end)\n"
 		   "  --master-script S,W  the global script and world map(s) the start screen would pick\n"
 		   "                       (BG2 Throne of Bhaal: BALDUR25,WORLDM25)\n"
+		   "  --campaign NAME      a new game in this campaign of campaign.2da (EET: BG1, SOA, TOB)\n"
 		   "  --save NAME          save the game at the end, into SavePath\n"
 		   "Video, audio, the GUI scripts and deterministic mode are always set for a headless run; the\n"
 		   "cache is kept in memory unless -s CacheInMemory=0.\n");
@@ -109,6 +110,8 @@ bool ParseRealGameOption(const std::string& arg, int argc, char* argv[], int& i,
 		options.party = SimRealGame::SplitList(argv[++i]);
 	} else if (arg == "--master-script") {
 		options.masterScript = SimRealGame::SplitList(argv[++i]);
+	} else if (arg == "--campaign") {
+		options.campaign = argv[++i];
 	} else if (arg == "--ticks") {
 		options.ticks = unsigned(std::strtoul(argv[++i], nullptr, 10));
 	} else if (arg == "--hash-every") {

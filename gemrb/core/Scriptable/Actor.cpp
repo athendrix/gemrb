@@ -162,11 +162,15 @@ struct ClassKits {
 };
 static std::map<int, ClassKits> class2kits;
 
-// does the kit stat name the class's idx-th kit? BG2 kits match their usability bits, but the EE kits
-// all share 0x4000, so the first one of a class won; with 5e kits in play (5ekit.2da) those match their KITIDS
+// does the kit stat name the class's idx-th kit? BG2's kitlist.2da matches kits by their usability bits,
+// but the EE kit stats hold KITIDS (0x4000 + the row, as the EE chargen and creature files set them),
+// which the bits misread: Kensai (0x4003) has Berserker's bit 1, Inquisitor (0x4005) none of the paladin
+// kits' bits, and the EE kits all share 0x4000 (an unmodded Sun Soul monk read as Dark Moon). So a kit
+// stat of that form matches KITIDS exactly, in every game whose kitlist.2da has the column (0x4000 is
+// BG2_KITMASK's base); the others (mage schools, Barbarian, Wild Mage) keep their bits.
 static bool KitMatches(const ClassKits& kits, size_t idx, ieDword kit)
 {
-	if (kits.ids[idx] == 0x4000 && kits.kitIds[idx] && !FifthEditionRules::Active().kits.empty()) {
+	if (kits.kitIds[idx] && (kit & 0xffffc000) == 0x4000) {
 		return kit == kits.kitIds[idx];
 	}
 	return kit & kits.ids[idx];

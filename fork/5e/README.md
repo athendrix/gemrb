@@ -370,8 +370,9 @@ are unchanged.
   tables for the kit (chargen, level up, the session's checks, `Spellbook.py`); `CASTER PACT` is Pact
   Magic: the slot table gives the same count at every level up to the pact level, a cast spends a
   charge at every level and is cast at the highest (auto-upcast); `UNARMORED` (a stat, from kit
-  level 3); `ONKILL` (a spell applied to the killer at level 3+). With `5ekit.2da` present the EE
-  kits, which share usability 0x4000, are matched by `KITIDS` (`KitMatches` in `Actor.cpp`).
+  level 3); `ONKILL` (a spell applied to the killer at level 3+). The EE kits, which share
+  usability 0x4000, are matched by `KITIDS` (`KitMatches` in `Actor.cpp`) in every game whose
+  `kitlist.2da` has the column, modded or not (an unmodded Sun Soul monk read as Dark Moon before).
 - **`5epools.2da`** (rows: pool names): `CLASS`, `KIT` (a name, `!NAME` for every kit but that,
   `*`), `FROM`, `MAX` (`LEVEL` or a number), `REST` (`SHORT`/`LONG`). Points used are
   `ActorCombat5e::poolsUsed`.

@@ -142,6 +142,9 @@ public:
 
 	/** Loads a 2DA Table, returns -1 on error or the Table Index on success */
 	AutoTable LoadTable(const ResRef& tableRef, bool silent = false);
+	/** The campaign's tables replace these default ones (campaign.2da, Campaign.h); empty: none. */
+	void SetTableAliases(ResRefMap<ResRef> aliases) { tableAliases = std::move(aliases); }
+	const ResRefMap<ResRef>& TableAliases() const { return tableAliases; }
 
 	Holder<Palette> GetPalette(const ResRef& resname);
 
@@ -244,6 +247,7 @@ private:
 	ResRefMap<Holder<Palette>> PaletteCache;
 	Factory factory;
 	ResRefMap<AutoTable> tables; // nullptr: known to be missing
+	ResRefMap<ResRef> tableAliases; // the campaign's tables by the default names (SetTableAliases)
 	// BAMs and images known to be missing, per type (GetFactoryResource)
 	ResRefMap<std::vector<SClass_ID>> missingFactoryResources;
 	unsigned int missesGeneration = 0; // the search path the misses were looked up in

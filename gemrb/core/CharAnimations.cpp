@@ -1847,7 +1847,10 @@ void CharAnimations::AddVHRSuffix(ResRef& dest, unsigned char stance,
 			break;
 
 		case IE_ANI_HEAD_TURN:
-			if (CosmeticRandomFlip()) {
+			// the variant's length is the stance's (the simulation's stance clock ends it, fork/
+			// ARCHITECTURE.md S2): chosen by the orientation, not a cosmetic coin, or a game diverged
+			// between runs (a BG:EE character idling in Candlekeep)
+			if (Orient % 2) {
 				dest.Append("g12");
 				Cycle += 18;
 			} else {

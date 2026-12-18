@@ -11,6 +11,7 @@
 #define SIM_SIMREALGAME_H
 
 #include "CacheDir.h"
+#include "Interface.h"
 #include "SaveGameIterator.h"
 #include "SimHarness.h"
 #include "StateHash.h"
@@ -29,6 +30,7 @@ namespace SimRealGame {
 		bool newGame = false; // --new-game
 		std::vector<std::string> party; // --party: .CRE/.CHR files or creature resrefs
 		std::vector<std::string> masterScript; // --master-script: global script, world map(s)
+		std::string campaign; // --campaign: a campaign of campaign.2da (EET's BG1)
 		unsigned int ticks = 0; // --ticks
 		unsigned int hashEvery = 25; // --hash-every
 		std::string saveName; // --save: save at the end into SavePath
@@ -81,6 +83,13 @@ namespace SimRealGame {
 			core->WorldMapName[1] = options.masterScript.size() > 2 ? ResRef(options.masterScript[2]) : ResRef();
 		}
 
+		if (!options.campaign.empty()) {
+			// a campaign of campaign.2da: its tables, world script and world map (fork/BG1-EET.md)
+			if (!options.newGame || options.campaign.size() > 8 || !core->SelectCampaign(ResRef(options.campaign), true)) {
+				error(fmt::format("--campaign {}: a new game's campaign the game has (campaign.2da)", options.campaign));
+				return 2;
+			}
+		}
 		Game* game = options.newGame ? SimHarness::NewGame(options.party, error) : SimHarness::LoadSaveFolder(options.load, error);
 		if (!game) return 1;
 

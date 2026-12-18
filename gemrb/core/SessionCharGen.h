@@ -106,6 +106,7 @@ namespace SessionCharGen {
 	/** The campaign a new game is for: Throne of Bhaal (oldgame 0) or Shadows of Amn. */
 	struct Campaign {
 		bool tob = false;
+		bool bg1 = false; // Baldur's Gate: EET's BG1 campaign or a BG:EE game (fork/BG1-EET.md)
 	};
 
 	/**

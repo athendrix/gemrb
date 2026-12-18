@@ -1557,7 +1557,7 @@ namespace SessionCharGen {
 		const ieDword version = game.Expansion;
 		if (version < 3) game.SetReputation(100);
 		const bool hasToB = gamedata->Exists(ResRef("worldm25"), IE_WMP_CLASS_ID, true);
-		if (hasToB) {
+		if (hasToB && !campaign.bg1) {
 			if (!campaign.tob) {
 				// a Shadows of Amn game (PlayMode 0, oldgame 1): the expansion's areas
 				if (version < 5 && version < 4) {
@@ -1601,6 +1601,13 @@ namespace SessionCharGen {
 	{
 		// GUICG2.SetClass's starting XP (clskills STARTXP, STARTXP2 for Throne of Bhaal), by the
 		// class row of the character's class (a barbarian is a fighter by its class)
+		if (campaign.bg1) {
+			// Baldur's Gate starts at the campaign's START_XP (BG:EE's STARTARE, EET's BGSTARTA: none)
+			AutoTable start = gamedata->LoadTable("startare", true);
+			const TableMgr::index_t row = start ? start->GetRowIndex("START_XP") : TableMgr::npos;
+			if (row == TableMgr::npos) return 0;
+			return ieDword(std::max(0, start->QueryFieldSigned<int>(row, 0)));
+		}
 		Table clskills("clskills");
 		const std::string className = ClassRowName(long(pc.GetBase(IE_CLASS)));
 		if (className.empty() || !clskills.HasRow(className)) return 0;

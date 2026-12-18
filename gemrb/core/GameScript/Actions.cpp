@@ -7867,16 +7867,20 @@ void GameScript::OverrideAreaDifficulty(Scriptable* /*Sender*/, Holder<Action> p
 	map->AreaDifficulty = parameters->int0Parameter;
 }
 
-// TODO: ee, this action reinitializes important default values and resource
-// references based on definitions from campaign.2da, such as world scripts,
-// save folder name or starting area. Campaign refers to the name defined in
-// the first column of that table. Used eg. to switch from BGEE to SOD.
-// this approach complements our start.2da and should be unified
-// also check MoveToExpansion, Game::CurrentCampaign
-void GameScript::MoveToCampaign(Scriptable* /*Sender*/, Holder<Action> parameters)
+// ee: the game continues in another campaign of campaign.2da (EET's BG1 ends with MoveToCampaign("SoA")
+// and its SoA with MoveToCampaign("ToB")): the campaign's tables, world map and world script
+// (Interface::MoveToCampaign, fork/BG1-EET.md). ToB is also the expansion, as MoveToExpansion() did.
+// Not done: the EE engine's save folder (SAVE_DIR) and its own starting values of the campaign.
+void GameScript::MoveToCampaign(Scriptable* Sender, Holder<Action> parameters)
 {
-	Log(ERROR, "GameScript", "MoveToCampaign is not implemented yet!");
-	core->UpdateWorldMap(parameters->resref0Parameter);
+	const ResRef campaign = parameters->resref0Parameter;
+	if (!core->MoveToCampaign(campaign)) {
+		Log(ERROR, "GameScript", "MoveToCampaign: the game has no campaign {}", campaign);
+		core->UpdateWorldMap(campaign); // the old stub's behaviour (a world map of that name)
+	} else if (campaign == ResRef("TOB")) {
+		core->GetGame()->SetExpansion(0);
+	}
+	Sender->ReleaseCurrentAction();
 }
 
 // SetNoWaitX(I:SetReset*Boolean) was a stub
