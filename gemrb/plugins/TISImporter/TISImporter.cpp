@@ -12,6 +12,8 @@
 #include "Logging/Logging.h"
 #include "Video/Video.h"
 
+#include <algorithm>
+
 using namespace GemRB;
 
 TISImporter::~TISImporter(void)
@@ -106,8 +108,15 @@ Holder<Sprite2D> TISImporter::GetTilePVR(int index)
 
 void TISImporter::Blit(const TISPVRBlock& dataBlock, uint8_t* frameData)
 {
-	// optimization for when pages get used multiple times
-	if (!lastPVRZ || dataBlock.pvrzPage != lastPVRZPage) {
+	// pages get used many times, not always one after the other: keep a few
+	ResourceHolder<ImageMgr> page;
+	for (auto it = pvrzPages.begin(); it != pvrzPages.end(); ++it) {
+		if (it->first != dataBlock.pvrzPage) continue;
+		page = it->second;
+		std::rotate(pvrzPages.begin(), it, it + 1); // the most recent first
+		break;
+	}
+	if (!page) {
 		// AR2600N.TIS would refer to A2600Nxx.PVRZ, supposedly:
 		//   - the first character of the TIS filename
 		//   - the four digits of the area code, the optional 'N' from night tilesets
@@ -117,12 +126,13 @@ void TISImporter::Blit(const TISPVRBlock& dataBlock, uint8_t* frameData)
 		if (suffix[4] == '.') suffix.erase(4, 1);
 		auto resRef = fmt::format("{}{:.5}{:02d}", str->filename[0], suffix, dataBlock.pvrzPage);
 
-		lastPVRZ = gamedata->GetResourceHolder<ImageMgr>(resRef, true);
-		lastPVRZPage = dataBlock.pvrzPage;
+		page = gamedata->GetResourceHolder<ImageMgr>(resRef, true);
+		if (!page) return;
+		if (pvrzPages.size() >= MaxPVRZPages) pvrzPages.pop_back();
+		pvrzPages.emplace(pvrzPages.begin(), dataBlock.pvrzPage, page);
 	}
 
-	if (!lastPVRZ) return;
-	auto sprite = lastPVRZ->GetSprite2D(Region { dataBlock.source.x, dataBlock.source.y, static_cast<int>(TileSize), static_cast<int>(TileSize) });
+	auto sprite = page->GetSprite2D(Region { dataBlock.source.x, dataBlock.source.y, static_cast<int>(TileSize), static_cast<int>(TileSize) });
 	if (!sprite) {
 		return;
 	}

@@ -33,7 +33,7 @@ command -v "$VALHALLA" > /dev/null || { echo "Valhalla CLI not found: put it on 
 [ -f "$GAME/engine.lua" ] || { echo "$GAME has no engine.lua: this needs the Enhanced Edition" >&2; exit 1; }
 if [ "$SAVE" != new ]; then
 	[ -f "$SAVE/BALDUR.gam" ] || [ -f "$SAVE/baldur.gam" ] || { echo "$SAVE is not a save slot (no BALDUR.gam)" >&2; exit 1; }
-	name="bg2ee-$(basename "$SAVE" | tr -c 'A-Za-z0-9._-\n' '_')"
+	name="bg2ee-$(basename "$SAVE" | tr -c 'A-Za-z0-9._\n-' '_')"
 else
 	name="bg2ee-new"
 fi
