@@ -779,7 +779,8 @@ namespace Valhalla {
 				}
 				continue;
 			}
-			if (cmd.verb == CommandVerb::NewGame || cmd.verb == CommandVerb::StartGame || cmd.verb == CommandVerb::RollAbilities || cmd.verb == CommandVerb::CreateCharacter) {
+			if (cmd.verb == CommandVerb::NewGame || cmd.verb == CommandVerb::StartGame || cmd.verb == CommandVerb::RollAbilities || cmd.verb == CommandVerb::CreateCharacter ||
+			    cmd.verb == CommandVerb::ConvertImport) {
 				bool ok = true;
 				const size_t mark = pendingEvents.size();
 				if (cmd.verb == CommandVerb::NewGame) {
@@ -788,6 +789,8 @@ namespace Valhalla {
 					ok = StartGameNow(&why);
 				} else if (cmd.verb == CommandVerb::RollAbilities) {
 					ok = RollNow(cmd, &why);
+				} else if (cmd.verb == CommandVerb::ConvertImport) {
+					ok = ConvertNow(cmd, &why);
 				} else {
 					ok = CharacterNow(cmd, &why);
 				}
@@ -1164,6 +1167,9 @@ namespace Valhalla {
 	{
 		rolls.assign(config.seats, {});
 		rollSerial.assign(config.seats, 0);
+		conversions.clear();
+		conversions.resize(config.seats);
+		conversionSerial.assign(config.seats, 0);
 		pendingCharacters.clear();
 		uploads.assign(config.seats, {});
 	}
@@ -1222,6 +1228,18 @@ namespace Valhalla {
 		for (const std::string& name : saves) {
 			w.Text(name, MaxSaveFolderName, true);
 		}
+		// the seats whose characters were converted from ones made elsewhere (the lobby says so)
+		uint16_t converted = 0;
+		if (game) {
+			for (int i = 0; i < partySize; ++i) {
+				const Actor* pc = game->GetPC(size_t(i), false);
+				if (pc && SessionCharGen::IsConverted(*pc)) converted |= SeatBit(game->SeatOf(pc));
+			}
+		}
+		for (const PendingCharacter& pending : pendingCharacters) {
+			if (pending.description.converted) converted |= SeatBit(pending.seat);
+		}
+		w.U16(converted);
 		return bytes;
 	}
 
@@ -1240,6 +1258,14 @@ namespace Valhalla {
 				}
 				Mix(h, uint64_t(roll.strExtra));
 			}
+		}
+		for (size_t seat = 0; seat < conversions.size(); ++seat) {
+			Mix(h, seat < conversionSerial.size() ? conversionSerial[seat] : 0);
+			if (!conversions[seat]) continue;
+			for (int score : conversions[seat]->identity.abilities) {
+				Mix(h, uint64_t(score));
+			}
+			Mix(h, uint64_t(conversions[seat]->identity.strExtra));
 		}
 		for (const SessionAssets::Staging& staging : uploads) {
 			Mix(h, staging.digest);
@@ -1460,6 +1486,57 @@ namespace Valhalla {
 		return true;
 	}
 
+	bool Server::ConvertNow(const Command& cmd, std::string* why)
+	{
+		if (phase == SessionPhase::Lobby || !game) return Fail(why, "no game to import a character into");
+		const uint8_t seat = cmd.seat < config.seats ? cmd.seat : Game::HostSeat;
+		if (seat >= conversions.size()) return Fail(why, "no such seat");
+		// the file: the server's own copy of the game's folder, or the seat's upload (never the client's scores)
+		const auto* sentFiles = seat < uploads.size() ? &uploads[seat].characters : nullptr;
+		const std::vector<uint8_t>* sent = nullptr;
+		if (sentFiles) {
+			for (const auto& upload : *sentFiles) {
+				if (upload.first.size() == cmd.text.size() &&
+				    std::equal(upload.first.begin(), upload.first.end(), cmd.text.begin(), [](char x, char y) { return std::tolower(uint8_t(x)) == std::tolower(uint8_t(y)); })) {
+					sent = &upload.second;
+				}
+			}
+		}
+		const uint32_t serial = ++conversionSerial[seat];
+		std::vector<uint8_t> bytes = EventStart(EventType::ImportConversion, game->RealTime);
+		Writer w(bytes);
+		w.U32(serial);
+		SessionCharGen::Description file;
+		std::string reason;
+		std::unique_ptr<SessionCharGen::Conversion> made;
+		uint8_t kind = 2;
+		if (!SessionCharGen::ReadCharacterFile(cmd.text, file, &reason, sent)) {
+			kind = 2;
+		} else if (!SessionCharGen::NeedsConversion(file)) {
+			kind = 1;
+		} else {
+			made = std::make_unique<SessionCharGen::Conversion>();
+			kind = SessionCharGen::ConvertImport(file, CharGenCampaign(campaign), *made, &reason) ? 0 : 2;
+			if (kind != 0) made.reset();
+		}
+		conversions[seat] = std::move(made);
+		w.U8(kind);
+		w.Text(cmd.text, SessionCharGen::MaxImportName, true);
+		const SessionCharGen::Conversion* c = conversions[seat].get();
+		w.Text(c ? c->identity.race : std::string(), 32, true);
+		w.U16(uint16_t(c ? std::max(0, std::min(c->identity.kit, 0xFFFF)) : 0));
+		for (size_t i = 0; i < 6; ++i) {
+			w.U8(uint8_t(c ? std::max(0, std::min(c->identity.abilities[i], 255)) : 0));
+		}
+		w.U8(uint8_t(c ? std::max(0, std::min(c->identity.strExtra, 100)) : 0));
+		w.Text(c ? Chargen5e::EncodeChoice(c->identity.background) : std::string(), 64, true);
+		w.Text(c ? c->summary : reason, SessionCharGen::MaxConversionSummary);
+		AddEvent(seat, std::move(bytes));
+		if (c) notes.push_back(fmt::format("seat {}'s import {} converted at tick {}", seat, cmd.text, simTicks));
+		SessionChanged();
+		return true;
+	}
+
 	bool Server::CharacterNow(const Command& cmd, std::string* why)
 	{
 		if (phase == SessionPhase::Lobby || !game) return Fail(why, "no game to create a character in");
@@ -1489,7 +1566,8 @@ namespace Valhalla {
 		const SessionCharGen::Campaign c = CharGenCampaign(campaign);
 		// an import of a file the seat picked reads the one it sent (SessionAssets::Kind::CharacterFile)
 		const auto* sentFiles = seat < uploads.size() ? &uploads[seat].characters : nullptr;
-		if (!SessionCharGen::Validate(description, c, rolls[seat], why, sentFiles)) return undo();
+		const SessionCharGen::Conversion* conversion = seat < conversions.size() ? conversions[seat].get() : nullptr;
+		if (!SessionCharGen::Validate(description, c, rolls[seat], why, sentFiles, conversion)) return undo();
 		if (game->GetPartySize(false) == 0) {
 			if (!host) {
 				// the protagonist is the host's: this one joins after it
@@ -1504,6 +1582,7 @@ namespace Valhalla {
 			return undo();
 		}
 		rolls[seat].clear();
+		if (seat < conversions.size()) conversions[seat].reset();
 		// every seat shows the character with its portrait (and a joiner gets them: SetSeatActive)
 		if (!installed.empty()) StreamAssets(-1, installed);
 		SessionChanged();

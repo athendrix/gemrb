@@ -313,7 +313,7 @@ TEST(SessionCommands, LevelUpChoicesRoundTripAndFuzz)
 TEST(SessionCommands, EventsDecode)
 {
 	// the decoders refuse truncated Session and AbilityRoll events
-	std::vector<uint8_t> session = { uint8_t(Valhalla::EventType::Session), Valhalla::EventVersion, 0, 0, 0, 0, 1, 2, 0, 1, 6, 1, 0, 0, 0, 7, 0, 0, 0, 1, 3, 'a', 'b', 'c' };
+	std::vector<uint8_t> session = { uint8_t(Valhalla::EventType::Session), Valhalla::EventVersion, 0, 0, 0, 0, 1, 2, 0, 1, 6, 1, 0, 0, 0, 7, 0, 0, 0, 1, 3, 'a', 'b', 'c', 5, 0 };
 	Valhalla::EventData event;
 	ASSERT_TRUE(Valhalla::DecodeEvent(session.data(), session.size(), event));
 	EXPECT_EQ(event.phase, SessionPhase::Lobby);
@@ -322,6 +322,7 @@ TEST(SessionCommands, EventsDecode)
 	EXPECT_EQ(event.serial, 7u);
 	ASSERT_EQ(event.saves.size(), 1u);
 	EXPECT_EQ(event.saves[0], "abc");
+	EXPECT_EQ(event.convertedSeats, 5u); // seats 0 and 2 hold converted characters
 	for (size_t n = 0; n < session.size(); ++n) {
 		EXPECT_FALSE(Valhalla::DecodeEvent(session.data(), n, event)) << n;
 	}
@@ -335,6 +336,25 @@ TEST(SessionCommands, EventsDecode)
 	EXPECT_EQ(event.rollTotal, 93);
 	roll.pop_back();
 	EXPECT_FALSE(Valhalla::DecodeEvent(roll.data(), roll.size(), event));
+
+	// an import conversion preview: serial, kind, file, species, kit, scores, 18/xx, background, summary
+	std::vector<uint8_t> conversion = { uint8_t(Valhalla::EventType::ImportConversion), Valhalla::EventVersion, 0, 0, 0, 0, 4, 0, 0, 0, 0,
+					    2, 'a', 'b', 3, 'E', 'L', 'F', 0, 0, 15, 14, 13, 12, 10, 8, 0, 4, 'S', 'A', 'G', 'E', 2, 0, 'o', 'k' };
+	ASSERT_TRUE(Valhalla::DecodeEvent(conversion.data(), conversion.size(), event));
+	EXPECT_EQ(event.serial, 4u);
+	EXPECT_EQ(event.kind, 0);
+	EXPECT_EQ(event.importName, "ab");
+	EXPECT_EQ(event.race, "ELF");
+	EXPECT_EQ(event.background, "SAGE");
+	EXPECT_EQ(event.text, "ok");
+	for (size_t n = 0; n < conversion.size(); ++n) {
+		EXPECT_FALSE(Valhalla::DecodeEvent(conversion.data(), n, event)) << n;
+	}
+	conversion[10] = 3; // no such kind
+	EXPECT_FALSE(Valhalla::DecodeEvent(conversion.data(), conversion.size(), event));
+	conversion[10] = 0;
+	conversion[20] = 26; // an ability score out of range
+	EXPECT_FALSE(Valhalla::DecodeEvent(conversion.data(), conversion.size(), event));
 }
 
 // --- the lobby on the demo game ---------------------------------------------------------------

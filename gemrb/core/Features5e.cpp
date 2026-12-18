@@ -1027,6 +1027,12 @@ namespace Features5e {
 			}
 			if (!more) break;
 		}
+		// a companion's own choices (5ecomp.2da): Divine Order and Primal Order, when it has made none
+		for (const auto& entry : rules.companionOptions) {
+			// CanChooseFeature: an option of the table, the class level, and a pick left (none once it has one)
+			if (entry.first != actor.GetScriptName() || !CanChooseFeature(actor, entry.second)) continue;
+			if (ChooseFeature(actor, entry.second)) ++given;
+		}
 		return given;
 	}
 

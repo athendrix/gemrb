@@ -761,6 +761,7 @@ static PyObject* GemRB_GetSessionInfo(PyObject* /*self*/, PyObject* /*args*/)
 	SetDictLong(dict, "PartyMax", info->partyMax);
 	SetDictLong(dict, "Owners", info->owners);
 	SetDictLong(dict, "Pending", info->pendingSeats);
+	SetDictLong(dict, "Converted", info->convertedSeats);
 	const uint16_t bit = info->seat >= 0 && info->seat < 16 ? uint16_t(1u << info->seat) : 0;
 	PyDict_SetItemString(dict, "HasCharacter", ((info->owners | info->pendingSeats) & bit) ? Py_True : Py_False);
 	PyObject* saves = PyTuple_New(Py_ssize_t(info->saves.size()));
@@ -784,8 +785,18 @@ static PyObject* GemRB_GetSessionInfo(PyObject* /*self*/, PyObject* /*args*/)
 	Py_DECREF(rejection);
 	SetDictLong(dict, "Rejections", long(info->rejections));
 	SetDictLong(dict, "Serial", long(info->serial));
+	PyObject* value = nullptr;
 	SetDictLong(dict, "UploadLeft", long(info->uploadLeft));
 	SetDictLong(dict, "UploadTotal", long(info->uploadTotal));
+	// this seat's latest import conversion (SessionConvertImport)
+	SetDictLong(dict, "ConversionSerial", long(info->conversionSerial));
+	SetDictLong(dict, "ConversionKind", info->conversionKind);
+	value = SessionText(info->conversionFile);
+	PyDict_SetItemString(dict, "ConversionFile", value);
+	Py_DECREF(value);
+	value = SessionText(info->conversionText);
+	PyDict_SetItemString(dict, "ConversionText", value);
+	Py_DECREF(value);
 	return dict;
 }
 
@@ -1469,16 +1480,76 @@ compares it with its own copy.\n\
   * slot - the party slot\n\
   * name - a name of SessionCharacterFiles\n\
   * tob - 1 for a Throne of Bhaal game\n\
+  * converted - 1: the server's conversion of the file (SessionConvertImport) \n\
+    instead of its own race, kit, scores and background\n\
 \n\
 **Return value:** a dict: 'Name', 'SmallPortrait', 'LargePortrait' (empty \n\
 if the game has no such portraits), 'Sound' (the voice set, empty for none)");
+
+PyDoc_STRVAR(GemRB_IsConverted5e__doc,
+	     "===== IsConverted5e =====\n\
+\n\
+**Prototype:** GemRB.IsConverted5e (globalID)\n\
+\n\
+**Description:** Whether a character was converted from one made elsewhere \n\
+(SessionConvertImport) when it joined: the record and the lobby say so.\n\
+\n\
+**Return value:** bool");
+
+static PyObject* GemRB_IsConverted5e(PyObject* /*self*/, PyObject* args)
+{
+	int globalID = 0;
+	PARSE_ARGS(args, "i", &globalID);
+	GET_GAME();
+	GET_ACTOR_GLOBAL();
+	return PyBool_FromLong(SessionCharGen::IsConverted(*actor));
+}
+
+PyDoc_STRVAR(GemRB_SessionConvertImport__doc,
+	     "===== SessionConvertImport =====\n\
+\n\
+**Prototype:** GemRB.SessionConvertImport (name)\n\
+\n\
+**Description:** Asks the session's server to convert a character file to \n\
+this 5e game's rules (docs/import-conversion.md): GetSessionInfo shows its \n\
+answer once 'ConversionSerial' grows: 'ConversionKind' 0 converted \n\
+('ConversionText' the preview), 1 the file needs no conversion, 2 refused \n\
+('ConversionText' why).\n\
+\n\
+**Parameters:**\n\
+  * name - a name of SessionCharacterFiles, or of a file the player picked\n\
+\n\
+**Return value:** the ConversionSerial the answer will exceed");
+
+static PyObject* GemRB_SessionConvertImport(PyObject* /*self*/, PyObject* args)
+{
+	PyObject* pyName = nullptr;
+	PARSE_ARGS(args, "U", &pyName);
+	const PresentationClient* client = core->GetPresentationClient();
+	const SessionInfo* info = client ? client->GetSessionInfo() : nullptr;
+	Command cmd(CommandVerb::ConvertImport);
+	cmd.text = MBStringFromString(PyString_AsStringObj(pyName));
+	if (!SessionCharGen::ValidImportName(cmd.text)) return RuntimeError("bad character file name");
+	// a file the player picked goes first: the server converts the bytes it received, never the client's reading
+	if (SessionAssets::IsCharacterFileName(cmd.text)) {
+		const auto at = Picked().characters.find(LowerText(cmd.text));
+		PresentationClient* sender = core->GetPresentationClient();
+		if (at == Picked().characters.end() || !sender) return RuntimeError("the character's file is gone: pick it again");
+		if (!SendUpload(sender, SessionAssets::Chunks(SessionAssets::Kind::CharacterFile, at->second))) return RuntimeError("too much to upload at once");
+	}
+	PyObject* sent = SessionCommand(std::move(cmd));
+	if (!sent) return nullptr;
+	Py_DECREF(sent);
+	return PyLong_FromLong(info ? long(info->conversionSerial) : 0);
+}
 
 static PyObject* GemRB_SessionImportCharacter(PyObject* /*self*/, PyObject* args)
 {
 	int slot = 0;
 	PyObject* pyName = nullptr;
 	int tob = 0;
-	PARSE_ARGS(args, "iU|i", &slot, &pyName, &tob);
+	int converted = 0;
+	PARSE_ARGS(args, "iU|ii", &slot, &pyName, &tob, &converted);
 	GET_GAME();
 	const std::string name = MBStringFromString(PyString_AsStringObj(pyName));
 	SessionCharGen::Description identity;
@@ -1489,8 +1560,21 @@ static PyObject* GemRB_SessionImportCharacter(PyObject* /*self*/, PyObject* args
 	const auto picked = Picked().characters.find(LowerText(name));
 	const std::vector<uint8_t>* bytes = picked == Picked().characters.end() ? nullptr : &picked->second;
 	if (!SessionCharGen::ReadCharacterFile(name, identity, &why, bytes)) return RuntimeError(why);
+	if (converted) {
+		// the server's conversion of this file (SessionConvertImport): its race, kit, scores and background
+		const PresentationClient* client = core->GetPresentationClient();
+		const SessionInfo* info = client ? client->GetSessionInfo() : nullptr;
+		if (!info || info->conversionKind != 0 || LowerText(info->conversionFile) != LowerText(name)) return RuntimeError("no conversion of this character arrived");
+		identity.race = info->conversionRace;
+		identity.kit = info->conversionKit;
+		identity.abilities = info->conversionScores;
+		identity.strExtra = info->conversionStrExtra;
+		if (!Chargen5e::ParseChoice(info->conversionBackground, identity.background, &why)) return RuntimeError(why);
+		identity.converted = true;
+	}
 	if (!SessionCharGen::ValidateIdentity(identity, campaign, &why)) return RuntimeError(why);
 	if (!SessionCharGen::PrepareImport(*game, identity, unsigned(slot), campaign, &why)) return RuntimeError(why);
+	core->GetTokenDictionary()["ValhallaConverted"] = StringFromUtf8(converted ? "1" : "");
 	PyObject* dict = PyDict_New();
 	PyObject* value = SessionText(identity.name);
 	PyDict_SetItemString(dict, "Name", value);
@@ -14335,6 +14419,8 @@ static PyMethodDef GemRBMethods[] = {
 	METHOD(SessionOfferPortrait, METH_VARARGS),
 	METHOD(SessionOfferVoiceSet, METH_VARARGS),
 	METHOD(SessionImportCharacter, METH_VARARGS),
+	METHOD(SessionConvertImport, METH_VARARGS),
+	METHOD(IsConverted5e, METH_VARARGS),
 	METHOD(SessionRequestFile, METH_VARARGS),
 	METHOD(SessionPickedFile, METH_NOARGS),
 	METHOD(SessionLevelUp, METH_VARARGS),

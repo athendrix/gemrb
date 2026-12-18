@@ -9,6 +9,7 @@
 
 #include "../../core/Chargen5e.h"
 
+#include <algorithm>
 #include <cstring>
 #include <gtest/gtest.h>
 
@@ -229,4 +230,106 @@ TEST(Chargen5e, MalformedRecordsAreRefused)
 	EXPECT_FALSE(DecodeRecord(std::string(MaxRecordText + 1, 'v'), out, &why));
 }
 
+
+// --- converting a character made elsewhere (docs/import-conversion.md in the mod) ---------------------------------
+
+TEST(Chargen5eConversion, The2eRacialAdjustmentsAndPreferences)
+{
+	EXPECT_EQ(RacialAdjustments2e("ELF"), (std::array<int, 6> { 0, 1, -1, 0, 0, 0 }));
+	EXPECT_EQ(RacialAdjustments2e("HALFORC"), (std::array<int, 6> { 1, 0, 1, -2, 0, 0 }));
+	EXPECT_EQ(RacialAdjustments2e("HUMAN"), (std::array<int, 6> {}));
+	EXPECT_EQ(RacialAdjustments2e("GOLIATH"), (std::array<int, 6> {}));
+	// a fighter/mage elf: STR, CON, DEX (the fighter's), INT (the mage's), then the elf's DEX is there already
+	const std::array<int, 6> ranks = PreferenceRanks("FIGHTER_MAGE", "ELF");
+	EXPECT_EQ(ranks[0], 0);
+	EXPECT_EQ(ranks[2], 1);
+	EXPECT_EQ(ranks[1], 2);
+	EXPECT_EQ(ranks[3], 3);
+	EXPECT_EQ(ranks[4], 4);
+	EXPECT_EQ(ranks[5], 5);
+	// ties go to the preferred ability
+	EXPECT_EQ(OrderByScore({ 12, 12, 12, 16, 12, 12 }, PreferenceRanks("MAGE", "HUMAN")), (std::array<int, 6> { 3, 0, 1, 2, 4, 5 }));
+	EXPECT_EQ(OrderByScore({ 10, 10, 10, 10, 10, 10 }, PreferenceRanks("CLERIC", "DWARF"))[0], 4);
+}
+
+TEST(Chargen5eConversion, TheStandardArrayKeepsTheOrder)
+{
+	const std::array<int, 6> ranks = PreferenceRanks("FIGHTER", "HUMAN");
+	std::array<int, 6> out {};
+	ASSERT_TRUE(MapToMethod(Method::StandardArray, { 18, 16, 17, 9, 10, 12 }, ranks, ScoreBounds(), out));
+	EXPECT_EQ(out, (std::array<int, 6> { 15, 13, 14, 8, 10, 12 }));
+	std::string why;
+	EXPECT_TRUE(CheckStandardArray(out, &why)) << why;
+	// ties broken by the class's primary abilities: a fighter's STR, then CON, then DEX
+	ASSERT_TRUE(MapToMethod(Method::StandardArray, { 14, 14, 14, 14, 14, 14 }, ranks, ScoreBounds(), out));
+	EXPECT_EQ(out, (std::array<int, 6> { 15, 13, 14, 12, 10, 8 }));
+	// a bound no build meets fails; one that forces an inversion takes the fewest
+	ScoreBounds bounds;
+	bounds.min = { 3, 3, 3, 3, 3, 16 };
+	EXPECT_FALSE(MapToMethod(Method::StandardArray, { 18, 16, 17, 9, 10, 12 }, ranks, bounds, out));
+	bounds.min = { 3, 3, 3, 3, 3, 15 };
+	ASSERT_TRUE(MapToMethod(Method::StandardArray, { 18, 16, 17, 9, 10, 12 }, ranks, bounds, out));
+	EXPECT_EQ(out[5], 15);
+	EXPECT_TRUE(CheckStandardArray(out, &why)) << why;
+	EXPECT_FALSE(MapToMethod(Method::Rolled, { 10, 10, 10, 10, 10, 10 }, ranks, ScoreBounds(), out)) << "a roll is no mapping";
+}
+
+TEST(Chargen5eConversion, PointBuyKeepsTheShape)
+{
+	const std::array<int, 6> ranks = PreferenceRanks("MAGE", "HUMAN");
+	std::array<int, 6> out {};
+	std::string why;
+	// a strong, even character: every point spent, the order kept
+	const std::array<int, 6> original { 18, 17, 16, 15, 14, 13 };
+	ASSERT_TRUE(MapToMethod(Method::PointBuy, original, ranks, ScoreBounds(), out));
+	EXPECT_TRUE(CheckPointBuy(out, &why)) << why;
+	int spent = 0;
+	for (int score : out) spent += PointBuyCost(score);
+	EXPECT_EQ(spent, PointBuyPoints);
+	for (size_t i = 0; i + 1 < 6; ++i) EXPECT_GE(out[i], out[i + 1]) << i;
+	// a lopsided one: the extremes stay extremes
+	ASSERT_TRUE(MapToMethod(Method::PointBuy, { 8, 10, 14, 18, 12, 6 }, ranks, ScoreBounds(), out));
+	EXPECT_EQ(out[3], 15);
+	EXPECT_EQ(*std::min_element(out.begin(), out.end()), out[5]);
+	EXPECT_TRUE(CheckPointBuy(out, &why)) << why;
+	// the same input, the same build (deterministic)
+	std::array<int, 6> again {};
+	ASSERT_TRUE(MapToMethod(Method::PointBuy, { 8, 10, 14, 18, 12, 6 }, ranks, ScoreBounds(), again));
+	EXPECT_EQ(again, out);
+}
+
+TEST(Chargen5eConversion, RollsGoLargestToLargest)
+{
+	const std::array<int, 6> ranks = PreferenceRanks("THIEF", "HALFLING");
+	const std::array<int, 6> out = AssignRoll({ 9, 17, 12, 14, 11, 8 }, { 10, 18, 12, 13, 9, 15 }, ranks);
+	// DEX 18, CHA 15, INT 13, CON 12, STR 10, WIS 9 take 17, 14, 12, 11, 9, 8
+	EXPECT_EQ(out, (std::array<int, 6> { 9, 17, 11, 12, 8, 14 }));
+	EXPECT_EQ(Distance(out, { 10, 18, 12, 13, 9, 15 }), 6);
+}
+
+TEST(Chargen5eConversion, TheBestBackgroundAndItsIncreases)
+{
+	FifthEditionRules rules;
+	FifthEditionRules::Background sage;
+	sage.name = "SAGE";
+	sage.abilities = { 2, 3, 4 }; // CON, INT, WIS
+	rules.backgrounds.push_back(Soldier());
+	rules.backgrounds.push_back(sage);
+	const std::array<int, 6> ranks = PreferenceRanks("MAGE", "HUMAN");
+	Choice choice;
+	// an intelligent mage: the sage, +2 INT (its highest base), +1 CON
+	ASSERT_TRUE(BestBackground(rules, { 9, 14, 15, 18, 13, 10 }, { 8, 13, 14, 15, 12, 10 }, ranks, choice));
+	EXPECT_EQ(choice.background, "SAGE");
+	EXPECT_EQ(choice.increases, (std::array<int, 6> { 0, 0, 1, 2, 0, 0 }));
+	// a brute: the soldier
+	ASSERT_TRUE(BestBackground(rules, { 18, 16, 17, 9, 10, 12 }, { 15, 13, 14, 8, 10, 12 }, PreferenceRanks("FIGHTER", "HUMAN"), choice));
+	EXPECT_EQ(choice.background, "SOLDIER");
+	EXPECT_EQ(choice.increases, (std::array<int, 6> { 2, 0, 1, 0, 0, 0 }));
+	// the cap: +1 to each when +2 would pass it
+	rules.abilityCap = 15;
+	ASSERT_TRUE(BestBackground(rules, { 18, 16, 17, 9, 10, 12 }, { 14, 14, 14, 8, 10, 12 }, PreferenceRanks("FIGHTER", "HUMAN"), choice));
+	EXPECT_EQ(choice.increases, (std::array<int, 6> { 1, 1, 1, 0, 0, 0 }));
+	FifthEditionRules none;
+	EXPECT_FALSE(BestBackground(none, { 10, 10, 10, 10, 10, 10 }, { 10, 10, 10, 10, 10, 10 }, ranks, choice));
+}
 }

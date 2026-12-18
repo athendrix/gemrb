@@ -36,8 +36,11 @@ class Game;
 
 namespace SessionCharGen {
 
-	/** 2: the imp key (an imported character's file); 3: the bg key (the 5e background and its increases). */
-	constexpr int DescriptionVersion = 3;
+	/**
+	 * 2: the imp key (an imported character's file); 3: the bg key (the 5e background and its increases); 4: the cnv
+	 * key (an import converted by the server: ConvertImport).
+	 */
+	constexpr int DescriptionVersion = 4;
 	/** Bytes of UTF-8. */
 	constexpr size_t MaxName = 32;
 	constexpr size_t MaxBio = 480;
@@ -83,6 +86,11 @@ namespace SessionCharGen {
 		 * abilities above are the final scores, increases included. An import's are those of its file's record.
 		 */
 		Chargen5e::Choice background;
+		/**
+		 * An import the server converted to this game's rules (ConvertImport, the ConvertImport command): its race,
+		 * kit, abilities and background are the conversion's, which the server kept for the seat.
+		 */
+		bool converted = false;
 		/** ReadCharacterFile: the file's record of a pre-generated character (not encoded; recordFound 0 none, 1 one, -1 malformed). */
 		int recordFound = 0;
 		Chargen5e::Record record;
@@ -126,8 +134,9 @@ namespace SessionCharGen {
 	 * a bounded name and biography. An import (imp) of a file the seat sent reads it from `uploads`
 	 * (the seat's staged character files, SessionAssets::Staging::characters).
 	 */
+	struct Conversion;
 	GEM_EXPORT bool Validate(const Description& description, const Campaign& campaign, const std::vector<Roll>& rolls, std::string* why,
-				 const std::map<std::string, std::vector<uint8_t>>* uploads = nullptr);
+				 const std::map<std::string, std::vector<uint8_t>>* uploads = nullptr, const Conversion* conversion = nullptr);
 
 	/**
 	 * Makes the character in party slot `slot` (1 the protagonist) of game, as the chargen GUI and
@@ -234,6 +243,50 @@ namespace SessionCharGen {
 	 * the player then chooses skills, proficiencies and spells as a new character does.
 	 */
 	GEM_EXPORT bool PrepareImport(Game& game, const Description& identity, unsigned int slot, const Campaign& campaign, std::string* why);
+
+	// --- converting an import to the game's rules (docs/import-conversion.md in the mod) ----------------------
+
+	/** The rolls a rolled conversion makes, of which it keeps the best match. */
+	constexpr int ConversionRolls = 30;
+	/** The longest summary of a conversion (it travels in one event). */
+	constexpr size_t MaxConversionSummary = 600;
+
+	/** What the server made of a character from elsewhere (a 5e game's import that is not a matching pre-generated one). */
+	struct Conversion {
+		std::string importFrom; // the file
+		std::array<int, 6> original {}; // the file's scores
+		std::array<int, 6> stripped {}; // without the 2e racial adjustments (a 5e record's: before its background)
+		std::string fromRace;
+		int fromKit = 0;
+		int method = 0; // Chargen5e::Method
+		int rolls = 0; // rolled: the rolls made
+		/**
+		 * The converted identity: the file's sex, class, alignment and suggestions, the mapped race and kit, the new
+		 * scores (with the background's increases), exceptional strength and background, `converted` set.
+		 */
+		Description identity;
+		std::string summary; // what changed, for the preview (at most MaxConversionSummary bytes)
+	};
+	/**
+	 * Whether an import needs converting: a 5e game (the rules loaded) and a file that is not a pre-generated
+	 * character of this game's method and rules (ValidateImport5e fails); `why` says why it does not match.
+	 */
+	GEM_EXPORT bool NeedsConversion(const Description& file, std::string* why = nullptr);
+	/**
+	 * Converts a character file read by ReadCharacterFile: level 1 (as every import), the 2e racial adjustments
+	 * removed, the scores mapped to the host's ABILITY_SCORES (the standard array or a point buy keeping their shape,
+	 * or the best of ConversionRolls rolls of the simulation's dice), the race to one chargen offers, a specialist kit
+	 * dropped when schools come at level 3, the best-fitting background. Deterministic (rolls from the simulation's
+	 * RNG, on every replica alike). False (and why) when the identity cannot be made legal.
+	 */
+	GEM_EXPORT bool ConvertImport(const Description& file, const Campaign& campaign, Conversion& out, std::string* why);
+	/**
+	 * What marks a converted character: an effect of this source (a protection from the spell B5CONVRX, which
+	 * nothing casts), so it is hashed, saved and in the client's details like any effect; IsConverted() reads it.
+	 */
+	constexpr const char* ConvertedMarker = "B5CONVRT";
+	GEM_EXPORT void MarkConverted(Actor& actor);
+	GEM_EXPORT bool IsConverted(const Actor& actor);
 }
 }
 

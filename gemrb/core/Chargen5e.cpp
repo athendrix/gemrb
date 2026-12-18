@@ -502,5 +502,242 @@ namespace Chargen5e {
 		}
 		return Fail(why, "the character file was not found after writing it");
 	}
+	// --- converting a character made elsewhere ------------------------------------------------------
+
+	std::array<int, 6> RacialAdjustments2e(const std::string& race)
+	{
+		// BG2:EE's abracead.2da (MOD_STR .. MOD_CHR), which the 5e mod sets to 0: the 2024 species give none
+		static const std::map<std::string, std::array<int, 6>> adjustments {
+			{ "DWARF", { 0, -1, 1, 0, 0, -2 } },
+			{ "ELF", { 0, 1, -1, 0, 0, 0 } },
+			{ "GNOME", { 0, 0, 0, 1, -1, 0 } },
+			{ "HALFLING", { -1, 1, 0, 0, -1, 0 } },
+			{ "HALFORC", { 1, 0, 1, -2, 0, 0 } },
+			{ "HALF_ORC", { 1, 0, 1, -2, 0, 0 } },
+		};
+		const auto at = adjustments.find(race);
+		return at == adjustments.end() ? std::array<int, 6> {} : at->second;
+	}
+
+	std::array<int, 6> PreferenceRanks(const std::string& classRow, const std::string& race)
+	{
+		// the 2024 primary abilities (STR 0, DEX 1, CON 2, INT 3, WIS 4, CHA 5); a Barbarian is the fighter's kit
+		static const std::map<std::string, std::vector<int>> primaries {
+			{ "FIGHTER", { 0, 2, 1 } },
+			{ "BARBARIAN", { 0, 2 } },
+			{ "PALADIN", { 0, 5 } },
+			{ "RANGER", { 1, 4 } },
+			{ "CLERIC", { 4 } },
+			{ "DRUID", { 4 } },
+			{ "MAGE", { 3 } },
+			{ "THIEF", { 1 } },
+			{ "BARD", { 5 } },
+			{ "SORCERER", { 5 } },
+			{ "MONK", { 1, 4 } },
+			{ "SHAMAN", { 4 } },
+		};
+		static const std::map<std::string, std::vector<int>> racial {
+			{ "DWARF", { 2 } },
+			{ "ELF", { 1 } },
+			{ "GNOME", { 3 } },
+			{ "HALFLING", { 1 } },
+			{ "HALFORC", { 0, 2 } },
+			{ "HALF_ORC", { 0, 2 } },
+		};
+		std::vector<int> order;
+		const auto add = [&order](int ability) {
+			if (std::find(order.begin(), order.end(), ability) == order.end()) order.push_back(ability);
+		};
+		for (const std::string& part : Split(classRow, '_')) {
+			const auto at = primaries.find(part);
+			if (at == primaries.end()) continue;
+			for (int ability : at->second) add(ability);
+		}
+		const auto r = racial.find(race);
+		if (r != racial.end()) {
+			for (int ability : r->second) add(ability);
+		}
+		for (int ability = 0; ability < 6; ++ability) add(ability);
+		std::array<int, 6> ranks {};
+		for (size_t i = 0; i < 6; ++i) {
+			ranks[size_t(order[i])] = int(i);
+		}
+		return ranks;
+	}
+
+	std::array<int, 6> OrderByScore(const std::array<int, 6>& original, const std::array<int, 6>& ranks)
+	{
+		std::array<int, 6> order { 0, 1, 2, 3, 4, 5 };
+		std::sort(order.begin(), order.end(), [&](int a, int b) {
+			if (original[size_t(a)] != original[size_t(b)]) return original[size_t(a)] > original[size_t(b)];
+			return ranks[size_t(a)] < ranks[size_t(b)];
+		});
+		return order;
+	}
+
+	bool ScoreBounds::Inside(const std::array<int, 6>& scores) const
+	{
+		for (size_t i = 0; i < 6; ++i) {
+			if (scores[i] < min[i] || scores[i] > max[i]) return false;
+		}
+		return true;
+	}
+
+	int Distance(const std::array<int, 6>& a, const std::array<int, 6>& b)
+	{
+		int sum = 0;
+		for (size_t i = 0; i < 6; ++i) {
+			sum += (a[i] - b[i]) * (a[i] - b[i]);
+		}
+		return sum;
+	}
+
+	bool MapToMethod(Method method, const std::array<int, 6>& original, const std::array<int, 6>& ranks, const ScoreBounds& bounds, std::array<int, 6>& out)
+	{
+		// the original scaled onto 8..15, in thousandths
+		const int low = *std::min_element(original.begin(), original.end());
+		const int high = *std::max_element(original.begin(), original.end());
+		std::array<long long, 6> target {};
+		for (size_t i = 0; i < 6; ++i) {
+			target[i] = high == low ? 11500 : 8000 + 7000LL * (original[i] - low) / (high - low);
+		}
+		const std::array<int, 6> order = OrderByScore(original, ranks);
+		bool found = false;
+		int bestInversions = 0;
+		long long bestDistance = 0;
+		std::array<int, 6> best {};
+		const auto consider = [&](const std::array<int, 6>& build) {
+			if (!bounds.Inside(build)) return;
+			int inversions = 0;
+			for (size_t i = 0; i < 6; ++i) {
+				for (size_t j = 0; j < 6; ++j) {
+					if (original[i] > original[j] && build[i] < build[j]) ++inversions;
+				}
+			}
+			long long distance = 0;
+			for (size_t i = 0; i < 6; ++i) {
+				const long long d = build[i] * 1000LL - target[i];
+				distance += d * d;
+			}
+			bool better = !found || inversions < bestInversions || (inversions == bestInversions && distance < bestDistance);
+			if (found && inversions == bestInversions && distance == bestDistance) {
+				// the higher score in the more preferred ability (the abilities by score, then preference)
+				better = false;
+				for (int ability : order) {
+					if (build[size_t(ability)] != best[size_t(ability)]) {
+						better = build[size_t(ability)] > best[size_t(ability)];
+						break;
+					}
+				}
+			}
+			if (!better) return;
+			found = true;
+			bestInversions = inversions;
+			bestDistance = distance;
+			best = build;
+		};
+		if (method == Method::StandardArray) {
+			std::array<int, 6> perm = StandardArray;
+			std::sort(perm.begin(), perm.end());
+			do {
+				consider(perm);
+			} while (std::next_permutation(perm.begin(), perm.end()));
+		} else if (method == Method::PointBuy) {
+			// every build of exactly 27 points (8 * 8^5 = 262144 candidates)
+			std::array<int, 6> build {};
+			for (int n = 0; n < 262144; ++n) {
+				int spent = 0;
+				int rest = n;
+				for (size_t i = 0; i < 6; ++i) {
+					build[i] = PointBuyMin + rest % 8;
+					rest /= 8;
+					spent += PointBuyCost(build[i]);
+				}
+				if (spent == PointBuyPoints) consider(build);
+			}
+		} else {
+			return false;
+		}
+		if (!found) return false;
+		out = best;
+		return true;
+	}
+
+	std::array<int, 6> AssignRoll(const std::array<int, 6>& roll, const std::array<int, 6>& original, const std::array<int, 6>& ranks)
+	{
+		std::array<int, 6> values = roll;
+		std::sort(values.begin(), values.end(), std::greater<int>());
+		const std::array<int, 6> order = OrderByScore(original, ranks);
+		std::array<int, 6> out {};
+		for (size_t k = 0; k < 6; ++k) {
+			out[size_t(order[k])] = values[k];
+		}
+		return out;
+	}
+
+	bool BestBackground(const FifthEditionRules& rules, const std::array<int, 6>& original, const std::array<int, 6>& base, const std::array<int, 6>& ranks,
+			    Choice& out)
+	{
+		if (rules.backgrounds.empty()) return false;
+		const std::array<int, 6> order = OrderByScore(original, ranks);
+		std::array<int, 6> place {}; // 6 for the strongest original ability ... 1 for the weakest
+		for (size_t k = 0; k < 6; ++k) {
+			place[size_t(order[k])] = 6 - int(k);
+		}
+		const FifthEditionRules::Background* best = nullptr;
+		int bestFit = -1;
+		int bestPrimary = 0;
+		for (const auto& background : rules.backgrounds) {
+			int fit = 0;
+			int primary = 0;
+			bool valid = true;
+			for (int ability : background.abilities) {
+				if (ability < 0 || ability > 5) {
+					valid = false;
+					break;
+				}
+				fit += place[size_t(ability)];
+				primary += 6 - ranks[size_t(ability)];
+			}
+			if (!valid) continue;
+			if (fit > bestFit || (fit == bestFit && primary > bestPrimary)) {
+				best = &background;
+				bestFit = fit;
+				bestPrimary = primary;
+			}
+		}
+		if (!best) return false;
+		// +2 to the background's ability with the highest new base score, +1 to the next (ties by preference)
+		std::array<int, 3> abilities = best->abilities;
+		std::sort(abilities.begin(), abilities.end(), [&](int a, int b) {
+			if (base[size_t(a)] != base[size_t(b)]) return base[size_t(a)] > base[size_t(b)];
+			return ranks[size_t(a)] < ranks[size_t(b)];
+		});
+		const int cap = rules.abilityCap;
+		std::vector<std::array<int, 6>> tries;
+		std::array<int, 6> twoOne {};
+		twoOne[size_t(abilities[0])] = 2;
+		twoOne[size_t(abilities[1])] = 1;
+		tries.push_back(twoOne);
+		std::array<int, 6> oneTwo {};
+		oneTwo[size_t(abilities[1])] = 2;
+		oneTwo[size_t(abilities[0])] = 1;
+		tries.push_back(oneTwo);
+		std::array<int, 6> ones {};
+		for (int ability : abilities) {
+			ones[size_t(ability)] = 1;
+		}
+		tries.push_back(ones);
+		for (const auto& increases : tries) {
+			if (CheckBackgroundIncreases(*best, base, increases, cap, nullptr)) {
+				out.background = best->name;
+				out.increases = increases;
+				return true;
+			}
+		}
+		out.background = best->name;
+		out.increases = {};
+		return true;
+	}
 }
 }

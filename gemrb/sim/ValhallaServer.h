@@ -144,7 +144,8 @@ namespace Valhalla {
 		SaveFile = 33, // a chunk of a file of a savegame folder (the save channel)
 		SaveReady = 34, // the savegame folder is complete: its name, the master script, what to do
 		Session = 35, // the session's state: its phase, the party's seats, the saves to continue from (fork/VALHALLA.md, "A new game")
-		AbilityRoll = 36 // the seat's ability roll (CommandVerb::RollAbilities), to that seat
+		AbilityRoll = 36, // the seat's ability roll (CommandVerb::RollAbilities), to that seat
+		ImportConversion = 37 // the server's conversion of a seat's import (CommandVerb::ConvertImport), to that seat
 	};
 
 	/** What a session does (fork/VALHALLA.md, "A new game"). */
@@ -409,6 +410,7 @@ namespace Valhalla {
 		bool NewGameNow(const Command& cmd, std::string* why);
 		bool StartGameNow(std::string* why);
 		bool RollNow(const Command& cmd, std::string* why);
+		bool ConvertNow(const Command& cmd, std::string* why);
 		void SetupQueue();
 		void FlushSession();
 		bool CreateNow(uint8_t seat, const SessionCharGen::Description& description, std::string* why);
@@ -439,6 +441,9 @@ namespace Valhalla {
 		uint32_t sessionSerial = 0; // Session states sent so far
 		std::vector<std::vector<SessionCharGen::Roll>> rolls; // per seat
 		std::vector<uint32_t> rollSerial; // per seat: rolls made so far
+		// per seat: the newest conversion of an import (ConvertImport), which its CreateCharacter of cnv=1 must match
+		std::vector<std::unique_ptr<SessionCharGen::Conversion>> conversions;
+		std::vector<uint32_t> conversionSerial; // per seat: conversions answered so far
 		struct PendingCharacter {
 			uint8_t seat = 0;
 			SessionCharGen::Description description;
@@ -669,11 +674,19 @@ namespace Valhalla {
 		uint8_t partyMax = 0;
 		uint16_t owners = 0;
 		uint16_t pendingSeats = 0;
+		uint16_t convertedSeats = 0; // Session: the seats whose characters were converted (ConvertImport)
 		std::vector<std::string> saves;
 		// AbilityRoll: the roll's serial (serial), the scores, the exceptional strength and the total
 		std::array<uint8_t, 6> scores {};
 		uint8_t strExtra = 0;
 		uint16_t rollTotal = 0;
+		// ImportConversion: the serial (serial), 0 converted / 1 needs none / 2 refused (kind), the file's name, then
+		// for a conversion its race (racetext row), kit, final scores (scores), exceptional strength (strExtra), the
+		// background choice and the preview's text (text; a refusal's reason)
+		std::string importName;
+		std::string race;
+		uint16_t kit = 0;
+		std::string background;
 	};
 
 	/** Decodes one event; false if it is malformed or of an unknown type. */

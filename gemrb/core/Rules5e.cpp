@@ -234,6 +234,21 @@ static void LoadGrantRules(FifthEditionRules& rules)
 	}
 }
 
+// 5ecomp.2da (rows: companions' script names; OPTION): the choices companions make by themselves
+static void LoadCompanionRules(FifthEditionRules& rules)
+{
+	AutoTable table = gamedata->LoadTable("5ecomp", true);
+	if (!table) return;
+	const auto col = table->GetColumnIndex("OPTION");
+	if (col == TableMgr::npos) return;
+	for (TableMgr::index_t row = 0; row < table->GetRowCount(); ++row) {
+		const std::string& name = table->GetRowName(row);
+		const std::string option = table->QueryField(row, col);
+		if (name.empty() || name.size() >= sizeof(ieVariable) || option.empty() || option.size() > 8 || option == "*") continue;
+		rules.companionOptions.emplace_back(ieVariable(name), ResRef(option));
+	}
+}
+
 // 5epicks.2da (rows: choice groups; CLASS, KIT, then the count at each class level) and 5echoice.2da (rows: the
 // options; GROUP, HOW, LEVEL, ONKILL): class features chosen on the level-up screen
 static void LoadChoiceRules(FifthEditionRules& rules)
@@ -848,6 +863,7 @@ FifthEditionRules FifthEditionRules::Load()
 	LoadPoolRules(rules);
 	LoadGrantRules(rules);
 	LoadChoiceRules(rules);
+	LoadCompanionRules(rules);
 	LoadCharacterRules(rules);
 	LoadSpellRules(rules);
 
@@ -999,6 +1015,12 @@ int FifthEditionRules::DualClassLevelForXP(const std::vector<int>& xpTable, int 
 		++level;
 	}
 	return level;
+}
+
+bool FifthEditionRules::WizardSchoolLater() const
+{
+	constexpr ieDword MageClass = 1; // CLASS.IDS MAGE
+	return std::any_of(choiceGroups.begin(), choiceGroups.end(), [](const ChoiceGroup& group) { return group.classID == MageClass && !group.raceID; });
 }
 
 bool FifthEditionRules::IgnoresXPCap() const

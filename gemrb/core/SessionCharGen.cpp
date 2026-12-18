@@ -17,6 +17,7 @@
 #include "CommandVerbs.h"
 #include "DisplayMessage.h"
 #include "Effect.h"
+#include "EffectQueue.h"
 #include "Game.h"
 #include "GameData.h"
 #include "Interface.h"
@@ -100,6 +101,9 @@ namespace SessionCharGen {
 			for (TableMgr::index_t i = 0; i < classes.Rows(); ++i) {
 				if (clsrcreq.Int(classes.RowName(i), c.raceName) == 2) school = 5;
 			}
+			// 5e: the school is the Arcane Tradition chosen at level 3 (GUICG2 skips the gnome's illusionist)
+			const bool schoolLater = Rules().WizardSchoolLater();
+			if (schoolLater) school = 0;
 			Table kitlist("kitlist");
 			const bool multiRow = IsMultiRow(d.classRow);
 			if (d.kit < 0 || (d.kit && (multiRow || !kitlist.HasRow(std::to_string(d.kit))))) return Fail(why, "no such kit");
@@ -108,6 +112,8 @@ namespace SessionCharGen {
 				// GUICG22.KitPress
 				school = d.classRow == "MAGE" && d.kit ? d.kit - 21 : 0;
 				if (d.classRow == "MAGE" && d.kit && (school <= 0 || TableMgr::index_t(school) >= magesch.Rows())) return Fail(why, "no such mage school");
+				// GUICG22 offers no specialist (schools 1-8) when the school comes at level 3
+				if (schoolLater && d.classRow == "MAGE" && school >= 1 && school <= 8) return Fail(why, "wizard schools are chosen at level 3");
 			}
 			c.school = school;
 			c.kitIndex = d.kit;
@@ -493,16 +499,16 @@ namespace SessionCharGen {
 		return sex == o.sex && race == o.race && classRow == o.classRow && kit == o.kit && alignment == o.alignment && abilities == o.abilities &&
 			strExtra == o.strExtra && hatedRace == o.hatedRace && skills == o.skills && profs == o.profs && wizardSpells == o.wizardSpells &&
 			priestSpells == o.priestSpells && colors == o.colors && portraitLarge == o.portraitLarge && portraitSmall == o.portraitSmall &&
-			sound == o.sound && name == o.name && bio == o.bio && importFrom == o.importFrom && background == o.background;
+			sound == o.sound && name == o.name && bio == o.bio && importFrom == o.importFrom && background == o.background && converted == o.converted;
 	}
 
 	// --- the wire form ----------------------------------------------------------------------------
 
 	std::string Encode(const Description& d)
 	{
-		std::string out = fmt::format("v={}\nimp={}\nsex={}\nrace={}\nclass={}\nkit={}\nalign={}\nab={},{},{},{},{},{}\nstrx={}\nhate={}\nbg={}\n", DescriptionVersion, d.importFrom, d.sex,
+		std::string out = fmt::format("v={}\nimp={}\nsex={}\nrace={}\nclass={}\nkit={}\nalign={}\nab={},{},{},{},{},{}\nstrx={}\nhate={}\nbg={}\ncnv={}\n", DescriptionVersion, d.importFrom, d.sex,
 					      d.race, d.classRow, d.kit, d.alignment, d.abilities[0], d.abilities[1], d.abilities[2], d.abilities[3], d.abilities[4],
-					      d.abilities[5], d.strExtra, d.hatedRace, Chargen5e::EncodeChoice(d.background));
+					      d.abilities[5], d.strExtra, d.hatedRace, Chargen5e::EncodeChoice(d.background), d.converted ? 1 : 0);
 		std::string list;
 		for (const auto& skill : d.skills) {
 			if (!list.empty()) list += ',';
@@ -528,7 +534,7 @@ namespace SessionCharGen {
 	{
 		out = Description();
 		if (text.size() > MaxCharacterDescription) return Fail(why, "the description is too long");
-		static const std::vector<std::string> keys { "v", "imp", "sex", "race", "class", "kit", "align", "ab", "strx", "hate", "bg", "sk", "pf", "ws", "ps", "col", "pl", "ps2", "snd", "name", "bio" };
+		static const std::vector<std::string> keys { "v", "imp", "sex", "race", "class", "kit", "align", "ab", "strx", "hate", "bg", "cnv", "sk", "pf", "ws", "ps", "col", "pl", "ps2", "snd", "name", "bio" };
 		size_t at = 0;
 		for (const std::string& key : keys) {
 			if (text.compare(at, key.size() + 1, key + "=") != 0) return Fail(why, "expected " + key);
@@ -580,6 +586,9 @@ namespace SessionCharGen {
 				out.hatedRace = int(n);
 			} else if (key == "bg") {
 				if (!Chargen5e::ParseChoice(value, out.background, why)) return false;
+			} else if (key == "cnv") {
+				if (!ParseInt(value, 0, 1, n)) return Fail(why, "bad conversion flag");
+				out.converted = n != 0;
 			} else if (key == "sk") {
 				for (const std::string& part : Split(value, ',')) {
 					const size_t colon = part.find(':');
@@ -761,8 +770,10 @@ namespace SessionCharGen {
 		return Chargen5e::CheckRecord(file.record, Rules(), file.race, file.classRow, file.kit, file.abilities, file.strExtra, why);
 	}
 
-	bool Validate(const Description& d, const Campaign& campaign, const std::vector<Roll>& rolls, std::string* why, const std::map<std::string, std::vector<uint8_t>>* uploads)
+	bool Validate(const Description& d, const Campaign& campaign, const std::vector<Roll>& rolls, std::string* why, const std::map<std::string, std::vector<uint8_t>>* uploads,
+		      const Conversion* conversion)
 	{
+		if (d.converted && d.importFrom.empty()) return Fail(why, "only an import is converted");
 		if (!ValidateIdentity(d, campaign, why)) return false;
 		Character c;
 		if (!Derive(d, campaign, c, why)) return false;
@@ -794,12 +805,27 @@ namespace SessionCharGen {
 			}
 			Description file;
 			if (!ReadCharacterFile(d.importFrom, file, why, sent)) return false;
-			if (file.sex != d.sex || file.race != d.race || file.classRow != d.classRow || file.kit != d.kit || file.alignment != d.alignment) {
-				return Fail(why, "not the imported character's sex, race, class, kit or alignment");
+			if (d.converted) {
+				// the server's own conversion of this file for the seat (ConvertImport): never the client's scores
+				const auto lower = [](std::string text) {
+					std::transform(text.begin(), text.end(), text.begin(), [](char ch) { return char(std::tolower(uint8_t(ch))); });
+					return text;
+				};
+				if (!conversion || lower(conversion->importFrom) != lower(d.importFrom)) return Fail(why, "this character was not converted for you; import it again");
+				const Description& c = conversion->identity;
+				if (file.sex != d.sex || file.classRow != d.classRow || file.alignment != d.alignment || c.race != d.race || c.kit != d.kit) {
+					return Fail(why, "not the converted character's sex, race, class, kit or alignment");
+				}
+				if (c.abilities != d.abilities || c.strExtra != d.strExtra) return Fail(why, "not the converted character's ability scores");
+				if (!(c.background == d.background)) return Fail(why, "not the converted character's background");
+			} else {
+				if (file.sex != d.sex || file.race != d.race || file.classRow != d.classRow || file.kit != d.kit || file.alignment != d.alignment) {
+					return Fail(why, "not the imported character's sex, race, class, kit or alignment");
+				}
+				if (file.abilities != d.abilities || file.strExtra != d.strExtra) return Fail(why, "not the imported character's ability scores");
+				if (Rules().loaded && !ValidateImport5e(file, why)) return false;
+				if (!(file.background == d.background)) return Fail(why, "not the imported character's background");
 			}
-			if (file.abilities != d.abilities || file.strExtra != d.strExtra) return Fail(why, "not the imported character's ability scores");
-			if (Rules().loaded && !ValidateImport5e(file, why)) return false;
-			if (!(file.background == d.background)) return Fail(why, "not the imported character's background");
 		}
 
 		// GUICG15: a hated race of the class's table
@@ -1490,6 +1516,8 @@ namespace SessionCharGen {
 		if (!d.background.background.empty()) {
 			if (const FifthEditionRules::Background* background = Rules().GetBackground(d.background.background)) Chargen5e::ApplyBackground(*actor, *background);
 		}
+		// an import converted to this game's rules says so on its record and in the lobby
+		if (d.converted) MarkConverted(*actor);
 		// CustomizeChar: the name, GemRB.FillPlayerInfo, the biography
 		actor->SetName(StringFromUtf8(d.name.c_str()), 0);
 		actor->SetMCFlag(MC_EXPORTABLE, BitOp::OR);
@@ -1860,6 +1888,7 @@ namespace SessionCharGen {
 		// ImportFile.py in a session: the imported file
 		d.importFrom = token("ValhallaImport");
 		if (!d.importFrom.empty() && !ValidImportName(d.importFrom)) return Fail(why, "bad character file name");
+		d.converted = !d.importFrom.empty() && token("ValhallaConverted") == "1";
 		return true;
 	}
 
@@ -2017,6 +2046,208 @@ namespace SessionCharGen {
 		if (!d.sound.empty()) steps.Sound(d.sound);
 		// the background goes with the description (Describe reads the token back)
 		core->GetTokenDictionary()["Background5e"] = StringFromUtf8(Chargen5e::EncodeChoice(d.background).c_str());
+		return true;
+	}
+
+	// --- converting an import (docs/import-conversion.md in the mod) ----------------------------------------
+
+	void MarkConverted(Actor& actor)
+	{
+		static EffectRef marker = { "Protection:Spell", -1 };
+		if (IsConverted(actor)) return;
+		// permanent (kept after death, like the mod's markers); its resource differs from the source, or the opcode
+		// would take it for the spell it protects from and drop it
+		std::unique_ptr<Effect> fx = EffectQueue::CreateEffect(marker, 0, 0, FX_DURATION_INSTANT_PERMANENT_AFTER_BONUSES);
+		if (!fx) return;
+		fx->Resource = ResRef("B5CONVRX");
+		fx->SourceRef = ResRef(ConvertedMarker);
+		core->ApplyEffect(std::move(fx), &actor, &actor);
+	}
+
+	bool IsConverted(const Actor& actor)
+	{
+		return actor.fxqueue.HasSource(ResRef(ConvertedMarker)) != nullptr;
+	}
+
+	bool NeedsConversion(const Description& file, std::string* why)
+	{
+		if (!Rules().loaded) return false;
+		std::string reason;
+		if (ValidateImport5e(file, &reason)) return false;
+		if (why) *why = reason;
+		return true;
+	}
+
+	namespace {
+		// a race character creation offers (GUICG8: the first seven, and the species of 5erace.2da)
+		bool OfferedRace(const std::string& race)
+		{
+			Table races("racetext");
+			if (!races || !races.HasRow(race)) return false;
+			const long id = races.Int(race, "ID");
+			return (id >= 1 && id <= 7) || Rules().species.count(ieDword(id)) > 0;
+		}
+
+		// the nearest race chargen offers; the human when nothing is nearer
+		std::string MapRace(const std::string& race)
+		{
+			if (OfferedRace(race)) return race;
+			static const std::map<std::string, std::vector<std::string>> nearest {
+				{ "HALF_ELF", { "ELF", "HUMAN" } },
+				{ "HALFORC", { "HUMAN" } },
+				{ "HALF_ORC", { "HALFORC", "HUMAN" } },
+				{ "GOLIATH", { "HALFORC", "HUMAN" } },
+				{ "GNOME", { "HALFLING", "HUMAN" } },
+				{ "DWARF", { "HUMAN" } },
+				{ "HALFLING", { "GNOME", "HUMAN" } },
+				{ "ELF", { "HALF_ELF", "HUMAN" } },
+			};
+			const auto at = nearest.find(race);
+			if (at != nearest.end()) {
+				for (const std::string& other : at->second) {
+					if (OfferedRace(other)) return other;
+				}
+			}
+			return "HUMAN";
+		}
+
+		const char* const AbilityNames[6] = { "STR", "DEX", "CON", "INT", "WIS", "CHA" };
+
+		std::string Scores(const std::array<int, 6>& scores)
+		{
+			return fmt::format("{} {} {} {} {} {}", scores[0], scores[1], scores[2], scores[3], scores[4], scores[5]);
+		}
+	}
+
+	bool ConvertImport(const Description& file, const Campaign& campaign, Conversion& out, std::string* why)
+	{
+		out = Conversion();
+		if (!Rules().loaded) return Fail(why, "only a 5e game converts characters");
+		const FifthEditionRules& rules = Rules();
+		out.importFrom = file.importFrom;
+		out.original = file.abilities;
+		out.fromRace = file.race;
+		out.fromKit = file.kit;
+		out.method = Clamp(rules.abilityScoreMethod, 0, 2);
+		// 1. the old rules stripped: a 5e character's scores before its background, else the 2e racial adjustments off
+		std::string notes;
+		if (file.recordFound > 0 && file.record.scores == file.abilities && file.record.race == file.race) {
+			for (size_t i = 0; i < 6; ++i) {
+				out.stripped[i] = file.record.scores[i] - file.record.background.increases[i];
+			}
+			notes += "Its scores are taken before its old background.\n";
+		} else {
+			const std::array<int, 6> adjust = Chargen5e::RacialAdjustments2e(file.race);
+			std::string changed;
+			for (size_t i = 0; i < 6; ++i) {
+				out.stripped[i] = Clamp(file.abilities[i] - adjust[i], 3, 25);
+				if (adjust[i]) changed += fmt::format("{}{:+d} {}", changed.empty() ? "" : ", ", -adjust[i], AbilityNames[i]);
+			}
+			if (!changed.empty()) notes += "The old racial adjustments are removed: " + changed + ".\n";
+		}
+
+		// 2. the identity: the race to one chargen offers, a specialist's kit when schools come at level 3
+		Description& d = out.identity;
+		d = file;
+		d.recordFound = 0;
+		d.record = Chargen5e::Record();
+		d.recordError.clear();
+		d.converted = true;
+		d.race = MapRace(file.race);
+		if (rules.WizardSchoolLater() && d.classRow == "MAGE" && d.kit - 21 >= 1 && d.kit - 21 <= 8) d.kit = 0;
+		// a kit or race the class may not take here falls back to none, then to the human
+		const auto identityOk = [&](Description& candidate, Limits& limits) {
+			std::string ignored;
+			if (!AbilityLimits(candidate.race, candidate.classRow, candidate.kit, limits, &ignored)) return false;
+			Description probe = candidate;
+			probe.background = Chargen5e::Choice();
+			for (size_t i = 0; i < 6; ++i) {
+				probe.abilities[i] = std::max(limits.min[i], std::min(12, limits.max[i]));
+			}
+			probe.strExtra = 0;
+			return ValidateIdentity(probe, campaign, &ignored);
+		};
+		Limits limits;
+		if (!identityOk(d, limits)) {
+			d.kit = 0;
+			if (!identityOk(d, limits)) {
+				d.race = "HUMAN";
+				if (!identityOk(d, limits)) return Fail(why, "this character's class cannot be made in this game");
+			}
+		}
+		Chargen5e::ScoreBounds bounds;
+		bounds.min = limits.min;
+		bounds.max = limits.max;
+
+		// 3. the scores by the host's method
+		const std::array<int, 6> ranks = Chargen5e::PreferenceRanks(d.classRow, d.race);
+		std::array<int, 6> base {};
+		int strExtra = 0;
+		const Chargen5e::Method method = Chargen5e::Method(out.method);
+		if (method == Chargen5e::Method::Rolled) {
+			// the best of ConversionRolls rolls of the simulation's dice, the largest to the largest
+			bool found = false;
+			int best = 0;
+			for (int n = 0; n < ConversionRolls; ++n) {
+				const Roll roll = RollAbilities(limits);
+				++out.rolls;
+				const std::array<int, 6> assigned = Chargen5e::AssignRoll(roll.scores, out.stripped, ranks);
+				if (!bounds.Inside(assigned)) {
+					if (!found && n == ConversionRolls - 1) {
+						base = roll.scores; // none fits when redistributed: the last roll as it fell
+						strExtra = roll.scores[0] == 18 ? roll.strExtra : 0;
+						found = true;
+					}
+					continue;
+				}
+				const int distance = Chargen5e::Distance(assigned, out.stripped);
+				if (found && distance >= best) continue;
+				found = true;
+				best = distance;
+				base = assigned;
+				strExtra = assigned[0] == 18 ? roll.strExtra : 0;
+			}
+			if (!limits.strExtra) strExtra = 0;
+		} else if (!Chargen5e::MapToMethod(method, out.stripped, ranks, bounds, base)) {
+			return Fail(why, "no build of the host's method fits this character's class");
+		}
+
+		// 4. the background that fits best
+		Chargen5e::Choice background;
+		if (Chargen5e::BestBackground(rules, out.stripped, base, ranks, background))
+			d.background = background;
+		else
+			d.background = Chargen5e::Choice();
+		for (size_t i = 0; i < 6; ++i) {
+			d.abilities[i] = base[i] + d.background.increases[i];
+		}
+		d.strExtra = strExtra;
+		std::string checked;
+		if (!ValidateIdentity(d, campaign, &checked)) return Fail(why, "the converted character breaks the rules: " + checked);
+
+		// 5. what changed, for the preview
+		static const char* const methods[3] = { "rolled (the best of 30 rolls)", "point buy", "the standard array" };
+		std::string summary = "This character was made elsewhere, so it is converted to this game's rules: level 1, the class's starting equipment.\n";
+		summary += fmt::format("STR DEX CON INT WIS CHA: {} -> {}{}\n", Scores(out.original), Scores(d.abilities), strExtra ? fmt::format(" (18/{:02d})", strExtra % 100) : "");
+		summary += notes;
+		summary += fmt::format("Scores by the host's method: {}.\n", methods[out.method]);
+		if (!d.background.background.empty()) {
+			std::string increases;
+			for (size_t i = 0; i < 6; ++i) {
+				if (d.background.increases[i]) increases += fmt::format("{}+{} {}", increases.empty() ? "" : ", ", d.background.increases[i], AbilityNames[i]);
+			}
+			summary += fmt::format("Background: {} ({}).\n", d.background.background, increases);
+		}
+		if (d.race != file.race) summary += fmt::format("Race: {} -> {}.\n", file.race, d.race);
+		if (d.kit != file.kit) summary += "The kit is dropped" + std::string(d.classRow == "MAGE" ? ": the school comes at level 3.\n" : ".\n");
+		if (summary.size() > MaxConversionSummary) {
+			size_t keep = MaxConversionSummary;
+			while (keep > 0 && (uint8_t(summary[keep]) & 0xC0) == 0x80) {
+				--keep;
+			}
+			summary.resize(keep);
+		}
+		out.summary = summary;
 		return true;
 	}
 }

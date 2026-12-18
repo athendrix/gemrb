@@ -15,6 +15,7 @@
 #include "Map.h"
 #include "Rules5e.h"
 #include "SessionAssets.h"
+#include "SessionCharGen.h"
 #include "SessionLevelUp.h"
 #include "Spellbook.h"
 #include "TileMap.h"
@@ -459,6 +460,7 @@ namespace {
 			case CommandVerb::RollAbilities:
 			case CommandVerb::StartGame:
 			case CommandVerb::CharacterAsset:
+			case CommandVerb::ConvertImport:
 				return CheckSessionCommand(cmd, reason);
 			case CommandVerb::AssignSeat:
 				// the host hands party members to the seats; a leaving seat's go back (the session's own)
@@ -587,6 +589,7 @@ bool IsSessionVerb(CommandVerb verb)
 		case CommandVerb::RollAbilities:
 		case CommandVerb::StartGame:
 		case CommandVerb::CharacterAsset:
+		case CommandVerb::ConvertImport:
 			return true;
 		default:
 			return false;
@@ -643,6 +646,12 @@ bool CheckSessionCommand(const Command& cmd, std::string* reason)
 			if (!noObjects || cmd.ints[0] || cmd.ints[1] || cmd.ints[2] || cmd.ints[3] || cmd.text.empty() ||
 			    cmd.text.size() > MaxCharacterDescription || cmd.text.find('\0') != std::string::npos) {
 				return Refuse(reason, "character description");
+			}
+			return true;
+		case CommandVerb::ConvertImport:
+			// an import name (SessionCharGen::ValidImportName): the server reads its own copy or the seat's upload
+			if (!noObjects || cmd.ints[0] || cmd.ints[1] || cmd.ints[2] || cmd.ints[3] || !SessionCharGen::ValidImportName(cmd.text)) {
+				return Refuse(reason, "import name");
 			}
 			return true;
 		case CommandVerb::CharacterAsset:

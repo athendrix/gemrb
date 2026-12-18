@@ -404,6 +404,7 @@ namespace Valhalla {
 						if (!r.Text(name, true) || name.empty() || name.size() > MaxSaveFolderName) return false;
 						event.saves.push_back(std::move(name));
 					}
+					if (!r.U16(event.convertedSeats)) return false;
 					break;
 				}
 			case EventType::AbilityRoll:
@@ -413,6 +414,18 @@ namespace Valhalla {
 				}
 				if (!r.U8(event.strExtra) || !r.U16(event.rollTotal)) return false;
 				break;
+			case EventType::ImportConversion:
+				{
+					if (!r.U32(event.serial) || !r.U8(event.kind) || event.kind > 2) return false;
+					if (!r.Text(event.importName, true) || event.importName.size() > 8 || !r.Text(event.race, true) || event.race.size() > 32) return false;
+					if (!r.U16(event.kit)) return false;
+					for (uint8_t& score : event.scores) {
+						if (!r.U8(score) || score > 25) return false;
+					}
+					if (!r.U8(event.strExtra) || event.strExtra > 100 || !r.Text(event.background, true) || event.background.size() > 64) return false;
+					if (!r.Text(event.text) || event.text.size() > 600) return false;
+					break;
+				}
 			default:
 				return false;
 		}

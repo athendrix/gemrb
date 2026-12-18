@@ -383,6 +383,9 @@ struct GEM_EXPORT FifthEditionRules {
 	std::map<ieDword, KitRules> kits; // by kitlist.2da row index
 	std::vector<PoolRules> pools;
 	std::vector<Grant> grants;
+	/** 5ecomp.2da (rows: companions' script names, OPTION): the option a companion takes when it has none of the
+	 * option's group (Divine Order, Primal Order); player characters choose on the level-up screen. */
+	std::vector<std::pair<ieVariable, ResRef>> companionOptions;
 	std::vector<ChoiceGroup> choiceGroups;
 	std::vector<ChoiceOption> choiceOptions;
 	const ChoiceOption* GetChoice(const ResRef& option) const;
@@ -470,6 +473,9 @@ struct GEM_EXPORT FifthEditionRules {
 	int DualClassLevelForXP(const std::vector<int>& xpTable, int oldLevel, int currentLevel, int xp) const;
 	/** CHARACTER_LEVEL_CAP 0 (uncapped) also lifts XPCAP.2DA, which would stop such characters early. */
 	bool IgnoresXPCap() const;
+	/** A wizard's school is a level-up choice (a 5epicks.2da group of the mage class): no specialist kits or
+	 * gnome illusionists at character creation. */
+	bool WizardSchoolLater() const;
 
 	/** A level's hit points without rolling: the maximum, or the 5e average (die / 2 + 1 per die). */
 	static int LevelHitPoints(const HitDie& die, bool maximum);

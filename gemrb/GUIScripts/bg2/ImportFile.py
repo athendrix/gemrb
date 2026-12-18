@@ -45,15 +45,50 @@ def OnLoad():
 	return
 
 def SelectPress():
+	global Conversion, ConversionWaiting
+	Conversion = None
+	ConversionWaiting = None
 	DoneButton = ImportWindow.GetControl(0)
+	DoneButton.SetText (2610)
 	DoneButton.SetDisabled(False)
 	return
+
+# ValhallaStart's timer: the server's answer to SessionConvertImport
+def ConversionArrived ():
+	global ConversionWaiting, Conversion
+
+	if ConversionWaiting is None or not ImportWindow or not Conversion:
+		return
+	Info = GemRB.GetSessionInfo ()
+	if Info is None or Info["ConversionSerial"] <= ConversionWaiting:
+		return
+	ConversionWaiting = None
+	Text = ImportWindow.GetControl (4)
+	Done = ImportWindow.GetControl (0)
+	if Info["ConversionKind"] == 1: # a pre-generated character of this game: as it is
+		FileName, Slot = Conversion
+		Conversion = None
+		SessionImport (FileName, Slot, -1)
+		return
+	if Info["ConversionKind"] != 0 or Info["ConversionFile"].lower () != Conversion[0].lower ():
+		Conversion = None
+		Text.SetText ("The host cannot take this character: " + Info["ConversionText"])
+		Done.SetDisabled (True)
+		return
+	# the preview: accept (Done) or cancel
+	Text.SetText (Info["ConversionText"] + "\nAccept to make this character, or Cancel.")
+	Done.SetText ("Accept")
+	Done.SetDisabled (False)
 
 def DonePress():
 	FileName = TextAreaControl.QueryText()
 	Slot = GemRB.GetVar("Slot")
 	import ValhallaStart
 	if ValhallaStart.InSessionCharGen ():
+		if Conversion and ConversionWaiting is None:
+			# the preview was on show: accepted
+			SessionImport (Conversion[0], Conversion[1], 1)
+			return
 		if FileName == OwnFile:
 			PickOwnFile (Slot)
 			return
@@ -79,6 +114,14 @@ def DonePress():
 	return
 	
 def CancelPress():
+	global Conversion, ConversionWaiting
+	if Conversion:
+		# back from the preview to the list
+		Conversion = None
+		ConversionWaiting = None
+		ImportWindow.GetControl (0).SetText (2610)
+		ImportWindow.GetControl (4).SetText (10963)
+		return
 	if ImportWindow:
 		ImportWindow.Close ()
 	GemRB.SetNextScript("CharGen")
@@ -88,11 +131,32 @@ def CancelPress():
 # and abilities of a new character at the campaign's start (its experience, items and gold stay
 # behind); the player then chooses its skills, proficiencies and spells as for a new character,
 # and the server checks the result against its own copy of the file
-def SessionImport (FileName, Slot):
+#
+# a 5e game converts a character made elsewhere (docs/import-conversion.md in the mod): the server
+# makes it (SessionConvertImport) and this window shows what changed; the player accepts or cancels
+ConversionWaiting = None # the ConversionSerial the answer will exceed
+Conversion = None # (FileName, Slot) of a preview on show
+
+def SessionImport (FileName, Slot, Converted = 0):
+	global ConversionWaiting, Conversion
+
+	if not Converted and GemRB.LoadTable ("5erules", True, True):
+		Text = ImportWindow.GetControl (4)
+		try:
+			ConversionWaiting = GemRB.SessionConvertImport (FileName)
+		except RuntimeError as e:
+			Text.SetText (str (e))
+			return
+		Conversion = (FileName, Slot)
+		Text.SetText ("Checking the character with the host...")
+		ImportWindow.GetControl (0).SetDisabled (True)
+		import ValhallaStart
+		ValhallaStart.StartPolling ()
+		return
 	Info = GemRB.GetSessionInfo ()
 	ToB = 1 if Info and Info["Campaign"] == 2 else 0
 	try:
-		Found = GemRB.SessionImportCharacter (Slot, FileName, ToB)
+		Found = GemRB.SessionImportCharacter (Slot, FileName, ToB, 1 if Converted > 0 else 0)
 	except RuntimeError as e:
 		ImportWindow.GetControl (4).SetText (str (e))
 		return

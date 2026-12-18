@@ -12,6 +12,7 @@ from ie_stats import *
 from GUIDefines import *
 
 import CharGenCommon
+import Rules5e
 
 KitWindow = 0
 TextAreaControl = 0
@@ -26,6 +27,7 @@ Init = 0
 MyChar = 0
 KitSelected = 0 #store clicked kit on redraw as number within RowCount
 ClassRaceTable = GemRB.LoadTable ("clsrcreq", False, True)
+SchoolLater = False # 5e: the school is chosen at level 3, no specialist kits here
 
 def OnLoad():
 	global KitWindow, TextAreaControl, DoneButton
@@ -42,6 +44,8 @@ def OnLoad():
 	KitTable = GemRB.LoadTable(KitTableName,1)
 
 	SchoolList = GemRB.LoadTable("magesch")
+	global SchoolLater
+	SchoolLater = Rules5e.WizardSchoolLater ()
 
 	#there is a specialist mage window, but it is easier to use
 	#the class kit window for both
@@ -144,7 +148,9 @@ def RedrawKits():
 						Button.SetState(IE_GUI_BUTTON_SELECTED)
 						KitSelected = i+TopIndex
 						Init=0
-				if KitIndex != "*" and RaceAllowsKit (KitName):
+				if KitIndex != "*" and SchoolLater and 0 < KitIndex - 21 <= 8:
+					pass # a specialist: the Arcane Tradition comes at level 3
+				elif KitIndex != "*" and RaceAllowsKit (KitName):
 					EnabledButtons.append (KitIndex - 21)
 			else:
 				if KitIndex and KitIndex != "*":

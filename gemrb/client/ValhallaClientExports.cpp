@@ -211,7 +211,8 @@ public:
 	bool TakeSessionEvent(const uint8_t* data, size_t size)
 	{
 		const uint8_t type = size ? data[0] : 0;
-		if (type != uint8_t(Valhalla::EventType::Session) && type != uint8_t(Valhalla::EventType::AbilityRoll) && type != uint8_t(Valhalla::EventType::CommandRejected)) {
+		if (type != uint8_t(Valhalla::EventType::Session) && type != uint8_t(Valhalla::EventType::AbilityRoll) && type != uint8_t(Valhalla::EventType::CommandRejected) &&
+		    type != uint8_t(Valhalla::EventType::ImportConversion)) {
 			return false;
 		}
 		Valhalla::EventData event;
@@ -225,6 +226,7 @@ public:
 			session.partyMax = event.partyMax;
 			session.owners = event.owners;
 			session.pendingSeats = event.pendingSeats;
+			session.convertedSeats = event.convertedSeats;
 			session.serial = event.serial;
 			session.saves = std::move(event.saves);
 			return true;
@@ -236,6 +238,20 @@ public:
 			}
 			session.rollStrExtra = event.strExtra;
 			session.rollTotal = event.rollTotal;
+			return true;
+		}
+		if (event.type == Valhalla::EventType::ImportConversion) {
+			session.conversionKind = event.kind;
+			session.conversionFile = event.importName;
+			session.conversionRace = event.race;
+			session.conversionKit = event.kit;
+			for (size_t i = 0; i < 6; ++i) {
+				session.conversionScores[i] = event.scores[i];
+			}
+			session.conversionStrExtra = event.strExtra;
+			session.conversionBackground = event.background;
+			session.conversionText = event.text;
+			session.conversionSerial = event.serial; // last: the GUI polls for it
 			return true;
 		}
 		// a refusal: the start screen shows it, the world counts it as before

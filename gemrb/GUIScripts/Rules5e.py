@@ -40,6 +40,18 @@ def ClassValue (className, column):
 		return "*"
 	return str(table.GetValue (className, column, GTV_STR))
 
+def WizardSchoolLater ():
+	"""A wizard's school is a level-up choice (a 5epicks.2da group of the MAGE class, the Arcane
+	Tradition at 3): character creation offers no specialist kits (rules-spec decision 2026-12-18)."""
+
+	table = GemRB.LoadTable ("5epicks", True, True)
+	if not table:
+		return False
+	for row in range (table.GetRowCount ()):
+		if str(table.GetValue (row, "CLASS", GTV_STR)) == "MAGE":
+			return True
+	return False
+
 def NoSpecialistSlot ():
 	return Switch ("NO_SPECIALIST_SLOT") != 0
 

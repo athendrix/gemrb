@@ -941,7 +941,16 @@ TEST_F(Bg5eRealDataTest, TheCharacterCreationTablesLoad)
 	int raceSymbols = core->LoadSymbol("race");
 	ASSERT_GE(raceSymbols, 0);
 	EXPECT_EQ(core->GetSymbol(raceSymbols)->GetValue("GOLIATH"), 8);
-	EXPECT_EQ(rules.RaceScale(8), 115);
+	EXPECT_EQ(rules.RaceScale(8), 150);
+	// 2026-12-18: new wizards pick a school at level 3, and companions get a Divine or Primal Order of their own
+	EXPECT_TRUE(rules.WizardSchoolLater());
+	ASSERT_GE(rules.companionOptions.size(), 10u);
+	for (const auto& entry : rules.companionOptions) {
+		EXPECT_NE(rules.GetChoice(entry.second), nullptr) << entry.first.c_str() << " " << entry.second.c_str();
+	}
+	const auto anomen = std::find_if(rules.companionOptions.begin(), rules.companionOptions.end(), [](const auto& entry) { return entry.first == "ANOMEN"; });
+	ASSERT_NE(anomen, rules.companionOptions.end());
+	EXPECT_EQ(anomen->second, ResRef("B5CDPRT"));
 	EXPECT_EQ(rules.RaceScale(1), 100);
 	ASSERT_NE(rules.GetChoiceGroup("ANCESTRY"), nullptr);
 	EXPECT_EQ(rules.GetChoiceGroup("ANCESTRY")->raceID, 8u);
@@ -1214,6 +1223,177 @@ TEST_F(Bg5eRealDataTest, PreGeneratedCharactersAreCheckedOnImport)
 	EXPECT_TRUE(method(before.abilityScores));
 	EXPECT_EQ(game->options5e, before);
 }
+// characters made elsewhere are converted, not refused (docs/import-conversion.md in the mod): level 1, the 2e racial
+// adjustments off, the host's method, the species, the best background, starting gear, preview and the marker
+TEST_F(Bg5eRealDataTest, ImportedCharactersAreConverted)
+{
+	// a high-level 2e export: an elf fighter/mage of 3 000 000 XP, levels 14/14, 18/76 STR, 50 000 gold
+	const Actor* protagonist = game->GetPC(0, false);
+	std::unique_ptr<Actor> fresh(gamedata->GetCreature(ResRef("charbase")));
+	ASSERT_NE(fresh, nullptr);
+	Actor* pc = fresh.get();
+	if (!pc->PCStats) pc->CreateStats();
+	static const std::array<unsigned int, 6> stats { IE_STR, IE_DEX, IE_CON, IE_INT, IE_WIS, IE_CHR };
+	const std::array<int, 6> old { 18, 18, 15, 17, 10, 12 }; // with the elf's +1 DEX, -1 CON
+	for (size_t i = 0; i < 6; ++i) pc->SetBase(stats[i], ieDword(old[i]));
+	pc->SetBase(IE_STREXTRA, 76);
+	pc->SetBase(IE_RACE, 2); // ELF
+	pc->SetBase(IE_SEX, protagonist->GetBase(IE_SEX));
+	pc->SetBase(IE_ALIGNMENT, 0x22); // true neutral: any class
+	pc->SetBase(IE_CLASS, 7); // FIGHTER_MAGE
+	pc->SetBase(IE_KIT, 0x4000);
+	pc->SetBase(IE_LEVEL, 14);
+	pc->SetBase(IE_LEVEL2, 14);
+	pc->SetBase(IE_XP, 3000000);
+	pc->SetBase(IE_GOLD, 50000);
+	pc->SetBase(IE_MC_FLAGS, 0);
+	auto chrBytes = [pc]() {
+		std::vector<uint8_t> bytes;
+		auto writer = GetImporter<ActorMgr>(IE_CRE_CLASS_ID);
+		if (!writer) return bytes;
+		const char* tmp = getenv("TMPDIR");
+		const path_t dir = PathJoin(tmp && *tmp ? tmp : "/tmp", fmt::format("bg5e-convert-{}", getpid()));
+		if (!MakeDirectories(dir)) return bytes;
+		FileStream out;
+		if (!out.Create(dir, "B5CONV", IE_CHR_CLASS_ID) || writer->PutActor(&out, pc, true) < 0) return bytes;
+		out.Close();
+		const path_t file = PathJoin(dir, "B5CONV.chr");
+		{
+			std::ifstream in(file, std::ios::binary);
+			bytes.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+		}
+		std::remove(file.c_str());
+		rmdir(dir.c_str());
+		return bytes;
+	};
+	const std::vector<uint8_t> exported = chrBytes();
+	ASSERT_GT(exported.size(), 0x2Cu);
+	ASSERT_LE(exported.size(), SessionAssets::MaxCharacterFile);
+	const std::string name = SessionAssets::CharacterFileName(exported);
+	const std::map<std::string, std::vector<uint8_t>> uploads { { name, exported } };
+
+	const FifthEditionRules::HostOptions before = game->options5e;
+	Command option(CommandVerb::GameOption5e);
+	option.text = "ABILITY_SCORES";
+	option.seat = game->GetCommandQueue().hostSeat;
+	auto method = [&](int value) {
+		option.ints[0] = value;
+		return ApplyCommand(*game, option);
+	};
+	std::string why;
+	SessionCharGen::Description file;
+	ASSERT_TRUE(SessionCharGen::ReadCharacterFile(name, file, &why, &exported)) << why;
+	EXPECT_EQ(file.race, "ELF");
+	EXPECT_EQ(file.classRow, "FIGHTER_MAGE");
+	std::string reason;
+	EXPECT_TRUE(SessionCharGen::NeedsConversion(file, &reason));
+	EXPECT_NE(reason.find("not made by this game"), std::string::npos) << reason;
+
+	const SessionCharGen::Campaign campaign;
+	// the converted character is a legal new one: its skills, proficiencies and spells are chosen as for any
+	auto checkMade = [&](const SessionCharGen::Conversion& c) {
+		SessionCharGen::Description d = c.identity;
+		d.name = "Converted";
+		d.portraitLarge = protagonist->LargePortrait;
+		d.portraitSmall = protagonist->SmallPortrait;
+		std::string w;
+		if (!SessionCharGen::Complete(d, campaign, &w)) return ::testing::AssertionFailure() << "complete: " << w;
+		if (!SessionCharGen::Validate(d, campaign, {}, &w, &uploads, &c)) return ::testing::AssertionFailure() << "validate: " << w;
+		// the client cannot change the conversion's scores, nor claim one the server did not make
+		SessionCharGen::Description edited = d;
+		edited.abilities[0] += 1;
+		if (SessionCharGen::Validate(edited, campaign, {}, &w, &uploads, &c)) return ::testing::AssertionFailure() << "edited scores taken";
+		if (SessionCharGen::Validate(d, campaign, {}, &w, &uploads, nullptr)) return ::testing::AssertionFailure() << "taken without a conversion";
+		edited = d;
+		edited.converted = false;
+		if (SessionCharGen::Validate(edited, campaign, {}, &w, &uploads, &c)) return ::testing::AssertionFailure() << "taken as an unconverted import";
+		return ::testing::AssertionSuccess();
+	};
+	// the 2e adjustments off: DEX 17, CON 16; STR, DEX, INT ... in that order
+	const std::array<int, 6> stripped { 18, 17, 16, 17, 10, 12 };
+
+	// the standard array
+	ASSERT_TRUE(method(2));
+	SessionCharGen::Conversion array;
+	ASSERT_TRUE(SessionCharGen::ConvertImport(file, campaign, array, &why)) << why;
+	EXPECT_EQ(array.stripped, stripped);
+	EXPECT_TRUE(array.identity.converted);
+	EXPECT_EQ(array.identity.race, "ELF");
+	EXPECT_EQ(array.identity.strExtra, 0);
+	std::array<int, 6> base = array.identity.abilities;
+	for (size_t i = 0; i < 6; ++i) base[i] -= array.identity.background.increases[i];
+	EXPECT_TRUE(Chargen5e::CheckStandardArray(base, &why)) << why;
+	EXPECT_EQ(base[0], 15) << "STR: the highest, and the fighter's";
+	EXPECT_EQ(base[4], 8) << "WIS: the lowest";
+	EXPECT_FALSE(array.identity.background.background.empty());
+	EXPECT_NE(array.summary.find("-1 DEX"), std::string::npos) << array.summary;
+	EXPECT_NE(array.summary.find("standard array"), std::string::npos) << array.summary;
+	EXPECT_LE(array.summary.size(), SessionCharGen::MaxConversionSummary);
+	EXPECT_TRUE(checkMade(array));
+
+	// point buy
+	ASSERT_TRUE(method(1));
+	SessionCharGen::Conversion bought;
+	ASSERT_TRUE(SessionCharGen::ConvertImport(file, campaign, bought, &why)) << why;
+	base = bought.identity.abilities;
+	for (size_t i = 0; i < 6; ++i) base[i] -= bought.identity.background.increases[i];
+	EXPECT_TRUE(Chargen5e::CheckPointBuy(base, &why)) << why;
+	EXPECT_GE(base[0], base[2]);
+	EXPECT_GE(base[2], base[5]);
+	EXPECT_GE(base[5], base[4]);
+	EXPECT_TRUE(checkMade(bought));
+
+	// rolled: 30 rolls of the simulation's dice, the best match kept; the same state, the same character
+	ASSERT_TRUE(method(0));
+	const RNG::State state = RNG::Simulation().GetState();
+	SessionCharGen::Conversion rolled;
+	ASSERT_TRUE(SessionCharGen::ConvertImport(file, campaign, rolled, &why)) << why;
+	EXPECT_EQ(rolled.rolls, SessionCharGen::ConversionRolls);
+	EXPECT_NE(RNG::Simulation().GetState(), state);
+	RNG::Simulation().SetState(state);
+	SessionCharGen::Conversion again;
+	ASSERT_TRUE(SessionCharGen::ConvertImport(file, campaign, again, &why)) << why;
+	EXPECT_EQ(again.identity, rolled.identity);
+	EXPECT_EQ(again.summary, rolled.summary);
+	EXPECT_TRUE(checkMade(rolled));
+
+	// a tampered pre-generated file (the creature's STR raised after the game recorded it): converted from what it
+	// says, but only to what the host's method gives
+	{
+		std::array<int, 6> scores { 15, 15, 15, 8, 8, 8 };
+		Chargen5e::Record record;
+		record.method = Chargen5e::Method::PointBuy;
+		record.scores = scores;
+		record.race = "ELF";
+		record.classRow = "FIGHTER_MAGE";
+		record.rules = Chargen5e::RulesKey(Rules());
+		record.seal = Chargen5e::Seal(record);
+		std::vector<uint8_t> tampered = exported;
+		const std::vector<uint8_t> trailer = Chargen5e::Trailer(record);
+		tampered.insert(tampered.end(), trailer.begin(), trailer.end());
+		const std::string tamperedName = SessionAssets::CharacterFileName(tampered);
+		SessionCharGen::Description tamperedFile;
+		ASSERT_TRUE(SessionCharGen::ReadCharacterFile(tamperedName, tamperedFile, &why, &tampered)) << why;
+		EXPECT_EQ(tamperedFile.recordFound, 1);
+		EXPECT_TRUE(SessionCharGen::NeedsConversion(tamperedFile, &reason));
+		ASSERT_TRUE(method(2));
+		SessionCharGen::Conversion c;
+		ASSERT_TRUE(SessionCharGen::ConvertImport(tamperedFile, campaign, c, &why)) << why;
+		EXPECT_EQ(c.stripped, stripped) << "the record does not match the creature: the creature's scores, 2e adjustments off";
+		base = c.identity.abilities;
+		for (size_t i = 0; i < 6; ++i) base[i] -= c.identity.background.increases[i];
+		EXPECT_TRUE(Chargen5e::CheckStandardArray(base, &why)) << why;
+	}
+
+	// the marker: on the record and in the lobby
+	EXPECT_FALSE(SessionCharGen::IsConverted(*pc));
+	SessionCharGen::MarkConverted(*pc);
+	EXPECT_TRUE(SessionCharGen::IsConverted(*pc));
+
+	EXPECT_TRUE(method(before.abilityScores));
+	EXPECT_EQ(game->options5e, before);
+}
+
 // --- the 2024 classes (component 90, rules-spec 7e) ---
 
 namespace {
@@ -1480,6 +1660,37 @@ TEST_F(Bg5eRealDataTest, DruidWildShapeAndCircle)
 	ASSERT_TRUE(Choose(*game, *pc, "B5NCMON", &reason)) << reason;
 	EXPECT_TRUE(pc->spellbook.KnowSpell(ResRef("SPCL643"))) << "the Moon's form";
 	druid.Forget({ "SPCL611", "SPCL612", "SPCL613", "SPCL643" });
+}
+
+TEST_F(Bg5eRealDataTest, CompanionsGetTheirOrder)
+{
+	// 5ecomp.2da: a companion cleric or druid takes its Divine or Primal Order by itself; a player character picks
+	Actor* pc = game->GetPC(0, false);
+	const ieVariable name = pc->GetScriptName();
+	{
+		const Remake cleric(pc, CLERIC, nullptr, 1);
+		pc->SetScriptName(ieVariable("Anomen"));
+		Features5e::GrantFeatures(*pc);
+		EXPECT_TRUE(pc->fxqueue.HasSource(ResRef("B5CDPRT"))) << "Anomen is a Protector";
+		EXPECT_EQ(ChoicesOf(*pc).count("DIVORDER"), 0u) << "nothing left to pick";
+		EXPECT_EQ(Features5e::GrantFeatures(*pc), 0) << "once";
+	}
+	{
+		const Remake druid(pc, DRUID, nullptr, 1);
+		pc->SetScriptName(ieVariable("Cernd"));
+		Features5e::GrantFeatures(*pc);
+		EXPECT_TRUE(pc->fxqueue.HasSource(ResRef("B5NOMAG"))) << "Cernd is a Magician";
+		pc->fxqueue.RemoveAllEffects(ResRef("B5NOMAG"));
+	}
+	{
+		const Remake cleric(pc, CLERIC, nullptr, 1);
+		pc->SetScriptName(name.IsEmpty() ? ieVariable("Player1") : name);
+		Features5e::GrantFeatures(*pc);
+		EXPECT_FALSE(pc->fxqueue.HasSource(ResRef("B5CDPRT")));
+		EXPECT_FALSE(pc->fxqueue.HasSource(ResRef("B5CDTHM")));
+		EXPECT_EQ(ChoicesOf(*pc).count("DIVORDER"), 1u) << "the player chooses on the level-up window";
+	}
+	pc->SetScriptName(name);
 }
 
 TEST_F(Bg5eRealDataTest, WizardArcaneRecoveryAndTradition)

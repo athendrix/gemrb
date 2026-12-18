@@ -111,6 +111,9 @@ def Poll ():
 	Abilities = sys.modules.get ("GUICG4")
 	if Abilities and getattr (Abilities, "SessionRollWaiting", None) is not None:
 		Abilities.SessionRollArrived ()
+	Import = sys.modules.get ("ImportFile")
+	if Import and getattr (Import, "ConversionWaiting", None) is not None:
+		Import.ConversionArrived ()
 	try:
 		LevelUpHint ()
 	except Exception as e:
@@ -319,7 +322,12 @@ def StartNewGame (Campaign, Options):
 	Refresh ()
 
 def PartyText (Info):
-	return "Party: %d of %d" % (Info["PartySize"], Info["PartyMax"])
+	Text = "Party: %d of %d" % (Info["PartySize"], Info["PartyMax"])
+	Converted = bin (Info.get ("Converted", 0)).count ("1")
+	if Converted:
+		# characters made elsewhere, converted to this game's rules (docs/import-conversion.md)
+		Text += " (%d converted from elsewhere)" % Converted
+	return Text
 
 def Waiting (Info):
 	"""How many characters of other seats wait for the protagonist (they join with it)."""
@@ -441,6 +449,7 @@ def BackFromCharGen ():
 	GemRB.SetVar ("ValhallaCharGen", 0)
 	GemRB.SetVar ("ImportedChar", 0)
 	GemRB.SetToken ("ValhallaImport", "")
+	GemRB.SetToken ("ValhallaConverted", "")
 	# the scratch game goes; this screen comes back
 	GemRB.QuitGame ()
 	GemRB.SetNextScript ("ValhallaStart")

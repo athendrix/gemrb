@@ -175,6 +175,7 @@ length (u8 for resource names), cut at a character boundary to fit. `Valhalla::D
 | 33 save file, 34 save ready | the server | a save folder's files and its end ("Saves" below) |
 | 35 session | the server, per seat | the session's phase, campaign, party and saves ("A new game" below) |
 | 36 ability roll | the server, the seat that asked | a chargen roll ("A new game" below) |
+| 37 import conversion | the server, the seat that asked | an imported character converted to the host's 5e rules ("A new game" below) |
 
 A dialogue choice is answered with a `DialogChoose` command naming the state's serial. A text screen pauses
 the game until a player closes it: the clients show it, and closing it sends the GUI's unpause (a `Pause`
@@ -435,14 +436,19 @@ choices, the characters and the start are session commands that the server runs 
   | 50 `CreateCharacter` | any seat | `text`: a character description (≤ 960 bytes) | checks it (below), makes the character in the first free party slot and gives it to the seat; the host's first one is the protagonist (Player1). In *chargen* a guest's character waits until the host's exists; in *playing* it joins at once beside the protagonist if the party has room (`MaxPartySize`, 6) |
   | 51 `RollAbilities` | any seat | `text` "RACE,CLASS", `ints[0]` the kit row | `GUICG4.RollPress` with the simulation's dice (`core->Roll`; never the all-18 cheat): an `AbilityRoll` event to that seat; the server keeps the seat's last 32 rolls, and a character's abilities must redistribute one of them |
   | 52 `StartGame` | host | — | *chargen* only, once the protagonist exists: `EnterGame`, the start of a new game (`SessionCharGen::EnterNewGame`: the start area of the campaign, the ToB upgrades and items, weapons equipped, sorcerers' spells charged), unpaused; a first save "Session Start" so that a joining seat gets the game over the save channel |
+  | 61 `ConvertImport` | any seat | `text`: a character file's name (`ValidImportName`), no objects or numbers | *chargen*/*playing*: reads the file (the folder's or the seat's upload), converts it to the host's rules if it needs it and answers the seat with an `ImportConversion` event; the conversion is kept for the seat (in `SessionHash`) until its next character is made, which must then be exactly it (`cnv=1`) |
 
   At most 4 saves and loads per tick and 2 chargen requests per seat and tick run, in arrival order; more are a
   `CommandRejected` (too many), so no seat can crowd out the others.
 - **Events.** `Session` (35, to a seat, sent when it joins and whenever the session changes): u8 phase, u8 campaign (0 none, 1 SoA, 2 ToB, 3 Baldur's Gate, 4 Siege of Dragonspear),
   u8 host seat, u8 party size, u8 party max, u16 the seats owning a character, u16 the seats whose character waits,
-  u32 serial, u8 count and that many save folder names (at most 8, newest first, only outside *playing*).
+  u32 serial, u8 count and that many save folder names (at most 8, newest first, only outside *playing*), u16 the
+  seats whose character was converted from elsewhere (5e).
   `AbilityRoll` (36, to the seat that asked): u32 serial, 6 × u8 scores, u8 exceptional strength, u16 total. A
-  session started from a save never sends these (its events and checkpoints are unchanged).
+  `ImportConversion` (37, to the seat that asked): u32 serial, u8 kind (0 converted, 1 needs no conversion, 2
+  refused), short text file name (≤ 8), short text species (≤ 32), u16 kit, 6 × u8 scores (≤ 25), u8 exceptional
+  strength (≤ 100), short text background (≤ 64), text the preview or the reason (≤ 600); the decoder refuses
+  anything else. A session started from a save never sends these (its events and checkpoints are unchanged).
 - **The description** (`SessionCharGen::Encode`/`Decode`, untrusted text, one `key=value` per line): sex, race,
   class (classes.2da row, multi-classes and BARBARIAN included), kit (kitlist.2da row), alignment, the six
   abilities and exceptional strength, the hated race, thief skills (per skills.2da row), proficiency stars
@@ -495,7 +501,8 @@ choices, the characters and the start are session commands that the server runs 
   description carries the background and its increases (`bg=NAME:a,b,c,d,e,f`, description version 3) and the server
   checks both (`ValidateScores5e`). An imported character must be a pre-generated one whose record matches the
   host's method and rules (`ValidateImport5e`, for the folder's files and uploads alike); otherwise the server
-  refuses it and the player sees why. The lobby's **Pre-generate character** makes one on the client alone (a scratch
+  converts it (`ConvertImport`, verb 61 below; [5e/README.md](5e/README.md) "Conversion in a session"): the player
+  sees a preview and accepts it or goes back. The lobby's **Pre-generate character** makes one on the client alone (a scratch
   game, the options set locally), which the client then lists and uploads like a picked file. In the browser it
   lasts for the run: saving it to the player's machine needs a Valhalla file-save request (not there yet).
 - **Importing a character.** Chargen's *Import* lists the `.chr` files of the game's own characters folder

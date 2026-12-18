@@ -9062,13 +9062,22 @@ bool Actor::UpdateDrawingState()
 void Actor::UpdateDrawingRegion()
 {
 	Region box(Pos, Size());
+	// a species drawn larger (5erace.2da SCALE) covers what DrawActorSprite draws: walls, culling and overhead effects
+	const int percent = ViewScale(*this);
 
-	auto ExpandBoxForAnimationParts = [&box, this](const std::vector<AnimationPart>& parts) {
+	auto ExpandBoxForAnimationParts = [&box, percent, this](const std::vector<AnimationPart>& parts) {
 		for (const auto& part : parts) {
 			const auto anim = part.first;
 			Holder<Sprite2D> animframe = anim->CurrentFrame();
 			if (!animframe) continue;
 			Region partBBox = animframe->Frame;
+			if (percent != 100) {
+				// as ScaledFrame: the frame's offset and size scaled, so the feet stay on Pos
+				partBBox.x = partBBox.x * percent / 100;
+				partBBox.y = partBBox.y * percent / 100;
+				partBBox.w = std::max(1, partBBox.w * percent / 100);
+				partBBox.h = std::max(1, partBBox.h * percent / 100);
+			}
 			partBBox.x = Pos.x - partBBox.x;
 			partBBox.y = Pos.y - partBBox.y;
 			box.ExpandToRegion(partBBox);

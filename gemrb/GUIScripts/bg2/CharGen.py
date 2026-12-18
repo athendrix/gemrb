@@ -24,6 +24,7 @@ def OnLoad():
 	GemRB.CreatePlayer ("charbase", MyChar | 0x8000, 0, 11 ) # 11 = force bg2
 	GemRB.SetVar ("ImportedChar", 0)
 	GemRB.SetToken ("ValhallaImport", "")
+	GemRB.SetToken ("ValhallaConverted", "")
 	CharGenCommon.DisplayOverview (1)
 
 	return

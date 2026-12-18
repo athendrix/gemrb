@@ -80,8 +80,8 @@ def OnLoad():
 
 		if Allowed==0:
 			continue
-		if Allowed==2:
-			GemRB.SetVar("MAGESCHOOL",5) #illusionist
+		if Allowed==2 and not Rules5e.WizardSchoolLater ():
+			GemRB.SetVar("MAGESCHOOL",5) #illusionist (not under 5e, where the school comes at level 3)
 		Button.SetState(IE_GUI_BUTTON_ENABLED)
 		Button.OnPress (ClassPress)
 		Button.SetVarAssoc("Class", i)

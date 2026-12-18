@@ -316,6 +316,14 @@ enum class CommandVerb : uint8_t {
 	 * option, a patron) on the level-up screen; refused unless its class level leaves a choice in the option's group.
 	 */
 	ChooseFeature5e = 60,
+	/**
+	 * Convert the character file text (an import name: the game's characters folder or the seat's upload) to
+	 * this 5e game's rules for the seat (SessionCharGen::ConvertImport: level 1, the host's ability score method,
+	 * species, background, starting gear). The server answers with an ImportConversion event to that seat: the
+	 * preview, or that the file needs no conversion; a CreateCharacter of it with cnv=1 then takes the
+	 * conversion it kept. Any seat; a session command, run between ticks.
+	 */
+	ConvertImport = 61,
 
 	Count
 };

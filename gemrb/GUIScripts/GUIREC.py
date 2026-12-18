@@ -305,6 +305,10 @@ def GetClassTitles (pc,LevelDiff):
 	if GS (pc, IE_STATE_ID) & STATE_DEAD:
 		stats.append ( (11829,1,'c') ) # DEAD
 		stats.append ("\n")
+	# 5e: a character made elsewhere, converted to the game's rules when it joined (docs/import-conversion.md)
+	if GemRB.IsConverted5e (pc):
+		stats.append ( ("Converted from a character made elsewhere", 1, 'd') )
+		stats.append ("\n")
 
 	if Multi[0] > 1: # we're multiclassed
 		print("\tMulticlassed")

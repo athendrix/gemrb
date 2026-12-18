@@ -424,6 +424,14 @@ are unchanged.
   table, not had yet, the class level, a pick left), so a seat cannot take options its character has
   no right to. The choice is the option's effects or spell book entry, so it is hashed and saved as
   they are.
+- **`5ecomp.2da`** (rows: companions' script names, `OPTION`): an option a companion takes by itself
+  (Divine Order, Primal Order) once it is in the party and `CanChooseFeature` allows it, i.e. it has
+  none of the group yet (`GrantFeatures`); player characters choose on the level-up screen.
+- **Wizard schools at level 3**: when `5epicks.2da` has a group of the mage class (the Arcane
+  Tradition), `FifthEditionRules::WizardSchoolLater` and `Rules5e.WizardSchoolLater` hold: `GUICG22.py`
+  offers no specialist kit (the generalist and the Wild Mage), `GUICG2.py` no longer makes gnome mages
+  illusionists, and the session server refuses a specialist at creation ("wizard schools are chosen at
+  level 3"). Specialists from elsewhere (companions, old saves) keep their kits.
 - **`5erules.2da`**: `STATE_<NAME>` rows name spell states for the columns above;
   `SPELL_ADV_ATTACK`/`SPELL_DC_BONUS` are the states of Innate Sorcery. The 2024 classes' states
   (`Features5e::ClassHit` after each weapon hit, and the save, spell and rest hooks): `RAGE`,
@@ -493,7 +501,32 @@ method (point buy and the array checked exactly; rolled: `ReplayRoll` rolls agai
 with a private RNG, and the total and exceptional strength must be the roll's), and have the
 game's rules key. Otherwise the player sees why. The record makes a game-rolled character tell
 itself apart from a hand-edited one; it is not a signature (anyone can compute the seal), which is
-enough for a family game. A character from elsewhere (no record) is refused in a 5e game.
+enough for a family game. In single player a character from elsewhere (no record, another method,
+or a record that does not match) is still refused (`CheckImport5e`).
+
+**Conversion in a session** (`docs/import-conversion.md` in the mod). In a Valhalla session such a
+character is converted instead of refused, by the server alone (`SessionCharGen::ConvertImport`,
+`Chargen5e::MapToMethod`/`AssignRoll`/`BestBackground`): the client sends `ConvertImport` (verb 61, the
+file's name; a picked file is uploaded first) and the server answers the seat with an
+`ImportConversion` event (37): the species, kit, scores, background and a summary to preview, or
+"needs none" (a valid pre-generated character: imported as before), or the reason it cannot be
+converted. The conversion takes the file's sex, class and alignment; a matching record's base scores
+(the record's scores without its increases), otherwise the scores with BG2's racial adjustments
+taken off (`RacialAdjustments2e`: dwarf, elf, gnome, halfling, half-orc; the vanilla `abracead`
+values, not the mod's table, which has none); the species when the game offers it, else the nearest
+(`MapRace`, last of all human); the kit unless it is a wizard specialist (schools come at level 3) or
+the class does not allow it. The scores are mapped onto the host's method so that their order stays
+as close as it can (the standard array's permutations or every 27-point buy: fewest order
+inversions, then the least squared distance to the original scaled onto 8..15, then the class's
+and species' preferences); rolled, the server rolls 30 sets with the simulation's dice and keeps the
+one that maps closest. The background is the best fit for the class's primary abilities
+(`BestBackground`). The seat's conversion is kept until its character is made (part of
+`SessionHash`); the description then says `cnv=1` (version 4), `Validate` requires the kept
+conversion and the description's identity, scores and background must be exactly its own. The
+player sees the preview and presses **Accept** (or goes back); the character continues at level 1
+with the class's starting gear, nothing of the file's experience, items or gold, and carries a
+marker effect (`B5CONVRT`) so the record screen says "Converted from a character made elsewhere";
+the `Session` event counts the converted seats for the lobby.
 
 In a session client a pre-generated character becomes one of the player's own files for the run
 (`SessionCharacterFiles` lists it; the import sends it as an upload); the client's options for it

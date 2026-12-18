@@ -36,6 +36,7 @@ struct SessionInfo {
 	uint8_t partyMax = 0;
 	uint16_t owners = 0; // seats commanding party members, a bit each
 	uint16_t pendingSeats = 0; // seats whose characters wait for the protagonist
+	uint16_t convertedSeats = 0; // seats whose characters were converted from ones made elsewhere
 	uint32_t serial = 0;
 	int seat = -1; // this client's seat
 	std::vector<std::string> saves; // the newest first
@@ -43,6 +44,16 @@ struct SessionInfo {
 	std::array<int, 6> roll {};
 	int rollStrExtra = 0;
 	int rollTotal = 0;
+	// this seat's latest import conversion (ImportConversion): 0 converted, 1 needs none, 2 refused
+	uint32_t conversionSerial = 0;
+	int conversionKind = 0;
+	std::string conversionFile;
+	std::string conversionRace;
+	int conversionKit = 0;
+	std::array<int, 6> conversionScores {};
+	int conversionStrExtra = 0;
+	std::string conversionBackground; // Chargen5e::EncodeChoice
+	std::string conversionText; // the preview, or why it was refused
 	bool joinWaiting = false; // the server's game arrived and waits for SessionJoin()
 	std::string rejection; // why the server refused this seat's last command
 	uint32_t rejections = 0;
