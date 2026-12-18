@@ -174,6 +174,26 @@ the round it last used them, `ActorCombat5e`, saved in the sidecar and hashed on
   unpaused counts as no. `GemRB.SetReaction5e` / `GetReactions5e` change and list the settings
   (the `ReactionSetting5e` command).
 
+### Buttons (GUI)
+
+- **Disengage**: with `OPPORTUNITY_ATTACKS`, a single selected character's action bar shows a
+  Disengage button (the Guard icon) in its first free button, else in place of Talk (talking is a
+  click on the creature too); `ActionsWindow.SetupDisengage5e`. Its right click opens the
+  character's **reaction settings** (`Reactions5e.OpenSettings`): each reaction (opportunity
+  attacks, the reaction spells the character has) with Always / Never / Ask, changed with
+  `GemRB.SetReaction5e` (a command). The controller's radial menu (`RadialMenu.TopRing`) has both
+  as wedges.
+- **Upcasting**: with `UPCASTING`, casting a spell whose `5espells.2da` row has `UPDICE` or
+  `UPREPEAT` while a higher slot of its book is ready first asks for the slot level
+  (`ActionsWindow.Upcast5eOffer`, a small window: Cast / Slot level / Cancel); a higher level goes
+  through `GemRB.Upcast5e`. Memorising casters can upcast too: they spend a ready memorisation
+  of the higher level, as a 5e prepared caster casts from any higher slot.
+- **Valhalla clients**: the prompts are in the game detail and the reaction settings in each
+  party member's detail (fork/CLIENT.md §5), so a client's `Reactions5e.py` asks the seat that
+  commands the creature and the other seats see whom the game waits for. Checked live by
+  `client/session-reaction-prompt.sh` (a session from a save on the modded game; the server asks
+  through the smoke's `--ask-reaction` test hook).
+
 ### Opportunity attacks (`OPPORTUNITY_ATTACKS`)
 
 After every step (`Map::UpdateScripts`), a creature that leaves the melee reach of a hostile
@@ -392,9 +412,7 @@ of its own):
 - Advantage on ability checks.
 - Combat rules (action economy, reactions, opportunity attacks, concentration, spell attacks,
   upcasting): checked by gtest (`Test_Combat5e.cpp`) and the real-data suite's table checks, not
-  in a running BG2 yet. The `ABILITY_SCORES` and `LEVELUP_HP` host options are stored only. No
-  GUI yet for the reaction settings (the Python calls exist), Disengage or upcasting; the Ask
-  prompt in a Valhalla client needs the client to see the game's prompts.
+  in a running BG2 yet. The `ABILITY_SCORES` and `LEVELUP_HP` host options are stored only.
 - 5e monster save proficiencies (creatures without a class row get none).
 - The priest choice reuses the level-up mage spell window (`GUIREC` window 8); its title still
   says mage spells. Checked for syntax and logic only, not in a running BG2.

@@ -275,6 +275,10 @@ bool ClientPresenter::ImportMember(Game& game, uint32_t id, const Valhalla::Deta
 	for (size_t i = 0; i < detail.modified.size(); ++i) {
 		fresh->Modified[i] = detail.modified[i];
 	}
+	// the 5e reaction settings (GemRB.GetReactions5e reads them from the mirror)
+	for (const auto& setting : detail.reactionSettings) {
+		fresh->combat5e.reactionSettings[ResRef(setting.first)] = setting.second;
+	}
 	fresh->SetPos(mirror->Pos);
 	fresh->SetOrientation(mirror->GetOrientation(), false);
 	fresh->SetStanceDirect(mirror->GetStance());
@@ -323,6 +327,19 @@ void ClientPresenter::ApplyDetails(const ClientWorld& world, Game& game, const s
 			}
 			game.SetJournal(std::move(journal));
 			game.SetPlayerNotes(std::map<ieDword, std::string>(detail.notes.begin(), detail.notes.end()));
+			// the 5e reaction questions (GemRB.GetReactionPrompts5e: Reactions5e.py asks the seat
+			// that commands the actor, the others see whom the game waits for)
+			std::vector<ReactionPrompt5e> prompts;
+			for (const auto& prompt : detail.reactionPrompts) {
+				ReactionPrompt5e copy;
+				copy.id = prompt.id;
+				copy.actor = prompt.actor;
+				copy.source = prompt.source;
+				copy.tick = prompt.tick;
+				copy.reaction = ResRef(prompt.reaction);
+				prompts.push_back(copy);
+			}
+			game.reactionPrompts5e = std::move(prompts);
 		}
 	}
 }

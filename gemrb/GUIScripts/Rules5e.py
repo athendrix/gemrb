@@ -133,3 +133,37 @@ def MageUsability (kit, alignmentUsability):
 	if NoOppositionSchools ():
 		kit &= ~SPECIALIST_KITS
 	return kit | alignmentUsability
+
+# --- combat (rules-spec 7a): the GUI's buttons for the engine's 5e combat rules ---
+
+def ActionEconomy ():
+	"""Bonus actions and reactions (5erules.2da ACTION_ECONOMY)."""
+	return Switch ("ACTION_ECONOMY") != 0
+
+def OpportunityAttacks ():
+	"""Opportunity attacks and Disengage (the game's OPPORTUNITY_ATTACKS host option)."""
+	return ActionEconomy () and Switch ("OPPORTUNITY_ATTACKS") != 0
+
+def Upcasting ():
+	return Switch ("UPCASTING") != 0
+
+def SpellRow (spell):
+	"""The 5espells.2da row of a spell as a dict of its columns, or None."""
+	table = GemRB.LoadTable ("5espells", True, True)
+	if not table or not spell or table.GetRowIndex (spell.upper ()) is None:
+		return None
+	row = {}
+	for column in ("ACTION", "TRIGGER", "HITAC", "CONC", "ATTACK", "UPDICE", "UPREPEAT"):
+		if table.GetColumnIndex (column) is None:
+			continue
+		row[column] = str(table.GetValue (spell.upper (), column, GTV_STR))
+	return row
+
+def Upcastable (spell):
+	"""Whether a spell grows when cast from a higher slot (UPDICE or UPREPEAT), with UPCASTING on."""
+	if not Upcasting ():
+		return False
+	row = SpellRow (spell)
+	if not row:
+		return False
+	return row.get ("UPDICE", "*") not in ("*", "", "0") or row.get ("UPREPEAT", "*") not in ("*", "", "0")

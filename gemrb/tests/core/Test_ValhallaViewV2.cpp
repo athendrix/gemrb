@@ -13,6 +13,7 @@
 #include "ValhallaSeats.h"
 
 #include "../../core/ActorMgr.h"
+#include "../../core/Combat5e.h"
 #include "../../core/Command.h"
 #include "../../core/Determinism.h"
 #include "../../core/Game.h"
@@ -324,6 +325,69 @@ TEST_F(ValhallaViewV2Test, DetailsArriveCompleteAndOnlyWhenChanged)
 	EXPECT_EQ(imported->GetBase(IE_MAXHITPOINTS), original->GetBase(IE_MAXHITPOINTS));
 	EXPECT_EQ(imported->inventory.GetSlotCount(), original->inventory.GetSlotCount());
 	EXPECT_EQ(imported->GetShortName(), original->GetShortName());
+}
+
+TEST_F(ValhallaViewV2Test, ReactionPromptsAndSettingsReachTheClients)
+{
+	// the 5e reaction questions live in the server's game (Combat5e::Ask) and the settings on
+	// its actors: the game detail and the party member's detail carry them to every client
+	Server server;
+	Start(server, Config());
+	Valhalla::DetailAssembler assembler;
+	server.HostTick();
+	server.HostTick();
+	(void) Details(server, assembler);
+	Game* game = server.GetGame();
+	Actor* pc = game->GetPC(0, false);
+	const Actor* other = game->GetPC(1, false);
+	ASSERT_TRUE(pc && other);
+	pc->combat5e.reactionSettings[ResRef("SPWI114")] = uint8_t(ActorCombat5e::Setting::Never);
+	ReactionPrompt5e prompt;
+	prompt.id = 7;
+	prompt.actor = pc->GetGlobalID();
+	prompt.source = other->GetGlobalID();
+	prompt.tick = 42;
+	prompt.reaction = Combat5e::OpportunityAttack;
+	game->reactionPrompts5e.push_back(prompt);
+
+	Valhalla::GameDetail gameDetail;
+	Valhalla::ActorDetail actorDetail;
+	bool sawGame = false;
+	bool sawActor = false;
+	for (int tick = 0; tick < 4 && !(sawGame && sawActor); ++tick) {
+		server.HostTick();
+		for (const Valhalla::DetailBlob& blob : Details(server, assembler)) {
+			if (blob.subject == 0) {
+				ASSERT_TRUE(Valhalla::DecodeGameDetail(blob.bytes, gameDetail));
+				sawGame = true;
+			} else if (blob.subject == pc->GetGlobalID()) {
+				ASSERT_TRUE(Valhalla::DecodeActorDetail(blob.bytes, actorDetail));
+				sawActor = true;
+			}
+		}
+	}
+	ASSERT_TRUE(sawGame);
+	ASSERT_TRUE(sawActor);
+	EXPECT_EQ(gameDetail.textScreen, 0u); // none open: the section only leads to the prompts
+	ASSERT_EQ(gameDetail.reactionPrompts.size(), 1u);
+	EXPECT_EQ(gameDetail.reactionPrompts[0].id, 7u);
+	EXPECT_EQ(gameDetail.reactionPrompts[0].actor, pc->GetGlobalID());
+	EXPECT_EQ(gameDetail.reactionPrompts[0].source, other->GetGlobalID());
+	EXPECT_EQ(gameDetail.reactionPrompts[0].tick, 42u);
+	EXPECT_EQ(ResRef(gameDetail.reactionPrompts[0].reaction), Combat5e::OpportunityAttack);
+	ASSERT_EQ(actorDetail.reactionSettings.size(), 1u);
+	EXPECT_EQ(actorDetail.reactionSettings.begin()->second, uint8_t(ActorCombat5e::Setting::Never));
+	EXPECT_EQ(ResRef(actorDetail.reactionSettings.begin()->first), ResRef("SPWI114"));
+
+	// answered: the next game detail has no prompts (and no empty sections)
+	game->reactionPrompts5e.clear();
+	server.HostTick();
+	for (const Valhalla::DetailBlob& blob : Details(server, assembler)) {
+		if (blob.subject != 0) continue;
+		ASSERT_TRUE(Valhalla::DecodeGameDetail(blob.bytes, gameDetail));
+		EXPECT_TRUE(gameDetail.reactionPrompts.empty());
+	}
+	pc->combat5e.reactionSettings.clear();
 }
 
 TEST_F(ValhallaViewV2Test, FuzzedViewsDeltasAndDetailsDecodeSafely)

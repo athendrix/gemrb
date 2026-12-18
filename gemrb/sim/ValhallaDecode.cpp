@@ -485,6 +485,17 @@ namespace Valhalla {
 		for (uint32_t& v : detail.modified) {
 			r.U32(v);
 		}
+		if (r.Left() != 0) {
+			// the 5e reaction settings
+			uint8_t count;
+			if (!r.U8(count) || count == 0 || count > MaxReactionSettings) return false;
+			for (uint8_t i = 0; i < count; ++i) {
+				std::string key;
+				uint8_t setting;
+				if (!r.Name8(key) || key.empty() || !r.U8(setting) || setting > 2) return false;
+				if (!detail.reactionSettings.emplace(std::move(key), setting).second) return false;
+			}
+		}
 		if (r.Left() != 0) return false;
 		out = std::move(detail);
 		return true;
@@ -517,8 +528,20 @@ namespace Valhalla {
 		}
 		if (r.Left() != 0) {
 			// the open text screen (fork/CLIENT.md §8a): a serial, the chapter, a plain table name
-			if (!r.U32(detail.textScreen) || detail.textScreen == 0 || !r.U32(detail.textScreenChapter)) return false;
+			if (!r.U32(detail.textScreen) || !r.U32(detail.textScreenChapter)) return false;
 			if (!r.Text(detail.textScreenResource) || detail.textScreenResource.size() > 8) return false;
+			// serial 0: no screen open, the section is there for the reaction prompts after it
+			if (detail.textScreen == 0 && (detail.textScreenChapter != 0 || !detail.textScreenResource.empty() || r.Left() == 0)) return false;
+		}
+		if (r.Left() != 0) {
+			// the 5e reaction prompts
+			uint16_t count;
+			if (!r.U16(count) || count == 0 || count > MaxReactionPrompts) return false;
+			detail.reactionPrompts.resize(count);
+			for (GameDetail::ReactionPrompt& prompt : detail.reactionPrompts) {
+				if (!r.U32(prompt.id) || !r.U32(prompt.actor) || !r.U32(prompt.source) || !r.U32(prompt.tick)) return false;
+				if (!r.Name8(prompt.reaction) || prompt.reaction.empty() || prompt.id == 0) return false;
+			}
 		}
 		if (r.Left() != 0) return false;
 		out = std::move(detail);
