@@ -15,6 +15,8 @@
 
 #include "ie_stats.h"
 
+#include "../../core/Combat5e.h"
+#include "../../core/Command.h"
 #include "../../core/Determinism.h"
 #include "../../core/EffectQueue.h"
 #include "../../core/Game.h"
@@ -23,8 +25,10 @@
 #include "../../core/InterfaceConfig.h"
 #include "../../core/Logging/Logging.h"
 #include "../../core/PluginMgr.h"
+#include "../../core/Projectile.h"
 #include "../../core/Rules5e.h"
 #include "../../core/Scriptable/Actor.h"
+#include "../../core/Spell.h"
 #include "../../core/Spellbook.h"
 #include "../../core/SymbolMgr.h"
 #include "../../core/System/VFS.h"
@@ -59,6 +63,8 @@ namespace {
 	constexpr int CantripsArcane = 133;
 	constexpr int CantripsDivine = 134;
 	constexpr int AdvantageSave = 141;
+	// per save type (5erules.2da ADV_SAVE_DEATH, _SPELL, _WANDS): the species traits
+	constexpr int AdvantageSaveDeath = 143, AdvantageSaveSpell = 144, AdvantageSaveWands = 145;
 	// save bits as in 5eclass.2da's SAVES column (the effect's save field)
 	constexpr ieDword SaveSpell = 1, SaveDeath = 4, SaveWands = 8, SavePoly = 16;
 	// how long the session runs: the background menu opens 18 game seconds after the start
@@ -246,6 +252,23 @@ TEST_F(Bg5eRealDataTest, TheModsSwitchesAreOn)
 	EXPECT_EQ(rules.disadvantageSaveState, 142);
 	const std::array<int, 10> dcs { 13, 13, 13, 15, 15, 17, 17, 18, 18, 19 };
 	EXPECT_EQ(rules.fallbackSaveDC, dcs);
+	EXPECT_EQ(rules.advantageSaveTypeState[2], AdvantageSaveDeath);
+	EXPECT_EQ(rules.advantageSaveTypeState[0], AdvantageSaveSpell);
+	EXPECT_EQ(rules.advantageSaveTypeState[3], AdvantageSaveWands);
+	EXPECT_EQ(rules.advantageSaveTypeState[1], -1);
+	// the combat rules (rules-spec 7a, 6) and the host options' defaults (7b), kept with the game
+	EXPECT_TRUE(rules.conditionAdvantage);
+	EXPECT_TRUE(rules.actionEconomy);
+	EXPECT_TRUE(rules.offhandBonusAction);
+	EXPECT_TRUE(rules.concentration);
+	EXPECT_TRUE(rules.upcasting);
+	EXPECT_TRUE(rules.oneSlottedSpell);
+	EXPECT_TRUE(rules.opportunityAttacks);
+	EXPECT_FALSE(rules.turnBased);
+	EXPECT_EQ(rules.abilityScoreMethod, 0);
+	EXPECT_EQ(rules.levelUpHPRolled, 0);
+	EXPECT_EQ(game->options5e, rules.GetHostOptions());
+	EXPECT_TRUE(Combat5e::Enabled());
 
 	// the class rows: save proficiencies, spellcasting books, multiclassing prerequisites
 	const FifthEditionRules::ClassRules* fighter = rules.GetClass(FIGHTER);
@@ -264,6 +287,111 @@ TEST_F(Bg5eRealDataTest, TheModsSwitchesAreOn)
 	ASSERT_EQ(mage->prerequisites[0].size(), 1u);
 	EXPECT_EQ(mage->prerequisites[0][0].score, 13);
 	EXPECT_EQ(fighter->prerequisites.size(), 2u); // STR13|DEX13
+}
+
+// component 5's 5espells.2da: the spells' 5e rules, on the game's own spells and the mod's cantrips
+TEST_F(Bg5eRealDataTest, TheSpellsHaveTheirCombatRules)
+{
+	using SpellRules = FifthEditionRules::SpellRules;
+	const FifthEditionRules& rules = Rules();
+	auto level = [](const char* resref) {
+		const Spell* spl = gamedata->GetSpell(ResRef(resref), true);
+		if (!spl) return -1;
+		int found = int(spl->SpellLevel);
+		gamedata->FreeSpell(spl, ResRef(resref), false);
+		return found;
+	};
+	// Shield: a reaction to a hit, +5 AC; a slotted spell, so a party member asks first
+	const SpellRules* shield = rules.GetSpell(ResRef("SPWI114"));
+	ASSERT_NE(shield, nullptr);
+	EXPECT_EQ(shield->action, SpellRules::Action::Reaction);
+	EXPECT_EQ(shield->trigger, SpellRules::Trigger::Hit);
+	EXPECT_EQ(shield->reactionAC, 5);
+	EXPECT_EQ(level("SPWI114"), 1);
+	EXPECT_TRUE(Combat5e::IsSlotted(ResRef("SPWI114")));
+	Actor* protagonist = game->FindPC(1);
+	ASSERT_NE(protagonist, nullptr);
+	EXPECT_EQ(Combat5e::GetSetting(*protagonist, ResRef("SPWI114")), ActorCombat5e::Setting::Ask);
+	EXPECT_EQ(Combat5e::GetSetting(*protagonist, Combat5e::OpportunityAttack), ActorCombat5e::Setting::Always);
+	// bonus actions, concentration, upcasting
+	EXPECT_TRUE(Combat5e::IsBonusActionSpell(ResRef("SPPR109"))); // Sanctuary
+	EXPECT_TRUE(rules.GetSpell(ResRef("SPPR101"))->concentration); // Bless
+	EXPECT_TRUE(rules.GetSpell(ResRef("SPWI305"))->concentration); // Haste
+	EXPECT_EQ(rules.GetSpell(ResRef("SPWI304"))->upcastDice, 1); // Fireball +1d6
+	EXPECT_EQ(rules.GetSpell(ResRef("SPWI304"))->upcastSides, 6);
+	EXPECT_EQ(rules.GetSpell(ResRef("SPWI112"))->upcastRepeat, 1); // Magic Missile
+	EXPECT_EQ(level("SPWI304"), 3);
+	// the attack cantrips roll to hit, without the Enhanced Editions' stand-in save
+	for (const char* cantrip : { "B5CFBOL", "B5CPFLM" }) {
+		const SpellRules* attack = rules.GetSpell(ResRef(cantrip));
+		ASSERT_NE(attack, nullptr) << cantrip;
+		EXPECT_EQ(attack->attack, SpellRules::Attack::Ranged) << cantrip;
+		EXPECT_FALSE(Combat5e::IsSlotted(ResRef(cantrip))) << cantrip << " is innate";
+		const Spell* spl = gamedata->GetSpell(ResRef(cantrip), true);
+		ASSERT_NE(spl, nullptr) << cantrip;
+		ASSERT_FALSE(spl->ext_headers.empty());
+		for (const Effect& fx : spl->ext_headers[0].features) EXPECT_EQ(fx.SavingThrowType, 0u) << cantrip;
+		gamedata->FreeSpell(spl, ResRef(cantrip), false);
+	}
+	EXPECT_EQ(rules.GetSpell(ResRef("B5CSFLM")), nullptr) << "Sacred Flame keeps its save";
+}
+
+// the combat rules on the save's party: tokens, a spell attack, concentration, the host options' command
+TEST_F(Bg5eRealDataTest, CombatRulesOnTheParty)
+{
+	Actor* protagonist = game->FindPC(1);
+	ASSERT_NE(protagonist, nullptr);
+	EXPECT_TRUE(Combat5e::HasBonusAction(*protagonist));
+	EXPECT_TRUE(Combat5e::HasReaction(*protagonist));
+	// the party's caster: spell attack bonus = proficiency + casting modifier, DC = 8 + the same
+	for (int slot = 0; slot < game->GetPartySize(false); ++slot) {
+		const Actor* pc = game->GetPC(slot, false);
+		const ieDword ability = Rules().CastingAbility(*pc);
+		if (!ability) continue;
+		const int bonus = FifthEditionRules::ProficiencyBonus(Rules().ProficiencyLevel(*pc)) +
+			FifthEditionRules::AbilityModifier(int(pc->GetStat(ability)));
+		EXPECT_EQ(Rules().SpellAttackBonus(*pc, 1), bonus) << "slot " << slot;
+		Effect fx;
+		fx.CasterID = pc->GetGlobalID();
+		fx.SpellLevel = 1;
+		EXPECT_EQ(Rules().SaveDC(pc, &fx), 8 + bonus) << "slot " << slot;
+	}
+	// Fire Bolt's attack roll against another party member's real AC: hits, misses and criticals
+	if (game->GetPartySize(false) >= 2) {
+		Actor* target = game->GetPC(1, false);
+		ASSERT_EQ(target->GetCurrentArea(), protagonist->GetCurrentArea());
+		static EffectRef damageRef = { "Damage", -1 };
+		int hits = 0, misses = 0;
+		for (int i = 0; i < 100; ++i) {
+			Projectile projectile;
+			std::unique_ptr<Effect> fx = EffectQueue::CreateEffect(damageRef, 0, 0, FX_DURATION_INSTANT_PERMANENT);
+			ASSERT_NE(fx, nullptr);
+			fx->DiceThrown = 1;
+			fx->DiceSides = 10;
+			projectile.GetEffects().AddEffect(std::move(fx));
+			if (Combat5e::ModifySpellProjectile(*protagonist, ResRef("B5CFBOL"), projectile, target->GetGlobalID())) {
+				++hits;
+				EXPECT_EQ(projectile.GetEffects().GetEffectsCount(), 1u);
+			} else {
+				++misses;
+				EXPECT_EQ(projectile.GetEffects().GetEffectsCount(), 0u);
+			}
+		}
+		EXPECT_GT(hits, 0);
+		EXPECT_GT(misses, 0);
+	}
+
+	// the game's options can be changed by the host only, and are hashed
+	const FifthEditionRules::HostOptions before = game->options5e;
+	Command option(CommandVerb::GameOption5e);
+	option.text = "OPPORTUNITY_ATTACKS";
+	option.ints[0] = 0;
+	option.seat = game->GetCommandQueue().hostSeat;
+	EXPECT_TRUE(ApplyCommand(*game, option));
+	EXPECT_FALSE(Rules().opportunityAttacks);
+	option.ints[0] = 1;
+	EXPECT_TRUE(ApplyCommand(*game, option));
+	EXPECT_EQ(game->options5e, before);
 }
 
 // component 0 (and 5's splstate.ids entries): the 5e tables replace the game's
@@ -295,6 +423,8 @@ TEST_F(Bg5eRealDataTest, TheModsTablesReplaceTheGames)
 	auto ids = core->GetSymbol(splstate);
 	ASSERT_TRUE(ids);
 	EXPECT_EQ(ids->GetValue("B5_ADV_SAVE"), AdvantageSave);
+	EXPECT_EQ(ids->GetValue("B5_ADV_SAVE_DEATH"), AdvantageSaveDeath);
+	EXPECT_EQ(ids->GetValue("B5_ADV_SAVE_WANDS"), AdvantageSaveWands);
 	EXPECT_EQ(ids->GetValue("B5_CANTRIPS_ARCANE"), CantripsArcane);
 	EXPECT_EQ(ids->GetValue("B5_BACKGROUND_DONE"), 127);
 }
@@ -315,7 +445,8 @@ TEST_F(Bg5eRealDataTest, SavesAreNative5e)
 			pc->RollSaves();
 			const auto& dice = pc->GetLastSave();
 			int roll = dice.savingThrow[type];
-			if (pc->HasSpellState(AdvantageSave)) roll = std::max<int>(roll, dice.secondThrow[type]);
+			if (rules.SaveAdvantage(*pc, type) > 0) roll = std::max<int>(roll, dice.secondThrow[type]);
+			if (rules.SaveAdvantage(*pc, type) < 0) roll = std::min<int>(roll, dice.secondThrow[type]);
 			const int bonus = 13 - (roll + rules.SaveModifier(*pc, type) + int(pc->GetStat(IE_LUCK)));
 			EXPECT_TRUE(pc->GetSavingThrow(type, bonus, &fx)) << "slot " << slot << " save " << type << " roll " << roll;
 			EXPECT_FALSE(pc->GetSavingThrow(type, bonus - 1, &fx)) << "slot " << slot << " save " << type << " roll " << roll;
@@ -327,9 +458,15 @@ TEST_F(Bg5eRealDataTest, SavesAreNative5e)
 		const int effects = int(pc->GetBase(IE_SAVEVSSPELL)) - int(pc->GetStat(IE_SAVEVSSPELL));
 		const int proficiency = (cls->saveProficiencies & SaveSpell) ? FifthEditionRules::ProficiencyBonus(rules.ProficiencyLevel(*pc)) : 0;
 		EXPECT_EQ(rules.SaveModifier(*pc, 0), wisdom + proficiency + effects) << "slot " << slot;
-		// dwarves, halflings and gnomes have the mod's racial save advantage (component 10's racial.baf)
+		// dwarves (poison: death), gnomes (INT/WIS/CHA: spell, wands) and halflings (fear: spell) have the mod's
+		// per-save racial advantage (component 10's racial.baf), and no longer advantage on every save
 		const ieDword race = pc->GetBase(IE_RACE);
-		EXPECT_EQ(pc->HasSpellState(AdvantageSave), race == DWARF || race == HALFLING || race == GNOME) << "slot " << slot;
+		EXPECT_FALSE(pc->HasSpellState(AdvantageSave)) << "slot " << slot;
+		EXPECT_EQ(pc->HasSpellState(AdvantageSaveDeath), race == DWARF) << "slot " << slot;
+		EXPECT_EQ(pc->HasSpellState(AdvantageSaveSpell), race == GNOME || race == HALFLING) << "slot " << slot;
+		EXPECT_EQ(pc->HasSpellState(AdvantageSaveWands), race == GNOME) << "slot " << slot;
+		EXPECT_EQ(rules.SaveAdvantage(*pc, 2) > 0, race == DWARF) << "slot " << slot << ": death";
+		EXPECT_EQ(rules.SaveAdvantage(*pc, 1) > 0, false) << "slot " << slot << ": breath";
 	}
 }
 
