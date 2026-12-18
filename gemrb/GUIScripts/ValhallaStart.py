@@ -99,7 +99,8 @@ HintError = None
 HintEvery = 120 # polls
 
 def LevelUpHint ():
-	if GemRB.GetSessionSeats () is None or not GemRB.GetPartySize ():
+	Seats = GemRB.GetSessionSeats ()
+	if Seats is None or not GemRB.GetPartySize ():
 		return
 	Messages = GemRB.GetView ("MsgSys", 0)
 	if not Messages:
@@ -107,7 +108,8 @@ def LevelUpHint ():
 	import LUCommon
 	for Slot in range (1, GemRB.GetPartySize () + 1):
 		Name = GemRB.GetPlayerName (Slot, 0)
-		if not LUCommon.CanLevelUp (Slot):
+		# only this seat's characters: another seat's player levels theirs up
+		if GemRB.GetPlayerSeat (Slot) != Seats["Seat"] or not LUCommon.CanLevelUp (Slot):
 			LevelUpHinted.pop (Name, None)
 			continue
 		Polls = LevelUpHinted.get (Name, 0)

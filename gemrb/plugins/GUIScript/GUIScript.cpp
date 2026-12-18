@@ -840,7 +840,7 @@ saves (GetSessionInfo's 'Saves').\n\
 static PyObject* GemRB_SessionContinue(PyObject* /*self*/, PyObject* args)
 {
 	PyObject* folder = nullptr;
-	PARSE_ARGS(args, "O", &folder);
+	PARSE_ARGS(args, "U", &folder);
 	Command cmd(CommandVerb::LoadGame);
 	cmd.text = MBStringFromString(PyString_AsStringObj(folder));
 	if (cmd.text.empty() || cmd.text.size() > 80) return RuntimeError("bad savegame folder name");
@@ -868,7 +868,7 @@ static PyObject* GemRB_SessionRollAbilities(PyObject* /*self*/, PyObject* args)
 	PyObject* race = nullptr;
 	PyObject* cls = nullptr;
 	int kit = 0;
-	PARSE_ARGS(args, "OOi", &race, &cls, &kit);
+	PARSE_ARGS(args, "UUi", &race, &cls, &kit);
 	const PresentationClient* client = core->GetPresentationClient();
 	const SessionInfo* info = client ? client->GetSessionInfo() : nullptr;
 	Command cmd(CommandVerb::RollAbilities);
@@ -905,7 +905,7 @@ static PyObject* GemRB_SessionDescribe(PyObject* /*self*/, PyObject* args)
 {
 	int slot = 0;
 	PyObject* cls = nullptr;
-	PARSE_ARGS(args, "iO", &slot, &cls);
+	PARSE_ARGS(args, "iU", &slot, &cls);
 	const Actor* actor = SessionPC(slot);
 	if (!actor) return RuntimeError("no character in that slot");
 	SessionCharGen::Description description;
@@ -960,7 +960,7 @@ static PyObject* GemRB_SessionSubmitCharacter(PyObject* /*self*/, PyObject* args
 {
 	int slot = 0;
 	PyObject* cls = nullptr;
-	PARSE_ARGS(args, "iO", &slot, &cls);
+	PARSE_ARGS(args, "iU", &slot, &cls);
 	const Actor* actor = SessionPC(slot);
 	if (!actor) return RuntimeError("no character in that slot");
 	SessionCharGen::Description description;
@@ -1016,7 +1016,7 @@ static PyObject* GemRB_SessionCreateLocal(PyObject* /*self*/, PyObject* args)
 	PyObject* text = nullptr;
 	int tob = 0;
 	int start = 0;
-	PARSE_ARGS(args, "iO|ii", &slot, &text, &tob, &start);
+	PARSE_ARGS(args, "iU|ii", &slot, &text, &tob, &start);
 	GET_GAME();
 	SessionCharGen::Description description;
 	std::string why;
@@ -1461,7 +1461,7 @@ static PyObject* GemRB_SessionImportCharacter(PyObject* /*self*/, PyObject* args
 	int slot = 0;
 	PyObject* pyName = nullptr;
 	int tob = 0;
-	PARSE_ARGS(args, "iO|i", &slot, &pyName, &tob);
+	PARSE_ARGS(args, "iU|i", &slot, &pyName, &tob);
 	GET_GAME();
 	const std::string name = MBStringFromString(PyString_AsStringObj(pyName));
 	SessionCharGen::Description identity;
@@ -1526,6 +1526,7 @@ static PyObject* GemRB_SessionLevelUp(PyObject* /*self*/, PyObject* args)
 	pos = 0;
 	while (PyDict_Next(skills, &pos, &key, &value)) {
 		const int points = int(PyLong_AsLong(value));
+		if (!PyUnicode_Check(key)) return RuntimeError("SessionLevelUp: skill names are text");
 		if (points > 0) choices.skills.emplace_back(MBStringFromString(PyString_AsStringObj(key)), points);
 	}
 	if (PyErr_Occurred()) return nullptr;
@@ -14128,16 +14129,17 @@ bool GUIScript::ExecString(const std::string& string, bool feedback)
 		PyObject *ptype, *pvalue, *ptraceback;
 		PyErr_Fetch(&ptype, &pvalue, &ptraceback);
 
-		//Get error message
-		String errorString = PyString_AsStringObj(pvalue);
-		if (displaymsg) {
-			displaymsg->DisplayString(u"Error: " + errorString, GUIColors::RED, nullptr);
-		} else {
-			Log(ERROR, "GUIScript", "{}", fmt::WideToChar { errorString });
-		}
+		// the message: the exception as text (pvalue is the exception object, or none)
+		String errorString = u"unknown error";
+		PyObject* text = pvalue ? PyObject_Str(pvalue) : nullptr;
+		if (text && PyUnicode_Check(text)) errorString = PyString_AsStringObj(text);
+		Py_XDECREF(text);
+		PyErr_Clear();
+		Log(ERROR, "GUIScript", "{}", fmt::WideToChar { errorString });
+		if (displaymsg) displaymsg->DisplayString(u"Error: " + errorString, GUIColors::RED, nullptr);
 
-		Py_DECREF(ptype);
-		Py_DECREF(pvalue);
+		Py_XDECREF(ptype);
+		Py_XDECREF(pvalue);
 		Py_XDECREF(ptraceback);
 	}
 	PyErr_Clear();

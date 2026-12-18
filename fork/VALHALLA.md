@@ -524,6 +524,13 @@ choices, the characters and the start are session commands that the server runs 
   with 0 XP and given the campaign's experience as the start gives it; it also shoots
   the start screens and the chargen window; with `compare-tob` the same for a ToB start, and the level-ups
   ("Level-ups" below).
+- **Two players, live.** `client/session-two-seats.sh` (same arguments) plays a new game with two seats on the
+  real data: a session server (`gemrb-valhalla-smoke --play N --live SOCKET`) and a client per seat
+  (`gemrb-valhalla-client-host --live SOCKET --seat N`) in lockstep, every client's command going to the server
+  each host tick as Valhalla sends them. The host starts a Shadows of Amn game and makes the protagonist and a
+  second character, seat 1 makes its own (both with the server's ability rolls, `session-two-seats.py`), the host
+  starts, hands its second character to seat 1, seat 1's client quits and a new one joins the running game,
+  presses JOIN THE GAME and gets its character back from the host; shots of every step in `WORKDIR/shots`.
 - **Not yet.** Importing a character's history (its XP, items, spells: an import is a new character with the file's
   identity; trusting a peer's history would let it bring anything); the native `GemRBServer`/`ClientPlay` link still starts from
   a save; 5e chargen beyond the switches above (point buy, free race/class choice, feats, backgrounds) is a TODO for
@@ -718,7 +725,8 @@ session (whether 1024 MiB per module is enough), and the save layer's 256 MiB qu
   `NATIVE=…`, compares the output digest with the native build's.  `--play N` runs the configured game with `--seats N`, `--exec T:SLOT:ACTION`
   (seat 0's script action), `--assign T:SLOT:SEAT` (the host's `AssignSeat`), `--join`/`--leave T:SEAT`
   (`player_active`) and `--dump-views FILE` (`--dump-seat N`: that seat's), checking every view's owners and
-  active seats against the game.
+  active seats against the game; with `--live SOCKET` the seats are clients that connect to a Unix socket
+  (`gemrb-valhalla-client-host --live`), active while connected, and each host tick waits for their commands.
 
 | wasmtime 51 (`-W exceptions=y`), x86_64 host shared with other builds | native (GCC 13) | wasm32-wasip1 (clang 23) |
 |---|---|---|
