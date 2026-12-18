@@ -24,6 +24,7 @@
 #include "DisplayMessage.h"
 #include "EffectQueue.h"
 #include "Factory.h"
+#include "Features5e.h"
 #include "FontManager.h"
 #include "KeyMap.h"
 #include "Map.h"
@@ -3889,6 +3890,8 @@ void Interface::ApplySpell(const ResRef& spellRef, Actor* actor, Scriptable* cas
 
 	auto block = spell.GetEffectBlock(caster, actor->Pos, header, level);
 	ApplyEffectQueue(&block, actor, caster, actor->Pos);
+	// 5e: a REST SHORT spell (5espells.2da) is a short rest for the creature
+	Features5e::SpellApplied(*actor, spellRef);
 }
 
 void Interface::ApplySpellPoint(const ResRef& spellRef, Map* area, const Point& pos, Scriptable* caster, int level) const

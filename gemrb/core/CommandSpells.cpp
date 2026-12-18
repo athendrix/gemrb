@@ -225,6 +225,9 @@ namespace {
 			std::string table;
 			if (wizard) {
 				table = Field(skills, row, "MAGESPELL");
+				const auto kitIndex = actor->BaseKitIndex();
+				const std::string kitTable = kitIndex == TableMgr::npos ? "" : FifthEditionRules::Active().KitSlotTable(ieDword(kitIndex));
+				if (table != "*" && !kitTable.empty()) table = kitTable;
 			} else {
 				table = Field(skills, row, "CLERICSPELL");
 				if (table == "*") {
@@ -250,6 +253,9 @@ namespace {
 	// Spellbook.GetSpellLearningTable: the spells to choose per class level and spell level
 	std::string KnownTable(const CasterClass& caster)
 	{
+		// 5ekit.2da: a kit's own tables (the Warlock's)
+		const std::string kitKnown = FifthEditionRules::Active().KitKnownTable(caster.table);
+		if (!kitKnown.empty() && Table(kitKnown)) return kitKnown;
 		AutoTable fifth = Table("5eclass");
 		const std::string known = Field(fifth, caster.row, "KNOWN");
 		if (known != "*" && Table(known)) return known;

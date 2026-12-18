@@ -713,6 +713,7 @@ namespace Valhalla {
 	// the most 5e reaction settings an actor detail carries, and reaction prompts the game detail carries
 	constexpr size_t MaxReactionSettings = 64;
 	constexpr size_t MaxReactionPrompts = 64;
+	constexpr size_t MaxPools5e = 16;
 
 	struct ActorDetail {
 		std::vector<uint8_t> chr; // a CHR file (CHR header + CRE)
@@ -720,6 +721,10 @@ namespace Valhalla {
 		// the 5e reaction settings that differ from the defaults (ActorCombat5e::reactionSettings):
 		// reaction key → setting; an optional trailing section
 		std::map<std::string, uint8_t> reactionSettings;
+		// the 5e class feature state (ActorCombat5e::metamagic, poolsUsed): an optional section after the
+		// settings (whose count is then 0 when there are none)
+		uint8_t metamagic = 0;
+		std::map<std::string, uint8_t> poolsUsed;
 	};
 	bool DecodeActorDetail(const std::vector<uint8_t>& bytes, ActorDetail& out);
 

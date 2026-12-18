@@ -12,6 +12,7 @@
 #include "Combat5e.h"
 #include "DialogHandler.h"
 #include "DisplayMessage.h"
+#include "Features5e.h"
 #include "Game.h"
 #include "GameData.h"
 #include "GlobalTimer.h"
@@ -2299,8 +2300,15 @@ static bool StartCast5e(Scriptable* Sender, int& flags, bool& bonus)
 {
 	bonus = false;
 	Actor* act = Scriptable::As<Actor>(Sender);
+	// 5e class features: a spell's COST (Focus, Sorcery Points, a slot) must be paid
+	if (act && !Features5e::CanPay(*act, Sender->SpellResRef)) {
+		Log(COMBAT, "GameScript", "{}: can't pay for {}", fmt::WideToChar { act->GetShortName() }, Sender->SpellResRef);
+		Sender->ReleaseCurrentAction();
+		return false;
+	}
 	if (!act || (flags & SC_NOINTERRUPT) || !Combat5e::Enabled()) return true;
-	if (Combat5e::IsBonusActionSpell(Sender->SpellResRef) && Combat5e::HasBonusAction(*act) &&
+	const bool bonusSpell = Combat5e::IsBonusActionSpell(Sender->SpellResRef) || Features5e::Quickened(*act, Sender->SpellResRef);
+	if (bonusSpell && Combat5e::HasBonusAction(*act) &&
 	    !Combat5e::SlottedSpellBlocked(*act, Sender->SpellResRef)) {
 		bonus = true;
 		flags |= SC_INSTANT;

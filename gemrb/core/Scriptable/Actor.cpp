@@ -20,6 +20,7 @@
 #include "DataFileMgr.h"
 #include "DialogHandler.h" // checking for dialog
 #include "DisplayMessage.h"
+#include "Features5e.h"
 #include "Game.h"
 #include "GameData.h"
 #include "ImageMgr.h"
@@ -2449,7 +2450,9 @@ int Actor::GetDexterityAC() const
 //wisdom AC bonus for 3ed light monks
 int Actor::GetWisdomAC() const
 {
-	if (!third || !GetStat(IE_LEVELMONK)) {
+	// 5e Unarmored Defense (descending AC: a bonus lowers it)
+	if (!third) return -Features5e::UnarmoredBonus(*this);
+	if (!GetStat(IE_LEVELMONK)) {
 		return 0;
 	}
 
@@ -4337,6 +4340,8 @@ bool Actor::HandleCastingStance(const ResRef& spellResRef, bool deplete, bool in
 		SetStance(IE_ANI_READY);
 		return true;
 	}
+	// 5e Pact Magic: the casts of every level are spent together, at the highest
+	if (deplete) Features5e::PactCast(*this, spellResRef);
 	if (!instant) {
 		SetStance(IE_ANI_CAST);
 	}
@@ -5832,6 +5837,7 @@ void Actor::Die(Scriptable* killer, bool grantXP)
 			if (act->ShouldModifyMorale()) act->NewBase(IE_MORALE, 3, MOD_ADDITIVE);
 		}
 		killerPC = act->InParty > 0;
+		Features5e::Killed(*act, *this);
 	}
 
 	if (InParty) {
@@ -6992,6 +6998,12 @@ void Actor::InitRound(ieDword gameTime)
 			offhandBonus5e = true;
 		}
 	}
+	// 5e Martial Arts: an unarmed strike more, as the bonus action, if that is still free when it comes
+	unarmedBonus5e = false;
+	if (!third && attackcount > 0 && !offhandBonus5e && Features5e::BonusUnarmedStrike(*this) && Combat5e::HasBonusAction(*this)) {
+		attackcount++;
+		unarmedBonus5e = true;
+	}
 
 	//set our apr and starting round time
 	attacksperround = attackcount;
@@ -7596,6 +7608,12 @@ void Actor::PerformAttack(ieDword gameTime)
 		}
 	} else {
 		usedLeftHand = (bool) ((attacksperround - attackcount) & 1);
+		if (unarmedBonus5e && attackcount == 1 && !Combat5e::HasBonusAction(*this)) {
+			// the bonus action went elsewhere: no bonus unarmed strike this round
+			attackcount = 0;
+			Timers.lastAttack = gameTime;
+			return;
+		}
 	}
 	// anything in the left hand at all?
 	if (usedLeftHand && !weaponInfo[usedLeftHand].extHeader) usedLeftHand = false;
@@ -7647,7 +7665,7 @@ void Actor::PerformAttack(ieDword gameTime)
 	attackcount--;
 	Timers.nextAttack += core->Time.round_size / attacksperround;
 	Timers.lastAttack = gameTime;
-	if (offhandBonus5e && usedLeftHand) {
+	if ((offhandBonus5e && usedLeftHand) || (unarmedBonus5e && attackcount == 0)) {
 		Combat5e::UseBonusAction(*this);
 	}
 
@@ -7857,6 +7875,8 @@ void Actor::ResolveAttack(Actor* target, const WeaponInfo& wi, int tohit, int Da
 	}
 
 	ModifyWeaponDamage(wi, target, damage, critical);
+	// 5e class features: Hex's extra damage, the target's Deflect Attacks
+	if (!third) damage = Features5e::WeaponHit(*this, *target, damage);
 
 	if (third && target->GetStat(IE_MC_FLAGS) & MC_INVULNERABLE) {
 		Log(COMBAT, "Actor", "Attacking invulnerable target, nulifying damage!");
@@ -9652,6 +9672,7 @@ void Actor::Rest(int hours)
 		SetBase(IE_INTOXICATION, 0);
 		inventory.ChargeAllItems(0);
 		spellbook.ChargeAllSpells();
+		Features5e::LongRest(*this);
 	}
 	ResetCommentTime();
 }

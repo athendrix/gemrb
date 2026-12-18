@@ -15,6 +15,7 @@
 	#include "../../core/Command.h"
 	#include "../../core/Determinism.h"
 	#include "../../core/Effect.h"
+	#include "../../core/Features5e.h"
 	#include "../../core/EffectQueue.h"
 	#include "../../core/Game.h"
 	#include "../../core/Projectile.h"
@@ -601,6 +602,185 @@ TEST_F(Combat5eTest, SidecarKeepsOptionsPromptsAndPartyState)
 	if (joined) game->LeaveParty(pc);
 }
 
+// --- class features (core/Features5e.h) ---
+
+TEST_F(Combat5eTest, PoolsCostsAndRests)
+{
+	FifthEditionRules& rules = SwitchOn();
+	pc->classLevels5e.Set(20, 5); // a monk
+	ASSERT_EQ(Features5e::ClassLevel(*pc, 20), 5) << "the monk's class level";
+	EXPECT_EQ(Features5e::PoolMax(*pc, ResRef("FOCUS")), 0) << "no pools without 5epools.2da";
+
+	FifthEditionRules::PoolRules focus;
+	focus.name = "FOCUS";
+	focus.classID = 20;
+	focus.fromLevel = 2;
+	focus.perLevel = true;
+	focus.shortRest = true;
+	rules.pools.push_back(focus);
+	const ResRef flurry = "tstflur";
+	rules.spells[flurry].costPool = "FOCUS";
+	rules.spells[flurry].cost = 2;
+	const ResRef rest = "tstrest";
+	rules.spells[rest].shortRest = true;
+
+	EXPECT_EQ(Features5e::PoolMax(*pc, focus.name), 5);
+	EXPECT_EQ(Features5e::PoolLeft(*pc, focus.name), 5);
+	EXPECT_TRUE(pc->combat5e.FeaturesEmpty());
+	const uint64_t before = ComputeStateHash(*game);
+	EXPECT_TRUE(Features5e::CanPay(*pc, flurry));
+	Features5e::SpellReleased(*pc, flurry);
+	Features5e::SpellReleased(*pc, flurry);
+	EXPECT_EQ(Features5e::PoolLeft(*pc, focus.name), 1);
+	EXPECT_FALSE(Features5e::CanPay(*pc, flurry)) << "2 points, 1 left";
+	EXPECT_NE(ComputeStateHash(*game), before) << "spent points are hashed";
+
+	Features5e::SpellApplied(*pc, rest);
+	EXPECT_EQ(Features5e::PoolLeft(*pc, focus.name), 5) << "a REST SHORT spell refills short-rest pools";
+	EXPECT_EQ(ComputeStateHash(*game), before) << "nothing spent hashes as before";
+
+	// long-rest pools wait for the long rest
+	rules.pools.back().shortRest = false;
+	Features5e::SpellReleased(*pc, flurry);
+	Features5e::SpellApplied(*pc, rest);
+	EXPECT_EQ(Features5e::PoolLeft(*pc, focus.name), 3);
+	pc->Rest(8);
+	EXPECT_EQ(Features5e::PoolLeft(*pc, focus.name), 5);
+
+	// a level 1 monk has no Focus yet
+	pc->classLevels5e.Set(20, 1);
+	EXPECT_EQ(Features5e::PoolMax(*pc, focus.name), 0);
+	EXPECT_FALSE(Features5e::CanPay(*pc, flurry));
+	pc->classLevels5e.Set(20, 0);
+	pc->combat5e = ActorCombat5e();
+}
+
+TEST_F(Combat5eTest, FeatureStateIsSaved)
+{
+	FifthEditionRules& rules = SwitchOn();
+	FifthEditionRules::PoolRules sorcery;
+	sorcery.name = "SORCERY";
+	sorcery.classID = 19;
+	sorcery.perLevel = true;
+	rules.pools.push_back(sorcery);
+	Actor* member = game->GetPC(0, false);
+	bool joined = false;
+	if (!member) {
+		member = gamedata->GetCreature(ResRef("protagon"));
+		ASSERT_NE(member, nullptr);
+		game->JoinParty(member, JP_JOIN);
+		joined = true;
+	}
+	member->combat5e.poolsUsed[sorcery.name] = 2;
+	member->combat5e.metamagic = FifthEditionRules::Quickened;
+	const ActorCombat5e state = member->combat5e;
+	const path_t folder = PathJoin(path_t(testing::TempDir()), fmt::format("gemrb-features5e-{}", getpid()));
+	DelTree(folder, false);
+	ASSERT_TRUE(MakeDirectories(folder));
+	ASSERT_TRUE(SimulationSave::Write(folder, *game));
+	member->combat5e = ActorCombat5e();
+	SimulationSave::ApplyRulesState(folder, *game);
+	EXPECT_EQ(member->combat5e, state);
+	DelTree(folder, false);
+	RemoveDirectory(folder);
+	member->combat5e = ActorCombat5e();
+	if (joined) game->LeaveParty(member);
+}
+
+TEST_F(Combat5eTest, MetamagicQuickensTheNextSlottedSpell)
+{
+	FifthEditionRules& rules = SwitchOn();
+	const ResRef quicken = "tstquik";
+	rules.spells[quicken].metamagic = FifthEditionRules::Quickened;
+	const ResRef slotted = "spwi112"; // a wizard spell of the demo data
+	Features5e::SpellReleased(*pc, quicken);
+	EXPECT_EQ(pc->combat5e.metamagic, FifthEditionRules::Quickened);
+	EXPECT_FALSE(Features5e::CanPay(*pc, quicken)) << "one metamagic at a time";
+	if (Combat5e::IsSlotted(slotted)) {
+		EXPECT_TRUE(Features5e::Quickened(*pc, slotted));
+		Features5e::SpellReleased(*pc, slotted);
+		EXPECT_EQ(pc->combat5e.metamagic, 0) << "spent by the slotted spell";
+	}
+	EXPECT_FALSE(Features5e::Quickened(*pc, quicken)) << "not a slotted spell";
+	pc->combat5e = ActorCombat5e();
+}
+
+TEST_F(Combat5eTest, BeamsAddAndMarkDamage)
+{
+	FifthEditionRules& rules = SwitchOn();
+	const ResRef blast = "tstblst";
+	auto& spell = rules.spells[blast];
+	spell.attack = FifthEditionRules::SpellRules::Attack::Ranged;
+	spell.beamLevels = { 5, 11, 17 };
+	pc->SetBase(IE_LEVEL, 11);
+	pc->SetBase(IE_CLASS, 19);
+	EXPECT_EQ(Features5e::Beams(*pc, spell), 3);
+	pc->SetBase(IE_LEVEL, 4);
+	EXPECT_EQ(Features5e::Beams(*pc, spell), 1);
+	pc->SetBase(IE_LEVEL, 17);
+	EXPECT_EQ(Features5e::Beams(*pc, spell), 4);
+
+	static EffectRef damageRef = { "Damage", -1 };
+	size_t most = 0;
+	for (int i = 0; i < 200; ++i) {
+		Projectile projectile;
+		std::unique_ptr<Effect> fx = EffectQueue::CreateEffect(damageRef, 0, 0, FX_DURATION_INSTANT_PERMANENT);
+		fx->DiceThrown = 1;
+		fx->DiceSides = 10;
+		projectile.GetEffects().AddEffect(std::move(fx));
+		if (Combat5e::ModifySpellProjectile(*pc, blast, projectile, enemy->GetGlobalID())) {
+			most = std::max(most, projectile.GetEffects().GetEffectsCount());
+		}
+	}
+	EXPECT_EQ(most, 4u) << "each beam that hits carries its own damage";
+
+	// Hex: the caster's mark on the target adds its dice
+	const ResRef hex = "tsthex";
+	rules.spells[hex].markDice = 1;
+	rules.spells[hex].markSides = 6;
+	EXPECT_EQ(Features5e::MarkDamage(*pc, *enemy), 0);
+	std::unique_ptr<Effect> mark = EffectQueue::CreateEffect(damageRef, 0, 0, FX_DURATION_INSTANT_LIMITED);
+	mark->SourceRef = hex;
+	mark->CasterID = pc->GetGlobalID();
+	mark->Duration = 1000;
+	mark->Parameter1 = 0;
+	enemy->fxqueue.AddEffect(std::move(mark));
+	for (int i = 0; i < 20; ++i) {
+		const int extra = Features5e::MarkDamage(*pc, *enemy);
+		EXPECT_GE(extra, 1);
+		EXPECT_LE(extra, 6);
+	}
+	EXPECT_EQ(Features5e::MarkDamage(*enemy, *pc), 0) << "only the caster's own mark";
+}
+
+TEST_F(Combat5eTest, UnarmoredDefenseAndDeflect)
+{
+	FifthEditionRules& rules = SwitchOn();
+	pc->classLevels5e.Set(20, 3);
+	pc->SetBase(IE_WIS, 16);
+	pc->SetBase(IE_DEX, 14);
+	pc->RefreshEffects();
+	EXPECT_EQ(Features5e::UnarmoredBonus(*pc), 0) << "no class columns, no bonus";
+	rules.classes[20].unarmoredStat = IE_WIS;
+	rules.classes[20].deflectLevel = 3;
+	EXPECT_EQ(Features5e::UnarmoredBonus(*pc), 3);
+	const int before = pc->AC.GetTotal();
+	pc->RefreshEffects();
+	EXPECT_EQ(pc->AC.GetTotal(), before - 3) << "descending AC: 3 better";
+
+	// Deflect Attacks: the reaction takes 1d10 + DEX + level off, once a round
+	const int reduced = Features5e::Deflect(*pc, *enemy, 100);
+	EXPECT_GE(reduced, 1 + 2 + 3);
+	EXPECT_LE(reduced, 10 + 2 + 3);
+	EXPECT_EQ(Features5e::Deflect(*pc, *enemy, 100), 0) << "the reaction is spent";
+	NextRound();
+	Combat5e::SetSetting(*pc, Features5e::DeflectAttacks, ActorCombat5e::Setting::Never);
+	EXPECT_EQ(Features5e::Deflect(*pc, *enemy, 100), 0);
+	pc->combat5e = ActorCombat5e();
+	rules.classes.erase(20);
+	pc->classLevels5e.Set(20, 0);
+	pc->RefreshEffects();
+}
 }
 
 #endif

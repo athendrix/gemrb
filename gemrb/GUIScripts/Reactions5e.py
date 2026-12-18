@@ -13,6 +13,7 @@
 # Without the mod's ACTION_ECONOMY switch there are never any prompts and this does nothing.
 
 import GemRB
+import Rules5e
 from GUIDefines import *
 
 PromptWindow = None
@@ -124,6 +125,8 @@ SettingsSelected = 0
 def ReactionLabel (Key):
 	if Key == "*OPPORT":
 		return "Opportunity attacks"
+	if Key == "*DEFLECT":
+		return "Deflect Attacks (when hit; Ask works as Always)"
 	try:
 		Name = GemRB.GetSpell (Key, 1)
 		if Name and Name["SpellName"] >= 0:
@@ -140,6 +143,9 @@ def SettingsText (pc, Reactions):
 		Mark = "> " if i == SettingsSelected else "   "
 		Text += "%s%s: %s\n" % (Mark, ReactionLabel (Key), SettingNames[Setting % 3])
 	Text += "\nAlways: react whenever it helps. Never: don't. Ask: pause the game and ask."
+	Pools = Rules5e.PoolsText (pc)
+	if Pools:
+		Text += "\n\nClass resources: " + Pools
 	return Text
 
 def OpenSettings (pc):

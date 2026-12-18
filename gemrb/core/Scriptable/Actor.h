@@ -528,6 +528,7 @@ public:
 	WeaponInfo weaponInfo[2] {};
 	int attackcount = 0; // how many attacks left in this round, must be public for cleave opcode
 	bool usedLeftHand = false; // which weaponInfo index was used in an attack last
+	bool unarmedBonus5e = false; // 5e Martial Arts: this round's last attack is the bonus-action unarmed strike
 	bool offhandBonus5e = false; // 5e OFFHAND_BONUS_ACTION: this round's last attack is the off-hand's bonus action
 	int LastDamageType = 0;
 	int LastDamage = 0;

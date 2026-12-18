@@ -220,6 +220,16 @@ public:
 	/** recharges all spells */
 	void ChargeAllSpells();
 
+	// 5e class features (core/Features5e.h): spell slots by level, sorcerer pages counted as one charge per cast
+	/** The ready casts of a level: charged memorisations, or on a sorcerer page the charges of its spells. */
+	int ReadyCharges(int type, unsigned int level) const;
+	/** Spends one cast of a level (a sorcerer page: one charge of each of its spells); false if none is ready. */
+	bool DepleteLevelCharge(int type, unsigned int level);
+	/** Gives one spent cast of a level back; false if none is spent. */
+	bool ChargeLevelOnce(int type, unsigned int level);
+	/** Recharges every memorisation of a type. */
+	void ChargeType(int type);
+
 	/** creates sorcerer's selection of spells to memorise:
 	selects all spells as many times as the spell page allows */
 	void CreateSorcererMemory(int type);

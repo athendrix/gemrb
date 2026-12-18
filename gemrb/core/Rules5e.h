@@ -63,6 +63,31 @@ struct GEM_EXPORT FifthEditionRules {
 		// PREREQ: the multiclassing prerequisites, alternatives of minimums that must all be met
 		// ("STR13|DEX13", "DEX13+WIS13"); empty for none
 		std::vector<std::vector<AbilityMinimum>> prerequisites;
+		// class features (core/Features5e.h)
+		ieDword unarmoredStat = 0; // UNARMORED: unarmoured AC is 10 + DEX + this ability's modifier (IE_WIS, ...); 0 none
+		int martialArtsLevel = 0; // MARTIAL: from this class level an unarmed strike as the bonus action; 0 none
+		int deflectLevel = 0; // DEFLECT: from this class level the Deflect Attacks reaction; 0 none
+	};
+
+	/** A kit's 5e data, from 5ekit.2da (rows: kitlist.2da ROWNAMEs): what it changes of its class's. */
+	struct KitRules {
+		std::string rowName;
+		std::string slotTable; // MAGESPELL: the wizard slot table instead of the class's; "" keeps it
+		std::string knownTable; // KNOWN: the known spells table instead of the class's; "" keeps it
+		bool pact = false; // CASTER PACT: Pact Magic, the slots come back on a short rest (all at the highest level)
+		ieDword unarmoredStat = 0; // UNARMORED, as the class column; 0 keeps the class's
+		ResRef onKill; // ONKILL: a spell applied to the character when it kills a hostile creature
+	};
+
+	/** A resource pool (5epools.2da: Focus, Sorcery Points): its size by class level, refreshed by a rest. */
+	struct PoolRules {
+		ResRef name;
+		ieDword classID = 0; // CLASS
+		std::string kit; // KIT: "" any kit, a kit row name only that kit, "!NAME" any kit but that one
+		int fromLevel = 1; // FROM: the class level it starts at
+		int fixed = 0; // MAX: a number, or LEVEL (perLevel): the class level
+		bool perLevel = true;
+		bool shortRest = false; // REST: SHORT (short and long) or LONG
 	};
 
 	/** Why a per-class level-up is (not) possible (CheckClassLevelUp). */
@@ -202,7 +227,39 @@ struct GEM_EXPORT FifthEditionRules {
 		int upcastDice = 0; // UPDICE: XdY more damage or healing dice per slot level above the spell's
 		int upcastSides = 0;
 		int upcastRepeat = 0; // UPREPEAT: more applications of the spell's effects per slot level (darts, rays)
+		// class features (core/Features5e.h)
+		std::vector<int> beamLevels; // BEAMS: a beam more at each of these caster levels, each with its own attack roll
+		int addModState = -1; // ADDMOD: a STATE_ row; with it, the casting modifier is added to each damage effect
+		int pushState = -1; // PUSH: a STATE_ row; with it, a creature hit is pushed 10 feet away
+		int markDice = 0; // MARK: XdY more damage on the caster's hits against a creature under this spell (Hex)
+		int markSides = 0;
+		bool disengage = false; // DISENGAGE: 1, the caster takes the Disengage action
+		ResRef costPool; // COST: POOL:N spends N of a pool, SLOT:N a ready spell slot of level N
+		int cost = 0;
+		int costSlot = 0;
+		ResRef gainPool; // GAIN: POOL:N gives N back to a pool, SLOT:N a spent spell slot of level N
+		int gain = 0;
+		int gainSlot = 0;
+		uint8_t metamagic = 0; // METAMAGIC: Q, T, E or C: the caster's next slotted spell (Metamagic bits)
+		bool shortRest = false; // REST: SHORT, applying the spell is a short rest for the creature
 	};
+	/** METAMAGIC bits: Quickened (a bonus action), Twinned (a second target), Empowered (better damage dice), Careful (allies save). */
+	enum Metamagic : uint8_t {
+		Quickened = 1,
+		Twinned = 2,
+		Empowered = 4,
+		Careful = 8
+	};
+	std::map<ieDword, KitRules> kits; // by kitlist.2da row index
+	std::vector<PoolRules> pools;
+	std::map<std::string, int> namedStates; // the STATE_ rows of 5erules.2da (names without the prefix)
+	int spellAdvantageState = -1; // SPELL_ADV_ATTACK: the actor's spell attack rolls have advantage
+	int spellDCBonusState = -1; // SPELL_DC_BONUS: the actor's spell save DCs are one higher
+	const KitRules* GetKit(ieDword kitIndex) const;
+	/** A kit's own wizard slot table (5ekit.2da MAGESPELL), "" for none. */
+	std::string KitSlotTable(ieDword kitIndex) const;
+	/** The known spells table that goes with a kit's slot table (5ekit.2da KNOWN), "" when it is no kit's. */
+	std::string KitKnownTable(const std::string& slotTable) const;
 	std::map<ResRef, SpellRules> spells;
 	const SpellRules* GetSpell(const ResRef& spell) const;
 

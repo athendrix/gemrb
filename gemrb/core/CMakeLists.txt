@@ -77,6 +77,7 @@ FILE(GLOB gemrb_core_LIB_SRCS
 	ResourceManager.cpp
 	Rules5e.cpp
 	Combat5e.cpp
+	Features5e.cpp
 	SaveGameAREExtractor.cpp
 	SaveGameIterator.cpp
 	SessionCharGen.cpp

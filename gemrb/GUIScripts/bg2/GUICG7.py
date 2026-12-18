@@ -5,6 +5,7 @@
 # character generation, mage spells (GUICG7)
 
 import GemRB
+import Rules5e
 import GameCheck
 import GUICommon
 import CommonTables
@@ -45,6 +46,9 @@ def OnLoad():
 	# currently all such kits get treated the same way, since the table is not in kitlist.2da
 	if Spellbook.IsSorcererKit (Slot):
 		TableName = "MXSPLDD"
+	# 5ekit.2da: a kit's own slot table (the Warlock's Pact Magic)
+	if Rules5e.KitSlotTable (Slot):
+		TableName = Rules5e.KitSlotTable (Slot)
 
 	# open up the spell selection window
 	# remember, it is pc, table, level, diff, kit, chargen

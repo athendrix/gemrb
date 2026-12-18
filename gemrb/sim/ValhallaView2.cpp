@@ -347,7 +347,8 @@ namespace Valhalla {
 			// the 5e reaction settings that differ from the defaults (fork/CLIENT.md §5), only when
 			// there are any: other details stay alike
 			const auto& settings = actor.combat5e.reactionSettings;
-			if (!settings.empty()) {
+			const bool features = !actor.combat5e.FeaturesEmpty();
+			if (!settings.empty() || features) {
 				const size_t count = std::min<size_t>(settings.size(), MaxReactionSettings);
 				w.U8(uint8_t(count));
 				size_t written = 0;
@@ -355,6 +356,19 @@ namespace Valhalla {
 					if (written++ == count) break;
 					w.Name8(setting.first.c_str(), setting.first.length());
 					w.U8(setting.second);
+				}
+			}
+			// then the class feature state (pools, metamagic), only when there is any
+			if (features) {
+				const auto& pools = actor.combat5e.poolsUsed;
+				const size_t count = std::min<size_t>(pools.size(), MaxPools5e);
+				w.U8(actor.combat5e.metamagic);
+				w.U8(uint8_t(count));
+				size_t written = 0;
+				for (const auto& pool : pools) {
+					if (written++ == count) break;
+					w.Name8(pool.first.c_str(), pool.first.length());
+					w.U8(pool.second);
 				}
 			}
 			return true;

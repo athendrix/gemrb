@@ -675,7 +675,10 @@ namespace SessionLevelUp {
 				const std::string start = std::to_string(p.level[i] - p.diff[i]);
 				const std::string druid = clskills.Get(name, "DRUIDSPELL");
 				const std::string cleric = clskills.Get(name, "CLERICSPELL");
-				const std::string mage = clskills.Get(name, "MAGESPELL");
+				std::string mage = clskills.Get(name, "MAGESPELL");
+				// 5ekit.2da: a kit's own slot table (the Warlock's Pact Magic)
+				const std::string kitTable = FifthEditionRules::Active().KitSlotTable(ieDword(p.kitIndex));
+				if (!IsStar(mage) && !kitTable.empty()) mage = kitTable;
 				if (!IsStar(mage)) {
 					const long specialist = kitlist.Int(TableMgr::index_t(p.kitIndex), TableMgr::index_t(7)) == 1 && !Rules().noSpecialistSlot ? 1 : 0;
 					Table table(mage);

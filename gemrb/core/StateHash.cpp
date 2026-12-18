@@ -395,6 +395,15 @@ namespace {
 				AddName(h, setting.first);
 				h.Add8(setting.second);
 			}
+			if (!c.FeaturesEmpty()) {
+				h.Add8(0xCF);
+				h.Add8(c.metamagic);
+				h.Add32(uint32_t(c.poolsUsed.size()));
+				for (const auto& pool : c.poolsUsed) {
+					AddName(h, pool.first);
+					h.Add8(pool.second);
+				}
+			}
 		}
 		h.Add64(actor.fxqueue.GetEffectsCount());
 		auto fxIter = actor.fxqueue.GetFirstEffect();

@@ -1,0 +1,91 @@
+// SPDX-FileCopyrightText: 2026 The GemRB Team
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+// 5e class features (fork/5e/README.md "Class features"): resource pools (Focus, Sorcery Points), Pact Magic,
+// spell costs and gains (Font of Magic), Metamagic, Eldritch Blast's beams and invocations, Hex's extra damage,
+// Unarmored Defense, the monk's bonus unarmed strike and Deflect Attacks, short rests. Everything is switched on by
+// tables (5ekit.2da, 5epools.2da, the class columns of 5eclass.2da and the feature columns of 5espells.2da): without
+// them, nothing here changes a game.
+
+#ifndef FEATURES5E_H
+#define FEATURES5E_H
+
+#include "exports.h"
+#include "ie_types.h"
+
+#include "Rules5e.h"
+
+#include <string>
+
+namespace GemRB {
+
+class Actor;
+class EffectQueue;
+class Projectile;
+
+namespace Features5e {
+	/** The reaction key of Deflect Attacks (reaction settings, prompts). */
+	GEM_EXPORT extern const ResRef DeflectAttacks;
+
+	/** The actor's kit rules (5ekit.2da), or nullptr. */
+	GEM_EXPORT const FifthEditionRules::KitRules* Kit(const Actor& actor);
+	/** The actor's level in a class (class ID, as 5eclass.2da), 0 without it. */
+	GEM_EXPORT int ClassLevel(const Actor& actor, ieDword classID);
+
+	/** The size of a pool for the actor (0: it has none). */
+	GEM_EXPORT int PoolMax(const Actor& actor, const ResRef& pool);
+	/** What is left of it. */
+	GEM_EXPORT int PoolLeft(const Actor& actor, const ResRef& pool);
+	/** Spends (amount > 0) or gives back (amount < 0) pool points, within 0 and the maximum. */
+	GEM_EXPORT void ChangePool(Actor& actor, const ResRef& pool, int amount);
+
+	/** Whether the actor can pay the spell's COST now (a pool's points, a ready slot); true for spells without one. */
+	GEM_EXPORT bool CanPay(const Actor& actor, const ResRef& spell);
+	/** The actor released the spell: its COST and GAIN, DISENGAGE, METAMAGIC; a pending metamagic is spent by a slotted spell. */
+	GEM_EXPORT void SpellReleased(Actor& caster, const ResRef& spell);
+
+	/** Pact Magic (5ekit.2da CASTER PACT): the casts of every slot level are one shared set, at the highest level. */
+	GEM_EXPORT bool IsPact(const Actor& actor);
+	/** The highest wizard slot level (1-9) the actor has; 0 none. */
+	GEM_EXPORT int HighestSlotLevel(const Actor& actor);
+	/** A Pact Magic caster spent a cast of spell (Actor::HandleCastingStance): the other levels' casts go too, it is upcast. */
+	GEM_EXPORT void PactCast(Actor& caster, const ResRef& spell);
+
+	/** A short rest (a REST SHORT spell applied to the actor): short-rest pools and Pact Magic slots come back. */
+	GEM_EXPORT void ShortRest(Actor& actor);
+	/** A long rest (Actor::Rest of 8 hours): every pool comes back. */
+	GEM_EXPORT void LongRest(Actor& actor);
+	/** A spell was applied to the actor (Interface::ApplySpell): a REST SHORT spell is a short rest. */
+	GEM_EXPORT void SpellApplied(Actor& actor, const ResRef& spell);
+
+	/** Quickened Spell: the actor's next slotted spell is cast as a bonus action. */
+	GEM_EXPORT bool Quickened(const Actor& actor, const ResRef& spell);
+	/** Twinned Spell: the second creature the actor's spell at target also hits (the nearest other enemy in reach); 0 none. */
+	GEM_EXPORT ieDword TwinTarget(const Actor& caster, const ResRef& spell, ieDword target);
+	/**
+	 * Before the spell attack rolls (Combat5e::ModifySpellProjectile): Empowered and Careful metamagic, Agonizing
+	 * Blast's modifier (ADDMOD), Repelling Blast's push (PUSH). Called once for each beam's effects.
+	 */
+	GEM_EXPORT void ModifySpellEffects(Actor& caster, const ResRef& spell, Projectile& projectile, EffectQueue& effects, ieDword target, bool hit);
+	/** Eldritch Blast's beams (BEAMS): 1 + one per caster level reached. */
+	GEM_EXPORT int Beams(const Actor& caster, const FifthEditionRules::SpellRules& spellRules);
+
+	/** Hex (MARK): the extra damage of the attacker's hit on target, rolled; 0 when target bears no mark of the attacker. */
+	GEM_EXPORT int MarkDamage(const Actor& attacker, const Actor& target);
+	/** A weapon hit's damage after the class features: Hex, and the target's Deflect Attacks reaction. */
+	GEM_EXPORT int WeaponHit(Actor& attacker, Actor& target, int damage);
+	/** Deflect Attacks: the damage the target's reaction takes off (1d10 + DEX + monk level); 0 when it can't. */
+	GEM_EXPORT int Deflect(Actor& target, const Actor& attacker, int damage);
+
+	/** Unarmored Defense (5eclass.2da / 5ekit.2da UNARMORED): the ability's 5e modifier, while no armour (or shield for WIS) is worn. */
+	GEM_EXPORT int UnarmoredBonus(const Actor& actor);
+	/** Martial Arts (5eclass.2da MARTIAL): an unarmed monk's bonus-action strike this round. */
+	GEM_EXPORT bool BonusUnarmedStrike(const Actor& actor);
+
+	/** The actor killed a creature (Actor::Die): its kit's ONKILL spell (Dark One's Blessing). */
+	GEM_EXPORT void Killed(Actor& killer, const Actor& victim);
+}
+
+}
+
+#endif

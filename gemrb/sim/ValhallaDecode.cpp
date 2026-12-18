@@ -488,12 +488,25 @@ namespace Valhalla {
 		if (r.Left() != 0) {
 			// the 5e reaction settings
 			uint8_t count;
-			if (!r.U8(count) || count == 0 || count > MaxReactionSettings) return false;
+			// none only when the class feature section follows
+			if (!r.U8(count) || count > MaxReactionSettings || (count == 0 && r.Left() == 0)) return false;
 			for (uint8_t i = 0; i < count; ++i) {
 				std::string key;
 				uint8_t setting;
 				if (!r.Name8(key) || key.empty() || !r.U8(setting) || setting > 2) return false;
 				if (!detail.reactionSettings.emplace(std::move(key), setting).second) return false;
+			}
+		}
+		if (r.Left() != 0) {
+			// the 5e class feature state: metamagic, spent pools
+			uint8_t count;
+			if (!r.U8(detail.metamagic) || !r.U8(count) || count > MaxPools5e) return false;
+			if (!detail.metamagic && !count) return false;
+			for (uint8_t i = 0; i < count; ++i) {
+				std::string key;
+				uint8_t used;
+				if (!r.Name8(key) || key.empty() || !r.U8(used) || used == 0) return false;
+				if (!detail.poolsUsed.emplace(std::move(key), used).second) return false;
 			}
 		}
 		if (r.Left() != 0) return false;

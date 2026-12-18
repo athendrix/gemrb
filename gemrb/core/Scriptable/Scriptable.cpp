@@ -10,6 +10,7 @@
 #include "Combat5e.h"
 #include "DialogHandler.h"
 #include "DisplayMessage.h"
+#include "Features5e.h"
 #include "Game.h"
 #include "GameData.h"
 #include "Interface.h"
@@ -845,7 +846,12 @@ void Scriptable::CreateProjectile(const ResRef& spellResRef, ieDword tgt, int le
 		}
 	}
 
+	// 5e Twinned Spell: one more projectile, at a second creature
+	const ieDword twin = caster ? Features5e::TwinTarget(*caster, spellResRef, tgt) : 0;
+	if (twin) projectileCount++;
+
 	while (projectileCount--) {
+		const ieDword target = twin && projectileCount == 0 ? twin : tgt;
 		std::unique_ptr<Projectile> pro;
 		// jump through hoops to skip applying selftargeting spells to the caster
 		// if we'll be changing the target
@@ -872,9 +878,9 @@ void Scriptable::CreateProjectile(const ResRef& spellResRef, ieDword tgt, int le
 
 		assert(pro);
 		if (caster) {
-			ModifyProjectile(pro, &spl, tgt, level);
+			ModifyProjectile(pro, &spl, target, level);
 			// 5e spell attack rolls and upcasting (5espells.2da)
-			Combat5e::ModifySpellProjectile(*caster, spellResRef, *pro, tgt);
+			Combat5e::ModifySpellProjectile(*caster, spellResRef, *pro, target);
 		}
 		// only one wall of the same type can be up at the same time
 		if (pro->ExtFlags & PEF_WALL && !area->IsProjectileUnique(pro->GetType())) {
@@ -882,8 +888,8 @@ void Scriptable::CreateProjectile(const ResRef& spellResRef, ieDword tgt, int le
 			continue;
 		}
 
-		if (tgt) {
-			area->AddProjectile(std::move(pro), origin, tgt, fake);
+		if (target) {
+			area->AddProjectile(std::move(pro), origin, target, fake);
 		} else {
 			area->AddProjectile(std::move(pro), origin, objects.LastTargetPos);
 		}
@@ -892,6 +898,7 @@ void Scriptable::CreateProjectile(const ResRef& spellResRef, ieDword tgt, int le
 	if (caster) {
 		// 5e: the round's slotted spell, concentration; an upcast is spent
 		Combat5e::NoteSpellCast(*caster, spellResRef);
+		Features5e::SpellReleased(*caster, spellResRef);
 		if (caster->combat5e.upcastSpell == spellResRef) Combat5e::SetUpcast(*caster, ResRef(), 0);
 	}
 

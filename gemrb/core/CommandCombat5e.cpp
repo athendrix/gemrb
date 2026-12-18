@@ -7,6 +7,7 @@
 
 #include "Combat5e.h"
 #include "CommandVerbs.h"
+#include "Features5e.h"
 #include "Game.h"
 #include "GameData.h"
 #include "Interface.h"
@@ -36,7 +37,7 @@ namespace {
 	{
 		if (text.empty() || text.size() > 8) return false;
 		key = ResRef(text.c_str());
-		if (key == Combat5e::OpportunityAttack) return true;
+		if (key == Combat5e::OpportunityAttack || key == Features5e::DeflectAttacks) return true;
 		if (!CommandDetail::PlainResRef(key)) return false;
 		const auto* rules = FifthEditionRules::Active().GetSpell(key);
 		return rules && rules->action == FifthEditionRules::SpellRules::Action::Reaction;
@@ -185,9 +186,9 @@ namespace CommandDetail {
 		bool point = false;
 		if (!BonusCastAction(ActionName(cmd.text), deplete, point)) return false;
 		const ResRef spell = cmd.resref;
-		if (!Combat5e::IsBonusActionSpell(spell)) return false;
 		Actor* actor = FindCommandable(game, cmd.actors[0]);
-		if (!actor || !Combat5e::HasBonusAction(*actor) || Combat5e::SlottedSpellBlocked(*actor, spell)) return false;
+		if (!actor || (!Combat5e::IsBonusActionSpell(spell) && !Features5e::Quickened(*actor, spell))) return false;
+		if (!Combat5e::HasBonusAction(*actor) || Combat5e::SlottedSpellBlocked(*actor, spell) || !Features5e::CanPay(*actor, spell)) return false;
 		// not in the middle of casting another spell; nor held, nor somewhere else
 		Map* area = actor->GetCurrentArea();
 		if (!area || !actor->SpellResRef.IsEmpty() || actor->Immobile()) return false;

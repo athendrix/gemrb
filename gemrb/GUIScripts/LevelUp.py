@@ -321,6 +321,8 @@ def OpenLevelUpWindow():
 	for c in range(NumClasses):
 		ClassName = GUICommon.GetClassRowName (Classes[c], "class")
 		MageTable = CommonTables.ClassSkills.GetValue (ClassName, "MAGESPELL", GTV_STR)
+		if MageTable != "*" and Rules5e.KitSlotTable (pc):
+			MageTable = Rules5e.KitSlotTable (pc)
 		if Spellbook.HasSorcererBook (pc, Classes[c]) and DeltaWSpells > 0 and MageTable != "*":
 			LUSpellSelection.OpenSpellsWindow (pc, MageTable, Level[c], LevelDiff[c])
 		elif MageTable == "MXSPLWIZ" and DeltaWSpells > 0 and (GameCheck.IsBG2 () or GameCheck.IsAnyEE ()):
@@ -784,6 +786,9 @@ def GetNewSpells(actor, Classes, Level, LevelDiff, Kit=0):
 		ClericTable = CommonTables.ClassSkills.GetValue (TmpClassName, "CLERICSPELL", GTV_STR)
 		MageTable = CommonTables.ClassSkills.GetValue (TmpClassName, "MAGESPELL", GTV_STR)
 
+		# 5ekit.2da: a kit's own slot table (the Warlock's Pact Magic)
+		if MageTable != "*" and Rules5e.KitSlotTable (pc):
+			MageTable = Rules5e.KitSlotTable (pc)
 		# see if we have mage spells
 		if MageTable != "*":
 			# we get 1 extra spell per level if we're a specialist

@@ -276,6 +276,10 @@ bool ClientPresenter::ImportMember(Game& game, uint32_t id, const Valhalla::Deta
 		fresh->Modified[i] = detail.modified[i];
 	}
 	// the 5e reaction settings (GemRB.GetReactions5e reads them from the mirror)
+	fresh->combat5e.metamagic = detail.metamagic;
+	for (const auto& pool : detail.poolsUsed) {
+		fresh->combat5e.poolsUsed[ResRef(pool.first)] = pool.second;
+	}
 	for (const auto& setting : detail.reactionSettings) {
 		fresh->combat5e.reactionSettings[ResRef(setting.first)] = setting.second;
 	}

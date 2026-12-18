@@ -214,6 +214,9 @@ namespace SessionCharGen {
 				if (kitValue == -1) kitValue = 0x4000;
 			}
 			if (c.sorcererKit) table = "MXSPLDD";
+			// 5ekit.2da: a kit's own slot table (the Warlock's Pact Magic)
+			const std::string kitTable = Rules().KitSlotTable(ieDword(c.kitIndex));
+			if (!kitTable.empty()) table = kitTable;
 			// GUICG7's level: the first class's, or the second's when the first is a caster (sic)
 			int level = c.levels[0];
 			if (c.multi.size() > 1 && !IsStar(clskills.Get(ClassRowName(c.multi[1]), "MAGESPELL"))) level = c.levels[1];
@@ -1323,7 +1326,7 @@ namespace SessionCharGen {
 		const auto setupSpellLevels = [&](std::string table, int type, int level) {
 			table = PriestSpellTable(table);
 			Table slots(table.size() <= 8 ? table : std::string());
-			const bool school = (c.school && !Rules().noSpecialistSlot) || c.sorcererKit;
+			const bool school = ((c.school && !Rules().noSpecialistSlot) || c.sorcererKit) && Rules().KitSlotTable(ieDword(c.kitIndex)).empty();
 			for (TableMgr::index_t i = 0; i < slots.Cols(); ++i) {
 				long value = slots.Int(std::to_string(level), std::to_string(i + 1));
 				if (type == IE_SPELL_TYPE_WIZARD && school && value > 0) value += 1;
@@ -1332,6 +1335,7 @@ namespace SessionCharGen {
 		};
 		std::string wizardTable = clskills.Get(c.className, "MAGESPELL");
 		if (c.sorcererKit) wizardTable = "MXSPLDD";
+		if (!Rules().KitSlotTable(ieDword(c.kitIndex)).empty()) wizardTable = Rules().KitSlotTable(ieDword(c.kitIndex));
 		if (!IsStar(wizardTable)) {
 			size_t levelIndex = 0;
 			for (size_t i = 0; i < c.multi.size(); ++i) {
