@@ -530,6 +530,7 @@ public:
 	bool usedLeftHand = false; // which weaponInfo index was used in an attack last
 	bool unarmedBonus5e = false; // 5e Martial Arts: this round's last attack is the bonus-action unarmed strike
 	bool offhandBonus5e = false; // 5e OFFHAND_BONUS_ACTION: this round's last attack is the off-hand's bonus action
+	uint8_t attackContext5e = 0; // Features5e::AttackContext of the attack being resolved (set and cleared around ResolveAttack)
 	int LastDamageType = 0;
 	int LastDamage = 0;
 	ResRef BackstabResRef = "*"; // apply on successful backstab

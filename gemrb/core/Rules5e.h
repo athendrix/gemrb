@@ -108,7 +108,79 @@ struct GEM_EXPORT FifthEditionRules {
 		ieDword classID = 0; // CLASS
 		std::string kit; // KIT: as PoolRules::kit
 		std::vector<int> picks; // columns 1..: the number of options at that class level (the last one goes on)
+		// FAMILY: groups of one family share their options (5echoice.2da GROUP names the family) and add up their
+		// picks: the feats of every class's Ability Score Improvement levels, the weapon masteries of the martial
+		// classes. The group's own name when the column is missing or '*'.
+		std::string family;
+		const std::string& Family() const { return family.empty() ? name : family; }
+		// RACE: a species' choice (a Goliath's Giant Ancestry): CLASS is '*' and the counts go by character level
+		ieDword raceID = 0;
 	};
+
+	// --- character creation: ability scores, backgrounds, feats (core/Chargen5e.h) ---
+
+	/** A 2024 background (5eback.2da, rows: background names). */
+	struct Background {
+		std::string name;
+		std::array<int, 3> abilities { -1, -1, -1 }; // ABILITIES: STR+DEX+CON, as indices 0 (STR) .. 5 (CHA)
+		ResRef feat; // FEAT: the origin feat, a 5efeats.2da row (empty: none)
+		ResRef marker; // SPELL: applied to a character made with this background (the background is the one whose marker it has)
+		std::vector<std::string> skills; // SKILLS: the 5e skill proficiencies, '+' separated (5eskill.2da rows)
+		ieStrRef nameRef = ieStrRef(-1); // NAME
+		ieStrRef descRef = ieStrRef(-1); // DESC
+	};
+	std::vector<Background> backgrounds;
+	const Background* GetBackground(const std::string& name) const;
+	/** The background of a character: the first whose SPELL is on it; nullptr for none. */
+	const Background* BackgroundOf(const Actor& actor) const;
+
+	/** A feat (5efeats.2da, rows: the feat's spell, also a 5echoice.2da option of the FEAT family). */
+	struct Feat {
+		enum class Type : uint8_t {
+			Origin,
+			General,
+			Increase // the Ability Score Improvement itself: +2 to one ability or +1 to two
+		};
+		ResRef spell;
+		Type type = Type::General;
+		std::vector<std::pair<int, int>> increases; // ABILITY: STR2, STR1+DEX1 (index 0..5, amount); '*' none
+		bool repeatable = false; // REPEAT: may be taken more than once (each application leaves a FEAT_MARKER effect)
+		int level = 1; // LEVEL: the character level it needs (4 for general feats)
+		std::vector<std::vector<AbilityMinimum>> prerequisites; // PREREQ, as in 5eclass.2da
+		ieDword saves = 0; // SAVES: save proficiencies it gives (Resilient), bits as 5eclass.2da SAVES
+	};
+	std::vector<Feat> feats;
+	const Feat* GetFeat(const ResRef& spell) const;
+	// FEAT_MARKER: the spell state (SPLSTATE.IDS) every feat spell sets, once per time it is taken; -1 none
+	int featMarkerState = -1;
+	// ABILITY_CAP: the highest score an ability increase (background, feat) may give
+	int abilityCap = 20;
+	// HIT_DICE: the hit point tables hold the class's hit die; a level gives its average (die / 2 + 1) or a roll of it
+	// (the host option LEVELUP_HP), the very first character level its maximum
+	bool hitDice = false;
+
+	/** A weapon mastery (5emastry.2da, rows: the option spells of the MASTERY choice family). */
+	struct Mastery {
+		ResRef option;
+		int proficiency = 0; // PROF: the weapon proficiency (an item's proficiency byte, WEAPPROF.IDS)
+		std::string property; // PROPERTY: CLEAVE, GRAZE, NICK, PUSH, SAP, SLOW, TOPPLE, VEX
+	};
+	std::vector<Mastery> masteries;
+	/** A mastery property's spell (5emprops.2da, rows: properties): applied on a hit, to the target or the attacker. */
+	struct MasteryProperty {
+		ResRef spell;
+		bool self = false; // TARGET: SELF (Vex) or TARGET
+		bool save = false; // SAVE: CON (Topple): a CON save against 8 + proficiency + the attack's ability modifier
+	};
+	std::map<std::string, MasteryProperty> masteryProperties;
+
+	/** A playable species' extras (5erace.2da, rows: RACE.IDS names). */
+	struct Species {
+		int scale = 100; // SCALE: the drawn size in percent (view only: a Goliath is a tall human)
+	};
+	std::map<ieDword, Species> species; // by race ID
+	/** The drawn size of a race in percent (100 without a row): presentation only, never the simulation. */
+	int RaceScale(ieDword race) const;
 
 	/** Why a per-class level-up is (not) possible (CheckClassLevelUp). */
 	enum class ClassLevelUp {
@@ -278,6 +350,8 @@ struct GEM_EXPORT FifthEditionRules {
 	const ChoiceOption* GetChoice(const ResRef& option) const;
 	const ChoiceGroup* GetChoiceGroup(const std::string& group) const;
 	std::map<std::string, int> namedStates; // the STATE_ rows of 5erules.2da (names without the prefix)
+	/** Whether the actor is in the spell state of a STATE_ row (false without the row). */
+	bool HasNamedState(const Actor& actor, const std::string& name) const;
 	int spellAdvantageState = -1; // SPELL_ADV_ATTACK: the actor's spell attack rolls have advantage
 	int spellDCBonusState = -1; // SPELL_DC_BONUS: the actor's spell save DCs are one higher
 	const KitRules* GetKit(ieDword kitIndex) const;
@@ -361,12 +435,14 @@ struct GEM_EXPORT FifthEditionRules {
 
 	/** A level's hit points without rolling: the maximum, or the 5e average (die / 2 + 1 per die). */
 	static int LevelHitPoints(const HitDie& die, bool maximum);
+	/** LEVELUP_HP (rolled): rolls (dice, sides, bonus) with the simulation's dice; empty for the average. */
+	using HitDieRoll = std::function<int(int dice, int sides, int bonus)>;
 	/**
 	 * 5e multiclass hit points gained (without constitution): the average of each class level gained,
 	 * except the very first character level (when every class starts at 0), which is the maximum of the
 	 * first class; the other classes' first levels use their table's level 2 row (the average).
 	 */
-	static int MulticlassHitPoints(const std::vector<ClassLevelGain>& classes);
+	static int MulticlassHitPoints(const std::vector<ClassLevelGain>& classes, const HitDieRoll& roll = HitDieRoll());
 
 	/** The levels of one class with a constitution hit point bonus: every class level up to the cap. */
 	static int ConBonusLevels(int classLevel, int cap);

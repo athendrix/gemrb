@@ -458,6 +458,9 @@ def SetupHP (pc, Level=None, LevelDiff=None):
 	Gains5e = None
 	if Multiclass5eClasses (pc) or DualClass5eLevels (pc):
 		Gains5e = []
+	elif Rules5e.Switch ("HIT_DICE") and NumClasses == 1 and not Dual[0] and not GameCheck.IsIWD2():
+		# 5erules.2da HIT_DICE: a single class's 5e hit dice too (the first level's maximum)
+		Gains5e = []
 
 	#loop through each class and update the hp
 	OldHP = GemRB.GetPlayerStat (pc, IE_MAXHITPOINTS, 1)
@@ -542,7 +545,11 @@ def SetupHP (pc, Level=None, LevelDiff=None):
 		if Dual[0]:
 			# the old class's levels: no hit points, but not the first character level either
 			Gains5e.append ((None, Levels[1], Levels[1]))
-		CurrentHP = Multiclass5e.MulticlassHitPoints (Gains5e)
+		# LEVELUP_HP (a host option): the later levels rolled with the game's dice, else their average
+		Roll = None
+		if Rules5e.Switch ("LEVELUP_HP"):
+			Roll = GemRB.Roll
+		CurrentHP = Multiclass5e.MulticlassHitPoints (Gains5e, Roll)
 
 	#update our hp values
 	GemRB.SetPlayerStat (pc, IE_MAXHITPOINTS, CurrentHP+OldHP)

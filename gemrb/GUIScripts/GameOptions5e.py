@@ -27,9 +27,9 @@ Options = (
 	("MULTICLASS_XP_PERCENT", "Multiclass XP", ((75, "75%"), (50, "50%"), (100, "100%")),
 		"The share of a character level's experience a multiclass level-up costs."),
 	("ABILITY_SCORES", "Ability scores", ((0, "Rolled"), (1, "Point buy"), (2, "Standard array")),
-		"How new characters get their ability scores (stored with the game; character generation rolls for now)."),
+		"How new characters get their ability scores: rolled (reroll as often as you like), 27-point buy (8-15), or the standard array 15, 14, 13, 12, 10, 8. A background then adds +2/+1 or +1/+1/+1."),
 	("LEVELUP_HP", "Level-up hit points", ((0, "Average"), (1, "Rolled")),
-		"Hit points gained at a level-up: the fixed average, or rolled (stored with the game; the average for now)."),
+		"Hit points gained at a level-up after the first: the fixed average of the hit die (half plus one), or rolled."),
 	("TURN_BASED", "Turn-based combat", ((0, "Off"),),
 		"Not available yet."),
 )
@@ -48,12 +48,12 @@ def Encode (values):
 	"""The NewGame command's text: NAME=VALUE;..."""
 	return ";".join ("%s=%d" % (name, values[name]) for name in sorted (values))
 
-def Apply (values):
-	"""Sets the running game's options (the host's commands)."""
+def Apply (values, local = False):
+	"""Sets the running game's options (the host's commands; local: this machine's scratch game only)."""
 	current = GemRB.GetGameOptions5e () or {}
 	for name, value in values.items ():
 		if current.get (name) != value:
-			GemRB.SetGameOption5e (name, value)
+			GemRB.SetGameOption5e (name, value, 1 if local else 0)
 
 def ValueText (option, value):
 	for v, text in option[2]:
@@ -137,17 +137,32 @@ def Close ():
 		OptionsWindow = None
 
 # the single-player new game: the options wait for the game (Start2.NewSingle loads it first)
+# the options chosen for a new game, until its chargen ends (LoadGame clears the tokens, so they
+# stay here: the GUI's modules live as long as the process)
+Pending = ""
+
 def SetPending (values):
-	GemRB.SetToken ("Options5e", Encode (values))
+	global Pending
+	Pending = Encode (values)
 
 def ApplyPending ():
-	text = GemRB.GetToken ("Options5e") or ""
+	"""Applies the options chosen for a new game to its game (idempotent). CharGen runs before
+	LoadGame (None) has replaced the game, so the ability screen (GUICG4) and CharGenEnd apply them
+	again; CharGenEnd then forgets them (ClearPending)."""
+	text = Pending
 	if not text:
 		return
-	GemRB.SetToken ("Options5e", "")
 	values = {}
 	for part in text.split (";"):
 		if "=" in part:
 			name, value = part.split ("=", 1)
 			values[name] = int (value)
-	Apply (values)
+	# a pre-generated character's scratch game: never the session's (Valhalla lobby)
+	try:
+		Apply (values, bool (GemRB.GetVar ("Pregenerate5e")))
+	except RuntimeError:
+		pass # no game yet
+
+def ClearPending ():
+	global Pending
+	Pending = ""

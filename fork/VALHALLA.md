@@ -490,6 +490,14 @@ choices, the characters and the start are session commands that the server runs 
   Female1–4, Male1–5 and the seven bdtp* ones, which the converter copies), then the profile's
   (`Interface::GetResourceDirectories`); before, an EE game listed only "default". When the game
   is running the seat joins it through the save channel (`ValhallaJoin.py`).
+- **5e character creation** (the mod's component 95, `fork/5e/README.md` "Character creation"). The host's
+  `ABILITY_SCORES` decides the scores: rolled by the server (`RollAbilities`), point buy or the standard array; the
+  description carries the background and its increases (`bg=NAME:a,b,c,d,e,f`, description version 3) and the server
+  checks both (`ValidateScores5e`). An imported character must be a pre-generated one whose record matches the
+  host's method and rules (`ValidateImport5e`, for the folder's files and uploads alike); otherwise the server
+  refuses it and the player sees why. The lobby's **Pre-generate character** makes one on the client alone (a scratch
+  game, the options set locally), which the client then lists and uploads like a picked file. In the browser it
+  lasts for the run: saving it to the player's machine needs a Valhalla file-save request (not there yet).
 - **Importing a character.** Chargen's *Import* lists the `.chr` files of the game's own characters folder
   (`GameCharactersPath` under `GamePath`, never the player's profile; names of at most 8 letters, digits, `_`, `-`, `#`;
   `GemRB.SessionCharacterFiles`), which the server, reading the same ROM, has too. An imported character keeps only

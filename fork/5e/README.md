@@ -50,8 +50,11 @@ spell states). Unknown rows are logged and ignored.
 | `ONE_SLOTTED_SPELL` | 0/1, host option | One spell that uses a slot (level 1+) per round, the 2024 rule. Cantrips, innate abilities and reactions are free. | engine |
 | `OPPORTUNITY_ATTACKS` | 0/1, host option | Leaving a hostile's melee reach provokes an attack (its reaction). | engine |
 | `TURN_BASED` | 0, host option | Placeholder: nothing reads it yet. | - |
-| `ABILITY_SCORES` | 0 rolled, 1 point buy, 2 standard array; host option | Stored with the game for character generation; the chargen screens still roll. | (GUI) |
-| `LEVELUP_HP` | 0 average, 1 rolled; host option | Stored with the game; level-ups still use the tables (the mod's are the 5e average). | (GUI) |
+| `ABILITY_SCORES` | 0 rolled, 1 point buy, 2 standard array; host option | How characters get their scores ("Character creation" below); a session's server checks it. | GUI + engine |
+| `LEVELUP_HP` | 0 average, 1 rolled; host option | With `HIT_DICE`: each level after the first gets the die's average (die / 2 + 1) or a roll of the simulation's dice. | GUI + engine |
+| `HIT_DICE` | 0/1 | The `HP*` tables are the classes' real hit dice (`SIDES` the die, `ROLLS` 1, the first level its maximum): single classes too go through the multiclass hit point rule, which then follows `LEVELUP_HP`. | GUI + engine |
+| `FEAT_MARKER` | spell state | Each feat or Ability Score Improvement taken leaves an effect setting it, with the feat as its source: a repeatable feat is counted by them. | engine |
+| `ABILITY_CAP` | score, default 20 | The highest score a background or feat raises an ability to. | engine |
 
 The rows marked *host option* (and `CHARACTER_LEVEL_CAP`, `XP_PER_LEVEL_ABOVE_20`,
 `MULTICLASS_XP_PERCENT`) are only the defaults: the host chooses them once at a new game (the
@@ -405,6 +408,67 @@ are unchanged.
 - State: pending metamagic and pools used are simulation state (hashed only when set; saved in the
   `C5EF` chunk; sent in the client's actor details). A long rest (8 hours) refills every pool.
 
+### Character creation (`ABILITY_SCORES`, `5eback.2da`, `5efeats.2da`, `5emastry.2da`, `5emprops.2da`, `5erace.2da`)
+
+`core/Chargen5e.cpp`, `GUIScripts/GUICG4.py`, `Background5e.py`; the mod's component 95 writes the tables.
+
+- **Ability scores**: `GUICG4.py` offers the host's method. *Rolled* is BG's reroll (in single player
+  and for pre-generated characters `GemRB.RollAbilities5e`, the simulation's RNG; in sessions the
+  server's `RollAbilities`); *point buy* starts every score at 8 with 27 points (2024 costs: 9–13 one
+  point each, 14 two more, 15 two more; nothing above 15); the *standard array* starts at 15, 14, 13,
+  12, 10, 8 and the +/− buttons swap scores. The session server checks the result
+  (`SessionCharGen::ValidateScores5e`): the method's limits on the scores before the background, a
+  background when the game has backgrounds, the increases.
+- **Backgrounds** (`5eback.2da`, rows: names): `ABILITIES` (three, `STR+DEX+CON`), `FEAT` (the
+  origin feat, a `5efeats.2da` row), `SPELL` (a marker applied to the character, which carries its
+  skill bonuses), `SKILLS`, `NAME`/`DESC` (strrefs). `Background5e.py` comes after the ability scores
+  (in the import window, GUICG 20): the background, then +2/+1 or +1/+1/+1 to its abilities
+  (`GemRB.CheckBackground5e` offers only what the cap allows). The choice travels as the
+  `Background5e` token (`NAME:a,b,c,d,e,f`, the six increases; `Chargen5e::ParseChoice` is strict and
+  bounded) and in a session's character description (`bg=`); `CharGenEnd.py`
+  (`GemRB.ApplyBackground5e`) or the server applies the marker and the origin feat.
+- **Feats** (`5efeats.2da`, rows: the feat's spell): `TYPE` (`ORIGIN`, `GENERAL`, `INCREASE`),
+  `ABILITY` (`STR2`, `STR1+DEX1`), `REPEAT`, `LEVEL`, `PREREQ`, `SAVES` (save proficiencies: Resilient).
+  The general feats and Ability Score Improvements are the `FEAT` family of `5epicks.2da` (a `FAMILY`
+  column: several groups, one per class, share their options; picks add up over a multiclass's
+  classes); the feature choice window offers them. Engine hooks (`Features5e`): Tough (`TOUGH`: +2 HP
+  per level), Savage Attacker, Tavern Brawler, Great Weapon Master, Heavy Armor Master,
+  Sharpshooter, War Caster (`Combat5e`), Sentinel.
+- **Weapon Mastery** (`5emastry.2da`, rows: option spells; `PROF` the weapon proficiency,
+  `PROPERTY`): the `MASTERY` family. On a hit with a mastered weapon (`attackContext5e`): Cleave, Graze
+  (a miss), Nick, Push in the engine; Sap, Slow, Topple (`SAVE CON`), Vex (`TARGET SELF`) apply the
+  spell of `5emprops.2da`.
+- **Species** (`5erace.2da`, rows: `RACE.IDS` names): `SCALE`, the size the race is drawn at in
+  percent (`Actor::DrawActorSprite` scales the frames, nearest neighbour, cached): presentation only,
+  the simulation never reads it. `5epicks.2da` `RACE` gives a species its own choice (the Goliath's
+  Giant Ancestry, by character level). `bg2/GUICG8.py` lists the first seven races and the species
+  of `5erace.2da` (more buttons in the same column).
+
+### Pre-generated characters
+
+The single player menu's **Pre-generate character** (`bg2/Start2.py`) and the Valhalla lobby's
+(`ValhallaStart.py`) choose 5e options for it, run character creation on a scratch game and save a
+level 1 `characters/<name>.chr` (`ExportFile.py`, `GemRB.SavePregenerated5e`). After the creature
+the file carries a record (`Chargen5e::Record`): the 8 bytes `BG5EPREG`, a 32-bit length (at most
+1024) and text: the method, the final scores, the background and increases, race, class and kit,
+for a rolled character the simulation RNG's state before the roll (`Chargen5e::RollLog`), the
+`RulesKey` of the game (backgrounds, ability cap, per-class levels, multiclass rules, legacy species,
+uncapped levels) and an FNV seal over all of it. GemRB and the EEs ignore what follows the creature.
+
+When a 5e game takes the character in (`ImportFile.py`: `GemRB.CheckImport5e` in single player; the
+session server's `Validate` for the folder's files and the uploads, `CharacterAsset`), the record
+must be there, intact (`ReadRecord` is bounded: the trailer right after the creature the CHR header
+names, a length inside the file), match the creature's scores, race, class and kit, use the host's
+method (point buy and the array checked exactly; rolled: `ReplayRoll` rolls again from the state,
+with a private RNG, and the total and exceptional strength must be the roll's), and have the
+game's rules key. Otherwise the player sees why. The record makes a game-rolled character tell
+itself apart from a hand-edited one; it is not a signature (anyone can compute the seal), which is
+enough for a family game. A character from elsewhere (no record) is refused in a 5e game.
+
+In a session client a pre-generated character becomes one of the player's own files for the run
+(`SessionCharacterFiles` lists it; the import sends it as an upload); the client's options for it
+are set on its scratch game only (`SetGameOption5e(..., local)`), never sent to the server.
+
 ## What the mod should do on GemRB
 
 Ship:
@@ -452,10 +516,14 @@ of its own):
 - Multiclassing checked by gtest (formulas, proficiency) and demo/Tests.py (formulas) only, not
   in a running BG2.
 - Dual-classing into a prepared priest (`DualClass.py`) still learns the whole level-1 list.
-- Advantage on ability checks.
+- Advantage on ability checks (so Large Form has none).
+- Character creation: Crafter, Polearm Master and Shield Master; Powerful Build; Musician's Heroic
+  Inspiration (Bless); a per-character visual scale (only per species); in the browser (wasm) a
+  pre-generated character lasts for the run only, until Valhalla can save a file to the player's
+  machine.
 - Combat rules (action economy, reactions, opportunity attacks, concentration, spell attacks,
   upcasting): checked by gtest (`Test_Combat5e.cpp`) and the real-data suite's table checks, not
-  in a running BG2 yet. The `ABILITY_SCORES` and `LEVELUP_HP` host options are stored only.
+  in a running BG2 yet.
 - 5e monster save proficiencies (creatures without a class row get none).
 - The priest choice reuses the level-up mage spell window (`GUIREC` window 8); its title still
   says mage spells. Checked for syntax and logic only, not in a running BG2.

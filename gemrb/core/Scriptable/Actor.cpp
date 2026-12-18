@@ -44,9 +44,11 @@
 #include "GameScript/GameScript.h"
 #include "Scriptable/InfoPoint.h"
 #include "System/FileFilters.h"
+#include "Video/RLE.h"
 
 #include <cmath>
 #include <string>
+#include <unordered_map>
 
 namespace GemRB {
 
@@ -3089,6 +3091,8 @@ void Actor::RefreshHP()
 	} else {
 		bonus = GetHpAdjustment(bonlevel);
 	}
+	// 5e feats: Tough
+	if (!third) bonus += Features5e::ExtraHitPoints(*this);
 
 	if (bonus < 0 && (Modified[IE_MAXHITPOINTS] + bonus) <= 0) {
 		bonus = 1 - Modified[IE_MAXHITPOINTS];
@@ -7015,7 +7019,10 @@ void Actor::InitRound(ieDword gameTime)
 	offhandBonus5e = false;
 	if (!third && attackcount > 0 && FifthEditionRules::Active().offhandBonusAction && Combat5e::Enabled() && IsDualWielding()) {
 		if (attackcount > 1) attackcount--;
-		if (Combat5e::HasBonusAction(*this)) {
+		if (Features5e::NickOffhand(*this)) {
+			// the Nick mastery: the off-hand attack is part of the Attack action
+			attackcount++;
+		} else if (Combat5e::HasBonusAction(*this)) {
 			attackcount++;
 			offhandBonus5e = true;
 		}
@@ -7702,8 +7709,13 @@ void Actor::PerformAttack(ieDword gameTime)
 		AppendFormat(buffer, "Left: {} | ", attackcount);
 		AppendFormat(buffer, "Next: {} ", Timers.nextAttack);
 	}
-	if (Combat5e::Enabled()) combat5e.attackRound = Combat5e::Round();
+	attackContext5e = 0;
+	if (Combat5e::Enabled()) {
+		if (combat5e.attackRound != Combat5e::Round()) attackContext5e |= Features5e::FirstAttackOfRound;
+		combat5e.attackRound = Combat5e::Round();
+	}
 	ResolveAttack(target, wi, tohit, DamageBonus, CriticalBonus, buffer);
+	attackContext5e = 0;
 }
 
 bool Actor::OpportunityAttack5e(Actor* target)
@@ -7725,7 +7737,9 @@ bool Actor::OpportunityAttack5e(Actor* target)
 	PlaySwingSound(weaponInfo[0]);
 	target->AttackedBy(this);
 	std::string buffer = "(Opportunity) ";
+	attackContext5e = Features5e::OpportunityAttack;
 	ResolveAttack(target, weaponInfo[0], tohit, DamageBonus, CriticalBonus, buffer);
+	attackContext5e = 0;
 	usedLeftHand = savedHand;
 	return true;
 }
@@ -7798,6 +7812,10 @@ void Actor::ResolveAttack(Actor* target, const WeaponInfo& wi, int tohit, int Da
 			// make sure not to discard other damage bonuses from above
 			int dmgBon = DamageBonus - hittingheader->DamageBonus + hittingheader->AltDamageBonus;
 			damage += LuckyRoll(hittingheader->AltDiceThrown, hittingheader->AltDiceSides, dmgBon, LR_DAMAGELUCK);
+		} else if (!third) {
+			// 5e feats: Savage Attacker, Tavern Brawler (Features5e::WeaponDamageDice)
+			damage += Features5e::WeaponDamageDice(*this, wi, hittingheader->DiceThrown, hittingheader->DiceSides, DamageBonus, attackContext5e,
+							       [this](int dice, int sides, int bonus) { return LuckyRoll(dice, sides, bonus, LR_DAMAGELUCK); });
 		} else {
 			damage += LuckyRoll(hittingheader->DiceThrown, hittingheader->DiceSides, DamageBonus, LR_DAMAGELUCK);
 		}
@@ -7890,6 +7908,8 @@ void Actor::ResolveAttack(Actor* target, const WeaponInfo& wi, int tohit, int Da
 		if (wi.wflags & WEAPON_RANGED) { //Launch the projectile anyway
 			UseItem(wi.slot, -2, target, UI_MISS | UI_NOAURA);
 		}
+		// 5e weapon mastery: Graze
+		if (!third) Features5e::WeaponMiss(*this, *target, wi, target->ConvertDamageType(int(damagetype)));
 		ResetState();
 		buffer.append("[Missed]");
 		Log(COMBAT, "Attack", "{}", buffer);
@@ -7899,6 +7919,8 @@ void Actor::ResolveAttack(Actor* target, const WeaponInfo& wi, int tohit, int Da
 	ModifyWeaponDamage(wi, target, damage, critical);
 	// 5e class features: Hex's extra damage, the target's Deflect Attacks
 	if (!third) damage = Features5e::WeaponHit(*this, *target, damage);
+	// 5e feats and weapon mastery
+	if (!third) damage = Features5e::FeatHit(*this, *target, wi, damage, target->ConvertDamageType(int(damagetype)), attackContext5e);
 
 	if (third && target->GetStat(IE_MC_FLAGS) & MC_INVULNERABLE) {
 		Log(COMBAT, "Actor", "Attacking invulnerable target, nulifying damage!");
@@ -8618,10 +8640,75 @@ void Actor::WalkTo(const Point& Des, ieDword flags, int MinDistance, FindPathReq
 	Movable::WalkTo(Des, MinDistance, InRequestType);
 }
 
+// A copy of a paletted animation frame drawn at another size (nearest neighbour), for a species drawn larger or smaller
+// (5erace.2da SCALE: the Goliath) or a Goliath in Large Form. View only: the simulation, its hashes and its paths never
+// see it. The copies of the frames last drawn are kept (bounded), each with its source so a reused address never matches.
+static Holder<Sprite2D> ScaledFrame(const Holder<Sprite2D>& source, int percent)
+{
+	struct Entry {
+		Holder<Sprite2D> source;
+		int percent = 100;
+		Holder<Sprite2D> scaled;
+	};
+	static std::unordered_map<const Sprite2D*, Entry> cache;
+	const auto found = cache.find(source.get());
+	if (found != cache.end() && found->second.source == source && found->second.percent == percent) return found->second.scaled;
+
+	const PixelFormat& format = source->Format();
+	const Size size = source->Frame.size;
+	if (format.Bpp != 1 || size.w <= 0 || size.h <= 0 || size.w > 2048 || size.h > 2048) return source;
+	const int w = std::max(1, size.w * percent / 100);
+	const int h = std::max(1, size.h * percent / 100);
+	const Sprite2D& locked = *source;
+	const uint8_t* pixels = static_cast<const uint8_t*>(locked.LockSprite());
+	if (!pixels) return source;
+	struct Unlock {
+		const Holder<Sprite2D>& sprite;
+		~Unlock() { sprite->UnlockSprite(); }
+	} unlock { source };
+	uint8_t* decoded = nullptr;
+	int pitch = source->GetPitch() ? source->GetPitch() : size.w;
+	if (format.RLE) {
+		decoded = DecodeRLEData(pixels, size, format.ColorKey);
+		pixels = decoded;
+		pitch = size.w;
+	}
+	uint8_t* out = static_cast<uint8_t*>(malloc(size_t(w) * size_t(h)));
+	if (!out) {
+		free(decoded);
+		return source;
+	}
+	for (int y = 0; y < h; ++y) {
+		const uint8_t* row = pixels + size_t(y * size.h / h) * size_t(pitch);
+		for (int x = 0; x < w; ++x) {
+			out[size_t(y) * size_t(w) + size_t(x)] = row[x * size.w / w];
+		}
+	}
+	free(decoded);
+	PixelFormat scaledFormat = format;
+	scaledFormat.RLE = false;
+	const Region frame(source->Frame.x * percent / 100, source->Frame.y * percent / 100, w, h);
+	Holder<Sprite2D> scaled = VideoDriver->CreateSprite(frame, out, scaledFormat);
+	if (cache.size() >= 4096) cache.clear();
+	cache[source.get()] = Entry { source, percent, scaled };
+	return scaled;
+}
+
+// the drawn size in percent: the species' (5erace.2da SCALE), a quarter more in Large Form (view only)
+static int ViewScale(const Actor& actor)
+{
+	const FifthEditionRules& rules = FifthEditionRules::Active();
+	if (!rules.loaded || rules.species.empty()) return 100;
+	int percent = rules.RaceScale(actor.GetStat(IE_RACE));
+	if (rules.HasNamedState(actor, "LARGE_FORM")) percent = percent * 125 / 100;
+	return Clamp(percent, 50, 250);
+}
+
 void Actor::DrawActorSprite(const Point& p, BlitFlags flags,
 			    const std::vector<AnimationPart>& animParts, const Color& tint) const
 {
 	if (tint.a == 0) return;
+	const int percent = ViewScale(*this);
 
 	if (!anims->lockPalette) {
 		flags |= BlitFlags::COLOR_MOD;
@@ -8636,6 +8723,7 @@ void Actor::DrawActorSprite(const Point& p, BlitFlags flags,
 		auto& palette = part.second;
 
 		Holder<Sprite2D> currentFrame = anim->CurrentFrame();
+		if (currentFrame && percent != 100) currentFrame = ScaledFrame(currentFrame, percent);
 		if (currentFrame) {
 			if (palette) {
 				palette->TranslucentShadowColor(CFGCache.translucentShadows);

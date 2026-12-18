@@ -482,7 +482,9 @@ namespace Combat5e {
 		// a CON save: the engine's death save is the 5e CON save (rules-spec 4)
 		constexpr ieDword conSave = 2;
 		int roll = RAND(1, 20);
-		const int advantage = rules.SaveAdvantage(actor, conSave);
+		int advantage = rules.SaveAdvantage(actor, conSave);
+		// War Caster: advantage on concentration saves (cancelled by a disadvantage)
+		if (rules.HasNamedState(actor, "WAR_CASTER")) advantage = advantage < 0 ? 0 : 1;
 		if (advantage) {
 			const int second = RAND(1, 20);
 			roll = advantage > 0 ? std::max(roll, second) : std::min(roll, second);

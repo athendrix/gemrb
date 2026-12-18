@@ -130,6 +130,13 @@ namespace SessionRules {
 		return FifthEditionRules::Active();
 	}
 
+	/** LEVELUP_HP: rolled hit points with the simulation's dice (core->Roll), else none (the average). */
+	inline FifthEditionRules::HitDieRoll HitDieRoll()
+	{
+		if (!Rules().levelUpHPRolled) return {};
+		return [](int dice, int sides, int bonus) { return core->Roll(dice, sides, bonus); };
+	}
+
 	// 5eclass.2da field of a class (Rules5e.ClassValue)
 	inline std::string ClassValue5e(const std::string& className, const char* column)
 	{

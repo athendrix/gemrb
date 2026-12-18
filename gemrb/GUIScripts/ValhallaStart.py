@@ -199,6 +199,7 @@ def Lobby (Info):
 	Saves = Info["Saves"]
 	if not Info["Host"]:
 		SetStatus ("Waiting for the host to choose a game...\nYou create your character as soon as the host starts a new one.", Info)
+		PregenerateButton ((0,))
 		return
 	if Requested:
 		SetStatus ("Waiting for the server...", Info)
@@ -229,6 +230,47 @@ def Lobby (Info):
 		SetStatus ("You are the host. Next: press %s for a new game, or continue the saved one.\nIn a new game everyone creates their own character." % Names, Info)
 	else:
 		SetStatus ("You are the host. Next: press %s to start a new game.\nEveryone creates their own character, then you start the game." % Names, Info)
+	PregenerateButton ((1, 5, 4) if len (Offered) <= 2 else (1, 2, 4, 5))
+
+# Pre-generate character (fork/5e/README.md "Pre-generated characters"): a level 1 character made
+# on this machine alone, under 5e options chosen for it (never the session's), saved with the
+# record of how it was made; it is one of this player's own files from then on, which an import
+# in the session's character creation sends to the server, which checks it
+def PregenerateButton (Slots):
+	if not GemRB.HasResource ("5eback", RES_2DA):
+		return
+	for Index in Slots:
+		Button = StartWindow.GetControl (Index)
+		if Button and not Button.IsVisible ():
+			SetButton (Index, "Pre-generate character", Pregenerate)
+			return
+
+def Pregenerate ():
+	global StartWindow
+	import GameOptions5e
+	if StartWindow:
+		StartWindow.Close ()
+		StartWindow = None
+	SetStatusNone ()
+	def Begin (values):
+		GemRB.SetVar ("Pregenerate5e", 1)
+		GemRB.SetVar ("ValhallaPregen", 1)
+		GameOptions5e.SetPending (values)
+		GemRB.SetVar ("PlayMode", None) # CharGenEnd: export instead of play
+		GemRB.SetVar ("ValhallaCharGen", 0)
+		GemRB.SetVar ("Slot", 1)
+		GemRB.LoadGame (None)
+		GemRB.SetNextScript ("CharGen")
+	def Back ():
+		GemRB.SetNextScript ("ValhallaStart")
+	GameOptions5e.Open (Begin, Back)
+
+def BackFromPregenerate ():
+	GemRB.SetVar ("Pregenerate5e", 0)
+	GemRB.SetVar ("ValhallaPregen", 0)
+	GemRB.SetToken ("Background5e", "")
+	GemRB.QuitGame ()
+	GemRB.SetNextScript ("ValhallaStart")
 
 def NewGamePress (Campaign):
 	# a closure without default arguments: GemRB passes a callback as many arguments as it takes

@@ -111,12 +111,13 @@ def LevelHitPoints (die, maximum):
 		return rolls * sides + bonus
 	return rolls * (sides // 2 + 1) + bonus
 
-def MulticlassHitPoints (gains):
+def MulticlassHitPoints (gains, roll=None):
 	"""Hit points (without constitution) for class levels gained: gains holds one (table, fromLevel,
 	toLevel) per class, the first class first; table is the list of hit point table rows (row 0 is
 	class level 1) or None for a class that gains nothing (the old class of a dual-class).
 	Every level gives its average, except the very first character level (every class from 0):
-	the first class's maximum. Other classes' first levels use their level 2 row (the average)."""
+	the first class's maximum. Other classes' first levels use their level 2 row (the average).
+	roll (dice, sides, bonus), when given (LEVELUP_HP rolled), rolls the later levels instead."""
 
 	firstCharacterLevel = all (gain[1] <= 0 for gain in gains)
 	hp = 0
@@ -126,7 +127,11 @@ def MulticlassHitPoints (gains):
 		for level in range (max(0, fromLevel), toLevel):
 			maximum = firstCharacterLevel and i == 0 and level == 0
 			row = 0 if maximum else min(max(level, 1), len(table) - 1)
-			hp += max(1, LevelHitPoints (table[row], maximum))
+			sides, rolls, bonus = table[row]
+			if roll and not maximum and rolls > 0 and sides > 0:
+				hp += max(1, roll (rolls, sides, bonus))
+			else:
+				hp += max(1, LevelHitPoints (table[row], maximum))
 	return hp
 
 def ConBonusLevels (classLevel, cap):

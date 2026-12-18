@@ -465,16 +465,195 @@ namespace Features5e {
 		}
 	}
 
+	// --- feats and weapon mastery ---
+
+	static int ProficiencyOf(const Actor& actor)
+	{
+		return FifthEditionRules::ProficiencyBonus(Rules().ProficiencyLevel(actor));
+	}
+
+	static int CharacterLevel(const Actor& actor);
+
+	int ExtraHitPoints(const Actor& actor)
+	{
+		if (!Rules().HasNamedState(actor, "TOUGH")) return 0;
+		return 2 * std::max(1, CharacterLevel(actor));
+	}
+
+	int WeaponDamageDice(const Actor& attacker, const WeaponInfo& wi, int dice, int sides, int bonus, uint8_t context, const std::function<int(int, int, int)>& roll)
+	{
+		const FifthEditionRules& rules = Rules();
+		const bool fist = wi.slot == Inventory::GetFistSlot();
+		// Tavern Brawler: unarmed strikes deal 1d4, and a 1 is rolled again
+		const bool brawler = fist && rules.HasNamedState(attacker, "TAVERN_BRAWLER");
+		if (brawler && dice == 1 && sides < 4) sides = 4;
+		auto once = [&]() {
+			int damage = roll(dice, sides, bonus);
+			if (brawler && damage - bonus == 1) damage = roll(dice, sides, bonus);
+			return damage;
+		};
+		int damage = once();
+		// Savage Attacker: once a turn (the round's first attack), the damage dice twice, the better roll kept
+		if (context & FirstAttackOfRound && rules.HasNamedState(attacker, "SAVAGE_ATTACKER")) {
+			damage = std::max(damage, once());
+		}
+		return damage;
+	}
+
+	std::string MasteryOf(const Actor& actor, int proficiency)
+	{
+		for (const auto& mastery : Rules().masteries) {
+			if (mastery.proficiency != proficiency) continue;
+			const auto* choice = Rules().GetChoice(mastery.option);
+			if (choice ? HasFeature(actor, *choice) : actor.fxqueue.HasSource(mastery.option) != nullptr) return mastery.property;
+		}
+		return "";
+	}
+
+	// body armour of the heavy kinds (chain, splint, plate: the item's animation 3A or 4A)
+	static bool HeavyArmour(const Actor& actor)
+	{
+		const CREItem* worn = actor.inventory.GetSlotItem(ieDword(Inventory::GetArmorSlot()));
+		if (!worn) return false;
+		const Item* itm = gamedata->GetItem(worn->ItemResRef, true);
+		if (!itm) return false;
+		const char* anim = itm->AnimationType.c_str();
+		const bool heavy = anim[1] == 'A' && (anim[0] == '3' || anim[0] == '4');
+		gamedata->FreeItem(itm, worn->ItemResRef, false);
+		return heavy;
+	}
+
+	// the ability modifier of a weapon attack: DEX for ranged weapons, else STR (finesse picks the better)
+	static int AttackAbilityModifier(const Actor& attacker, const WeaponInfo& wi)
+	{
+		const int str = FifthEditionRules::AbilityModifier(int(attacker.GetStat(IE_STR)));
+		const int dex = FifthEditionRules::AbilityModifier(int(attacker.GetStat(IE_DEX)));
+		if (wi.wflags & WEAPON_RANGED) return dex;
+		if (wi.wflags & WEAPON_FINESSE) return std::max(str, dex);
+		return str;
+	}
+
+	static void ApplyPropertySpell(Actor& attacker, Actor& target, const FifthEditionRules::MasteryProperty& prop)
+	{
+		if (prop.spell.IsEmpty()) return;
+		Actor& on = prop.self ? attacker : target;
+		core->ApplySpell(prop.spell, &on, &attacker, int(attacker.GetXPLevel(true)));
+	}
+
+	static void Mastery(Actor& attacker, Actor& target, const WeaponInfo& wi, int damageType, uint8_t context)
+	{
+		const std::string property = MasteryOf(attacker, wi.prof);
+		if (property.empty()) return;
+		const FifthEditionRules& rules = Rules();
+		const auto propIt = rules.masteryProperties.find(property);
+		if (property == "PUSH") {
+			// 10 feet away from the attacker, unless the target is large
+			if (target.GetStat(IE_MC_FLAGS) & MC_LARGE_CREATURE) return;
+			static EffectRef fx_wing_buffet_ref = { "WingBuffet", -1 };
+			auto push = EffectQueue::CreateEffect(fx_wing_buffet_ref, 4, 2, FX_DURATION_INSTANT_LIMITED);
+			if (!push) return;
+			push->Duration = 1;
+			push->Source = attacker.Pos;
+			core->ApplyEffect(std::move(push), &target, &attacker);
+		} else if (property == "CLEAVE") {
+			// once a turn: the weapon's dice (no modifier) to the nearest other enemy within reach
+			if (!(context & FirstAttackOfRound) || !(wi.wflags & WEAPON_MELEE) || !wi.extHeader || !attacker.GetCurrentArea()) return;
+			const Map* area = attacker.GetCurrentArea();
+			std::vector<Actor*> near = area->GetAllActorsInRadius(attacker.Pos, GA_NO_DEAD | GA_NO_NEUTRAL | GA_NO_ALLY | GA_NO_SELF | GA_NO_UNSCHEDULED | GA_NO_HIDDEN,
+									      wi.range ? wi.range : 1, &attacker);
+			Actor* second = nullptr;
+			for (Actor* other : near) {
+				if (other == &target || other->GetStat(IE_STATE_ID) & STATE_DEAD) continue;
+				if (!second || Distance(attacker.Pos, other->Pos) < Distance(attacker.Pos, second->Pos)) second = other;
+			}
+			if (!second) return;
+			const int damage = core->Roll(wi.extHeader->DiceThrown, wi.extHeader->DiceSides, 0);
+			if (damage > 0) second->Damage(damage, damageType, &attacker);
+		} else if (propIt != rules.masteryProperties.end()) {
+			const FifthEditionRules::MasteryProperty& prop = propIt->second;
+			if (prop.save) {
+				// a CON save (the engine's death save) against 8 + proficiency + the attack's ability modifier
+				constexpr ieDword conSave = 2;
+				const int dc = 8 + ProficiencyOf(attacker) + AttackAbilityModifier(attacker, wi);
+				int roll = RAND(1, 20);
+				const int advantage = rules.SaveAdvantage(target, conSave);
+				if (advantage) {
+					const int other = RAND(1, 20);
+					roll = advantage > 0 ? std::max(roll, other) : std::min(roll, other);
+				}
+				const int modifier = rules.saves ? rules.SaveModifier(target, conSave) : FifthEditionRules::AbilityModifier(int(target.GetStat(IE_CON)));
+				if (roll + modifier >= dc) return;
+			}
+			ApplyPropertySpell(attacker, target, prop);
+		}
+	}
+
+	int FeatHit(Actor& attacker, Actor& target, const WeaponInfo& wi, int damage, int damageType, uint8_t context)
+	{
+		const FifthEditionRules& rules = Rules();
+		if (!rules.loaded) return damage;
+		// Great Weapon Master: a heavy (two-handed melee) weapon's hit deals the proficiency bonus more
+		if (wi.wflags & WEAPON_MELEE && wi.itemflags & IE_INV_ITEM_TWOHANDED && rules.HasNamedState(attacker, "GREAT_WEAPON_MASTER")) {
+			damage += ProficiencyOf(attacker);
+		}
+		// Heavy Armor Master: bludgeoning, piercing and slashing damage less by the proficiency bonus in heavy armour
+		if (rules.HasNamedState(target, "HEAVY_ARMOR_MASTER") && HeavyArmour(target)) {
+			damage = std::max(0, damage - ProficiencyOf(target));
+		}
+		Mastery(attacker, target, wi, damageType, context);
+		// Sentinel: a creature hit by its opportunity attack stops
+		if (context & OpportunityAttack && rules.HasNamedState(attacker, "SENTINEL")) {
+			const auto it = rules.masteryProperties.find("SENTINEL");
+			if (it != rules.masteryProperties.end()) ApplyPropertySpell(attacker, target, it->second);
+		}
+		return damage;
+	}
+
+	void WeaponMiss(Actor& attacker, Actor& target, const WeaponInfo& wi, int damageType)
+	{
+		if (!Rules().loaded || MasteryOf(attacker, wi.prof) != "GRAZE") return;
+		const int damage = AttackAbilityModifier(attacker, wi);
+		if (damage > 0) target.Damage(damage, damageType, &attacker);
+	}
+
+	bool NickOffhand(const Actor& actor)
+	{
+		if (!Rules().loaded) return false;
+		const WeaponInfo& offhand = actor.weaponInfo[1];
+		return offhand.extHeader && MasteryOf(actor, offhand.prof) == "NICK";
+	}
+
 	// --- class features chosen on the level-up screen ---
+
+	static const FifthEditionRules::Feat* FeatOf(const FifthEditionRules::ChoiceOption& option)
+	{
+		return Rules().GetFeat(option.option);
+	}
+
+	// how many times the actor has the option: a repeatable feat (an Ability Score Improvement) once per
+	// FEAT_MARKER effect it left, anything else once or not at all
+	static int OptionCount(const Actor& actor, const FifthEditionRules::ChoiceOption& option)
+	{
+		if (option.innate) return actor.spellbook.KnowSpell(option.option) ? 1 : 0;
+		const auto* feat = FeatOf(option);
+		const int marker = Rules().featMarkerState;
+		if (feat && feat->repeatable && marker >= 0) {
+			static EffectRef fx_set_state_ref = { "State:Set", -1 };
+			return int(actor.fxqueue.CountEffects(fx_set_state_ref, 0xffffffff, ieDword(marker), ResRef(), option.option));
+		}
+		return actor.fxqueue.HasSource(option.option) != nullptr ? 1 : 0;
+	}
 
 	bool HasFeature(const Actor& actor, const FifthEditionRules::ChoiceOption& option)
 	{
-		if (option.innate) return actor.spellbook.KnowSpell(option.option);
-		return actor.fxqueue.HasSource(option.option) != nullptr;
+		return OptionCount(actor, option) > 0;
 	}
+
+	static int CharacterLevel(const Actor& actor);
 
 	static int ClassLevelOfGroup(const Actor& actor, const FifthEditionRules::ChoiceGroup& group)
 	{
+		if (group.raceID) return actor.GetBase(IE_RACE) == group.raceID ? CharacterLevel(actor) : 0;
 		if (!group.kit.empty()) {
 			const std::string kit = KitRowName(actor);
 			if (group.kit[0] == '!' ? kit == group.kit.substr(1) : kit != group.kit) return 0;
@@ -489,31 +668,92 @@ namespace Features5e {
 		return group.picks[size_t(std::min<int>(level, int(group.picks.size())) - 1)];
 	}
 
-	// the group's options the actor has, and those it could take at its class level
-	static void CountOptions(const Actor& actor, const FifthEditionRules::ChoiceGroup& group, int& known, std::vector<ResRef>* open)
+	// a family's picks (the sum of its groups') and its highest class level among them
+	static void FamilyPicks(const Actor& actor, const std::string& family, int& picks, int& level)
+	{
+		picks = 0;
+		level = 0;
+		for (const auto& group : Rules().choiceGroups) {
+			if (group.Family() != family) continue;
+			picks += FeaturePicks(actor, group);
+			level = std::max(level, ClassLevelOfGroup(actor, group));
+		}
+	}
+
+	// the character level a feat's LEVEL is compared with
+	static int CharacterLevel(const Actor& actor)
+	{
+		const int level5e = Rules().CharacterLevel(actor);
+		if (level5e > 0) return level5e;
+		if (!actor.classLevels5e.Empty()) return actor.classLevels5e.Total();
+		return int(actor.GetXPLevel(false));
+	}
+
+	// whether a feat may be taken now (besides having picks left): its level, prerequisites, repeats and the cap
+	static bool FeatAllowed(const Actor& actor, const FifthEditionRules::ChoiceOption& option, std::string* reason)
+	{
+		auto refuse = [reason](std::string why) {
+			if (reason) *reason = std::move(why);
+			return false;
+		};
+		const auto* feat = FeatOf(option);
+		if (!feat) return true;
+		if (OptionCount(actor, option) > 0 && !feat->repeatable) return refuse("already chosen");
+		if (CharacterLevel(actor) < feat->level) return refuse("character level too low");
+		static const std::array<unsigned int, 6> stats { IE_STR, IE_DEX, IE_CON, IE_INT, IE_WIS, IE_CHR };
+		if (!feat->prerequisites.empty()) {
+			bool met = false;
+			for (const auto& alternative : feat->prerequisites) {
+				met = met || std::all_of(alternative.begin(), alternative.end(), [&actor](const FifthEditionRules::AbilityMinimum& minimum) {
+					      return int(actor.GetBase(minimum.stat)) >= minimum.score;
+				      });
+			}
+			if (!met) return refuse("prerequisites not met");
+		}
+		for (const auto& increase : feat->increases) {
+			if (int(actor.GetBase(stats[size_t(increase.first)])) + increase.second > Rules().abilityCap) return refuse("an ability would go above its cap");
+		}
+		return true;
+	}
+
+	// the family's options the actor has (repeats counted), and those it could take at its class level
+	static void CountOptions(const Actor& actor, const std::string& family, int level, int& known, std::vector<ResRef>* open)
 	{
 		known = 0;
-		const int level = ClassLevelOfGroup(actor, group);
 		for (const auto& option : Rules().choiceOptions) {
-			if (option.group != group.name) continue;
-			if (HasFeature(actor, option)) {
-				++known;
-			} else if (open && level >= option.level) {
+			if (option.group != family) continue;
+			const int count = OptionCount(actor, option);
+			known += count;
+			const auto* feat = FeatOf(option);
+			if (count > 0 && !(feat && feat->repeatable)) continue;
+			if (open && level >= option.level && FeatAllowed(actor, option, nullptr)) {
 				open->push_back(option.option);
 			}
+		}
+		// the origin feat of the character's background was not a pick
+		const auto* background = Rules().BackgroundOf(actor);
+		if (background && !background->feat.IsEmpty()) {
+			const auto* choice = Rules().GetChoice(background->feat);
+			if (choice && choice->group == family && OptionCount(actor, *choice) > 0) --known;
 		}
 	}
 
 	std::vector<FeatureChoice> FeatureChoices(const Actor& actor)
 	{
 		std::vector<FeatureChoice> result;
+		std::vector<std::string> families;
 		for (const auto& group : Rules().choiceGroups) {
-			const int picks = FeaturePicks(actor, group);
+			if (std::find(families.begin(), families.end(), group.Family()) == families.end()) families.push_back(group.Family());
+		}
+		for (const std::string& family : families) {
+			int picks = 0;
+			int level = 0;
+			FamilyPicks(actor, family, picks, level);
 			if (picks <= 0) continue;
 			FeatureChoice choice;
 			int known = 0;
-			CountOptions(actor, group, known, &choice.options);
-			choice.group = group.name;
+			CountOptions(actor, family, level, known, &choice.options);
+			choice.group = family;
 			choice.pending = std::min(picks - known, int(choice.options.size()));
 			if (choice.pending > 0) result.push_back(std::move(choice));
 		}
@@ -528,13 +768,16 @@ namespace Features5e {
 		};
 		const auto* choice = Rules().GetChoice(option);
 		if (!choice) return refuse("not a feature option");
-		const auto* group = Rules().GetChoiceGroup(choice->group);
-		if (!group) return refuse("not a feature option");
-		if (HasFeature(actor, *choice)) return refuse("already chosen");
-		if (ClassLevelOfGroup(actor, *group) < choice->level) return refuse("class level too low");
+		int picks = 0;
+		int level = 0;
+		FamilyPicks(actor, choice->group, picks, level);
+		const auto* feat = FeatOf(*choice);
+		if (HasFeature(actor, *choice) && !(feat && feat->repeatable)) return refuse("already chosen");
+		if (level < choice->level) return refuse("class level too low");
+		if (!FeatAllowed(actor, *choice, reason)) return false;
 		int known = 0;
-		CountOptions(actor, *group, known, nullptr);
-		if (known >= FeaturePicks(actor, *group)) return refuse("no choice left");
+		CountOptions(actor, choice->group, level, known, nullptr);
+		if (known >= picks) return refuse("no choice left");
 		return true;
 	}
 
@@ -545,8 +788,9 @@ namespace Features5e {
 		if (choice->innate) {
 			return actor.LearnSpell(option, LS_MEMO) == LSR_OK;
 		}
+		const int before = OptionCount(actor, *choice);
 		core->ApplySpell(option, &actor, &actor, 0);
-		return HasFeature(actor, *choice);
+		return OptionCount(actor, *choice) > before;
 	}
 }
 

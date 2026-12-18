@@ -20,6 +20,11 @@ def OnLoad():
 	# set my character up
 	MyChar = GemRB.GetVar ("Slot")
 
+	# the 5e options chosen for this new game (single player, a pre-generated character)
+	import GameOptions5e
+	GameOptions5e.ApplyPending ()
+	GameOptions5e.ClearPending ()
+
 	# a session client (fork/VALHALLA.md, "A new game"): its server finishes the character
 	# (hit points, gold, abilities, equipment) for every seat alike, from this description
 	import ValhallaStart
@@ -95,6 +100,11 @@ def OnLoad():
 			GemRB.SetEquippedQuickSlot (MyChar, 0)
 
 	GemRB.SetPlayerStat (MyChar, IE_EA, 2 )
+
+	# the 5e background chosen after the ability scores (Background5e.py): its marker and origin feat
+	Background = GemRB.GetToken ("Background5e")
+	if Background:
+		GemRB.ApplyBackground5e (MyChar, Background)
 
 	CustomizeChar (MyChar)
 	RunGame (MyChar)
