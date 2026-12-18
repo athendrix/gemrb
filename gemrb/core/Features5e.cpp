@@ -40,7 +40,7 @@ namespace Features5e {
 		// the actor's kit's kitlist.2da row name, upper case; "" without a kit
 		std::string KitRowName(const Actor& actor)
 		{
-			const auto index = actor.BaseKitIndex();
+			const auto index = actor.ClassKitIndex();
 			if (index == TableMgr::npos || index == 0) return "";
 			AutoTable kitlist = gamedata->LoadTable("kitlist", true);
 			if (!kitlist || index >= kitlist->GetRowCount()) return "";
@@ -85,7 +85,7 @@ namespace Features5e {
 					CREMemorizedSpell* ms = book.GetMemorizedSpell(IE_SPELL_TYPE_INNATE, level, i);
 					if (!ms || ms->Flags) continue;
 					const auto* spellRules = rules.GetSpell(ms->SpellResRef);
-					if (!spellRules || spellRules->costPool.IsEmpty()) continue;
+					if (!spellRules || (spellRules->costPool.IsEmpty() && !spellRules->costSlot)) continue;
 					if (CanPay(actor, ms->SpellResRef)) book.ChargeSpell(ms);
 				}
 			}
@@ -102,7 +102,7 @@ namespace Features5e {
 	{
 		const FifthEditionRules& rules = Rules();
 		if (rules.kits.empty()) return nullptr;
-		const auto index = actor.BaseKitIndex();
+		const auto index = actor.ClassKitIndex();
 		if (index == TableMgr::npos) return nullptr;
 		return rules.GetKit(ieDword(index));
 	}
@@ -184,7 +184,13 @@ namespace Features5e {
 		const auto* spellRules = rules.GetSpell(spell);
 		if (!spellRules) return;
 		if (!spellRules->costPool.IsEmpty() && spellRules->cost) ChangePool(caster, spellRules->costPool, spellRules->cost);
-		if (spellRules->costSlot > 0) caster.spellbook.DepleteLevelCharge(WizardBook, unsigned(spellRules->costSlot - 1));
+		if (spellRules->costSlot > 0) {
+			// Pact Magic: a cast of every level goes (the shared set)
+			const bool pact = IsPact(caster);
+			for (unsigned int level = 0; level < caster.spellbook.GetSpellLevelCount(WizardBook); ++level) {
+				if (pact || int(level) == spellRules->costSlot - 1) caster.spellbook.DepleteLevelCharge(WizardBook, level);
+			}
+		}
 		if (!spellRules->gainPool.IsEmpty() && spellRules->gain) ChangePool(caster, spellRules->gainPool, -spellRules->gain);
 		if (spellRules->gainSlot > 0) caster.spellbook.ChargeLevelOnce(WizardBook, unsigned(spellRules->gainSlot - 1));
 		if (spellRules->disengage) Combat5e::Disengage(caster);
@@ -192,6 +198,8 @@ namespace Features5e {
 		if (!spellRules->costPool.IsEmpty() || !spellRules->gainPool.IsEmpty() || spellRules->costSlot || spellRules->gainSlot) {
 			RechargePoolInnates(caster);
 		}
+		// at will: ready again
+		if (spellRules->atWill) caster.spellbook.ChargeSpell(spell, IE_SPELL_TYPE_INNATE);
 	}
 
 	// --- Pact Magic ---
@@ -354,7 +362,7 @@ namespace Features5e {
 		const ieDword id = attacker.GetGlobalID();
 		auto it = target.fxqueue.GetFirstEffect();
 		while (const Effect* fx = target.fxqueue.GetNextEffect(it)) {
-			if (fx->CasterID != id) continue;
+			if (fx->CasterID != id || fx->TimingMode == FX_DURATION_JUST_EXPIRED) continue;
 			const auto* spellRules = rules.GetSpell(fx->SourceRef);
 			if (spellRules && spellRules->markDice > 0 && spellRules->markSides > 0) {
 				return core->Roll(spellRules->markDice, spellRules->markSides, 0);

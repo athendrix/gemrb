@@ -154,12 +154,23 @@ static const std::array<ieDword, ISCLASSES> bgClassIDs = { 2, 1, 4, 0, 5, 3, 11,
 struct ClassKits {
 	std::vector<TableMgr::index_t> indices;
 	std::vector<ieDword> ids;
+	std::vector<ieDword> kitIds; // kitlist.2da KITIDS (EE), 0 without
 	std::vector<ResRef> clabs;
 	std::vector<std::string> kitNames;
 	ResRef clab;
 	std::string className;
 };
 static std::map<int, ClassKits> class2kits;
+
+// does the kit stat name the class's idx-th kit? BG2 kits match their usability bits, but the EE kits
+// all share 0x4000, so the first one of a class won; with 5e kits in play (5ekit.2da) those match their KITIDS
+static bool KitMatches(const ClassKits& kits, size_t idx, ieDword kit)
+{
+	if (kits.ids[idx] == 0x4000 && kits.kitIds[idx] && !FifthEditionRules::Active().kits.empty()) {
+		return kit == kits.kitIds[idx];
+	}
+	return kit & kits.ids[idx];
+}
 
 //this map could probably be auto-generated (isClass -> IWD2 book ID)
 static const int booksiwd2[ISCLASSES] = { -1, IE_IWD2_SPELL_WIZARD, -1, -1,
@@ -632,10 +643,9 @@ static TableMgr::index_t GetIWD2KitIndex(ieDword kit, ieDword baseclass = 0, boo
 	if (!kit) return TableMgr::npos;
 
 	if (baseclass != 0) {
-		int idx = 0;
-		for (const auto& aKit : class2kits[baseclass].ids) {
-			if (kit & aKit) return class2kits[baseclass].indices[idx];
-			idx++;
+		const ClassKits& kits = class2kits[baseclass];
+		for (size_t idx = 0; idx < kits.ids.size(); ++idx) {
+			if (KitMatches(kits, idx, kit)) return kits.indices[idx];
 		}
 
 		if (strict) return TableMgr::npos;
@@ -647,10 +657,8 @@ static TableMgr::index_t GetIWD2KitIndex(ieDword kit, ieDword baseclass = 0, boo
 
 	// no class info passed or dc/mc, so infer the kit's parent single class
 	for (const auto& clsKitPair : class2kits) {
-		int idx = 0;
-		for (const auto& aKit : clsKitPair.second.ids) {
-			if (kit & aKit) return clsKitPair.second.indices[idx];
-			idx++;
+		for (size_t idx = 0; idx < clsKitPair.second.ids.size(); ++idx) {
+			if (KitMatches(clsKitPair.second, idx, kit)) return clsKitPair.second.indices[idx];
 		}
 	}
 
@@ -692,6 +700,14 @@ TableMgr::index_t Actor::BaseKitIndex() const
 	return GetKitIndex(GetBase(IE_KIT));
 }
 
+TableMgr::index_t Actor::ClassKitIndex() const
+{
+	const ieDword kit = GetBase(IE_KIT);
+	if (!kit || kit == 0x4000) return 0;
+	const ieDword baseclass = GetActiveClass();
+	return baseclass ? GetKitIndex(kit, baseclass) : 0;
+}
+
 bool Actor::IsInCombat() const
 {
 	return objects.LastTarget != 0 || // attacking someone
@@ -714,13 +730,12 @@ static ResRef GetClabIWD2(ieDword kit, ieDword baseclass)
 		clab = class2kits[baseclass].clab;
 	} else {
 		// both kit and baseclass are fine and the kit is of this baseclass
-		int idx = 0;
-		for (const auto& aKit : class2kits[baseclass].ids) {
-			if (kit & aKit) {
-				clab = class2kits[baseclass].clabs[idx];
+		const ClassKits& kits = class2kits[baseclass];
+		for (size_t idx = 0; idx < kits.ids.size(); ++idx) {
+			if (KitMatches(kits, idx, kit)) {
+				clab = kits.clabs[idx];
 				break;
 			}
-			idx++;
 		}
 	}
 	assert(!clab.IsEmpty());
@@ -1974,6 +1989,7 @@ static void InitActorTables()
 				classID = strtounsigned<ieDword>(tm->QueryField(classname, "CLASSID").c_str(), nullptr, 16);
 				class2kits[classcol].indices.push_back(i);
 				class2kits[classcol].ids.push_back(classID);
+				class2kits[classcol].kitIds.push_back(0);
 				class2kits[classcol].clabs.emplace_back(clab);
 				class2kits[classcol].kitNames.push_back(classname);
 				continue;
@@ -2173,6 +2189,7 @@ static void InitActorTables()
 		if (!tm) {
 			error("Actor", "Missing kitlist.2da!");
 		}
+		const TableMgr::index_t kitlistIds = tm->GetColumnIndex("KITIDS");
 		for (TableMgr::index_t i = 0; i < tm->GetRowCount(); ++i) {
 			const std::string& rowName = fmt::to_string(i);
 			// kit usability is in hex and is sometimes used as the kit ID,
@@ -2183,6 +2200,7 @@ static void InitActorTables()
 			const std::string& kitName = tm->QueryField(rowName, "ROWNAME");
 			class2kits[classID].indices.push_back(i);
 			class2kits[classID].ids.push_back(kitUsability);
+			class2kits[classID].kitIds.push_back(kitlistIds == TableMgr::npos ? 0 : strtounsigned<ieDword>(tm->QueryField(i, kitlistIds).c_str(), nullptr, 0));
 			class2kits[classID].clabs.emplace_back(clab);
 			class2kits[classID].kitNames.emplace_back(kitName);
 		}
@@ -12117,8 +12135,9 @@ bool Actor::IsKitInactive() const
 
 	ieDword baseclass = GetActiveClass();
 	ieDword kit = GetStat(IE_KIT);
-	for (const auto& aKit : class2kits[baseclass].ids) {
-		if (kit & aKit) return false;
+	const ClassKits& kits = class2kits[baseclass];
+	for (size_t idx = 0; idx < kits.ids.size(); ++idx) {
+		if (KitMatches(kits, idx, kit)) return false;
 	}
 	return true;
 }

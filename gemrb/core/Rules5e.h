@@ -242,6 +242,7 @@ struct GEM_EXPORT FifthEditionRules {
 		int gainSlot = 0;
 		uint8_t metamagic = 0; // METAMAGIC: Q, T, E or C: the caster's next slotted spell (Metamagic bits)
 		bool shortRest = false; // REST: SHORT, applying the spell is a short rest for the creature
+		bool atWill = false; // REST: WILL, an innate ability that is ready again after each use (Eldritch Blast)
 	};
 	/** METAMAGIC bits: Quickened (a bonus action), Twinned (a second target), Empowered (better damage dice), Careful (allies save). */
 	enum Metamagic : uint8_t {

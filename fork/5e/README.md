@@ -362,6 +362,34 @@ it there. Opposition schools are the specialist kit bits in the spells' exclusio
 data: the mod clears them (as it does now). The specialist +2/−2 save modifiers vs their school
 are unchanged.
 
+### Class features (`5ekit.2da`, `5epools.2da`, feature columns)
+
+`core/Features5e.cpp`; all off without the tables and columns (the mod's component 90 writes them).
+
+- **`5ekit.2da`** (rows: kitlist `ROWNAME`): `MAGESPELL`/`KNOWN` replace the class's slot and known
+  tables for the kit (chargen, level up, the session's checks, `Spellbook.py`); `CASTER PACT` is Pact
+  Magic: the slot table gives the same count at every level up to the pact level, a cast spends a
+  charge at every level and is cast at the highest (auto-upcast); `UNARMORED` (a stat, from kit
+  level 3); `ONKILL` (a spell applied to the killer at level 3+). With `5ekit.2da` present the EE
+  kits, which share usability 0x4000, are matched by `KITIDS` (`KitMatches` in `Actor.cpp`).
+- **`5epools.2da`** (rows: pool names): `CLASS`, `KIT` (a name, `!NAME` for every kit but that,
+  `*`), `FROM`, `MAX` (`LEVEL` or a number), `REST` (`SHORT`/`LONG`). Points used are
+  `ActorCombat5e::poolsUsed`.
+- **`5eclass.2da`**: `UNARMORED` (10 + DEX + that stat without body armour or shield), `MARTIAL`
+  (the level of the bonus-action unarmed strike with the fist equipped), `DEFLECT` (the level of the
+  Deflect Attacks reaction, key `*DEFLECT`: 1d10 + DEX + level off a weapon hit; Ask acts as Always).
+- **`5espells.2da`**: `BEAMS` (levels that add a beam; each beam is its own spell attack), `ADDMOD`
+  (a state that adds the casting modifier to each beam), `PUSH` (a state that pushes the target),
+  `MARK` (dice the caster's hits add against the creature carrying the spell's effects: Hex),
+  `DISENGAGE`, `COST`/`GAIN` (`POOL:n` or `SLOT:level`: Font of Magic), `METAMAGIC` (`Q`uickened:
+  the next slotted spell is a bonus action, `T`winned: one more projectile at a second creature,
+  `E`mpowered, `C`areful: the area spares allies), `REST` (`SHORT`: applying the spell is a short
+  rest, refilling short-rest pools and Pact Magic; `WILL`: the innate recharges after use).
+- **`5erules.2da`**: `STATE_<NAME>` rows name spell states for the columns above;
+  `SPELL_ADV_ATTACK`/`SPELL_DC_BONUS` are the states of Innate Sorcery.
+- State: pending metamagic and pools used are simulation state (hashed only when set; saved in the
+  `C5EF` chunk; sent in the client's actor details). A long rest (8 hours) refills every pool.
+
 ## What the mod should do on GemRB
 
 Ship:

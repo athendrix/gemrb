@@ -169,7 +169,7 @@ static void LoadPoolRules(FifthEditionRules& rules)
 		pool.name = ResRef(name);
 		pool.classID = ieDword(classID);
 		const std::string kit = field(row, kitColumn);
-		pool.kit = kit == "*" ? "" : kit;
+		pool.kit = kit == "*" || kit == "0" ? "" : kit; // "*" can read as the default value
 		const std::string from = field(row, fromColumn);
 		pool.fromLevel = IsNumber(from) ? std::max(1, atoi(from.c_str())) : 1;
 		const std::string max = field(row, maxColumn);
@@ -334,6 +334,7 @@ static void LoadSpellRules(FifthEditionRules& rules)
 			spell.metamagic = FifthEditionRules::Careful;
 		}
 		spell.shortRest = field(row, restColumn) == "SHORT";
+		spell.atWill = field(row, restColumn) == "WILL";
 		rules.spells[ResRef(name)] = spell;
 	}
 }

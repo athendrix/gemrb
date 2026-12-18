@@ -225,7 +225,7 @@ namespace {
 			std::string table;
 			if (wizard) {
 				table = Field(skills, row, "MAGESPELL");
-				const auto kitIndex = actor->BaseKitIndex();
+				const auto kitIndex = actor->ClassKitIndex();
 				const std::string kitTable = kitIndex == TableMgr::npos ? "" : FifthEditionRules::Active().KitSlotTable(ieDword(kitIndex));
 				if (table != "*" && !kitTable.empty()) table = kitTable;
 			} else {
