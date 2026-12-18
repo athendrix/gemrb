@@ -13,6 +13,7 @@
 # Without the mod's ACTION_ECONOMY switch there are never any prompts and this does nothing.
 
 import GemRB
+import Rules5e
 from GUIDefines import *
 
 PromptWindow = None
@@ -114,3 +115,102 @@ def CycleSetting (Actor, Key):
 	New = (Current + 1) % 3
 	GemRB.SetReaction5e (Actor, Key, New)
 	return New
+
+# --- the per-character settings window (the Disengage button's right click, the radial menu) ---
+
+SettingNames = ("Always", "Never", "Ask")
+SettingsWindow = None
+SettingsSelected = 0
+
+def ReactionLabel (Key):
+	if Key == "*OPPORT":
+		return "Opportunity attacks"
+	if Key == "*DEFLECT":
+		return "Deflect Attacks (when hit; Ask works as Always)"
+	try:
+		Name = GemRB.GetSpell (Key, 1)
+		if Name and Name["SpellName"] >= 0:
+			return GemRB.GetString (Name["SpellName"])
+	except Exception:
+		pass
+	return Key
+
+def SettingsText (pc, Reactions):
+	Text = "Reactions of %s (each round, one reaction):\n\n" % (GemRB.GetPlayerName (pc, 0) or "")
+	if not Reactions:
+		return Text + "None: no opportunity attacks in this game and no reaction spells known."
+	for i, (Key, Setting) in enumerate (Reactions):
+		Mark = "> " if i == SettingsSelected else "   "
+		Text += "%s%s: %s\n" % (Mark, ReactionLabel (Key), SettingNames[Setting % 3])
+	Text += "\nAlways: react whenever it helps. Never: don't. Ask: pause the game and ask."
+	Pools = Rules5e.PoolsText (pc)
+	if Pools:
+		Text += "\n\nClass resources: " + Pools
+	return Text
+
+def OpenSettings (pc):
+	"""Always/Never/Ask for each reaction of one character (GemRB.SetReaction5e, a command)."""
+	global SettingsWindow, SettingsSelected
+
+	CloseSettings ()
+	SettingsSelected = 0
+	SettingsWindow = Window = GemRB.LoadWindow (5, "GUIOPT")
+	Window.SetFlags (WF_BORDERLESS, OP_OR)
+	# the setting changes go to the server as commands: show the one asked for at once
+	Pending = {}
+
+	def Reactions ():
+		return [(Key, Pending.get (Key, Setting)) for Key, Setting in GemRB.GetReactions5e (pc)]
+
+	def Redraw ():
+		Window.GetControl (3).SetText (SettingsText (pc, Reactions ()))
+
+	def Next ():
+		global SettingsSelected
+		Count = len (Reactions ())
+		if Count:
+			SettingsSelected = (SettingsSelected + 1) % Count
+		Redraw ()
+
+	def Change ():
+		Current = Reactions ()
+		if not Current:
+			return
+		Key, Setting = Current[SettingsSelected % len (Current)]
+		New = (Setting + 1) % 3
+		Pending[Key] = New
+		GemRB.SetReaction5e (pc, Key, New)
+		Redraw ()
+
+	Button = Window.GetControl (0)
+	Button.SetText ("Change")
+	Button.SetState (IE_GUI_BUTTON_ENABLED)
+	Button.OnPress (Change)
+	Button.MakeDefault ()
+	Button = Window.GetControl (1)
+	Button.SetText ("Next")
+	Button.SetState (IE_GUI_BUTTON_ENABLED)
+	Button.OnPress (Next)
+	Button = Window.GetControl (2)
+	Button.SetText ("Done")
+	Button.SetState (IE_GUI_BUTTON_ENABLED)
+	Button.OnPress (CloseSettings)
+	Button.MakeEscape ()
+	Redraw ()
+	Window.ShowModal (MODAL_SHADOW_GRAY)
+
+def CloseSettings ():
+	global SettingsWindow
+	if SettingsWindow:
+		try:
+			SettingsWindow.Close ()
+		except Exception:
+			pass
+		SettingsWindow = None
+
+def Disengage (pc):
+	"""The Disengage action (GemRB.Disengage5e, a command): no opportunity attacks this round."""
+	GemRB.Disengage5e (pc)
+	Messages = GemRB.GetView ("MsgSys", 0)
+	if Messages:
+		Messages.Append ("%s disengages.\n" % (GemRB.GetPlayerName (pc, 0) or ""))

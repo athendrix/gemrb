@@ -10,6 +10,7 @@
 #include "DisplayMessage.h"
 #include "Effect.h"
 #include "EffectQueue.h"
+#include "Features5e.h"
 #include "Game.h"
 #include "GameData.h"
 #include "Interface.h"
@@ -32,14 +33,14 @@ namespace GemRB {
 bool ActorCombat5e::Empty() const
 {
 	return !bonusRound && !reactionRound && !slottedRound && !disengageRound && !attackRound && concentration.IsEmpty() && upcastSpell.IsEmpty() &&
-		!upcastLevels && reactionSettings.empty();
+		!upcastLevels && reactionSettings.empty() && FeaturesEmpty();
 }
 
 bool ActorCombat5e::operator==(const ActorCombat5e& o) const
 {
 	return bonusRound == o.bonusRound && reactionRound == o.reactionRound && slottedRound == o.slottedRound &&
 		disengageRound == o.disengageRound && attackRound == o.attackRound && concentration == o.concentration && upcastSpell == o.upcastSpell &&
-		upcastLevels == o.upcastLevels && reactionSettings == o.reactionSettings;
+		upcastLevels == o.upcastLevels && reactionSettings == o.reactionSettings && poolsUsed == o.poolsUsed && metamagic == o.metamagic;
 }
 
 namespace Combat5e {
@@ -163,8 +164,12 @@ namespace Combat5e {
 	{
 		const FifthEditionRules& rules = Rules();
 		const auto* spellRules = rules.GetSpell(spell);
-		if (!spellRules) return true;
 		EffectQueue& effects = projectile.GetEffects();
+		if (!spellRules) {
+			// metamagic works on any slotted spell
+			if (caster.combat5e.metamagic) Features5e::ModifySpellEffects(caster, spell, projectile, effects, target, target != 0);
+			return true;
+		}
 
 		// upcasting: the levels this cast was raised by (CommandVerb::Upcast5e)
 		int levels = 0;
@@ -189,39 +194,76 @@ namespace Combat5e {
 		}
 
 		// a spell attack roll against an actor target
-		if (spellRules->attack == FifthEditionRules::SpellRules::Attack::None || !target) return true;
 		Map* area = caster.GetCurrentArea();
-		Actor* victim = area ? area->GetActorByGlobalID(target) : nullptr;
-		if (!victim || victim == &caster) return true;
+		Actor* victim = target && area ? area->GetActorByGlobalID(target) : nullptr;
+		if (spellRules->attack == FifthEditionRules::SpellRules::Attack::None || !victim || victim == &caster) {
+			Features5e::ModifySpellEffects(caster, spell, projectile, effects, target, target != 0);
+			return true;
+		}
 
 		const Spell* spl = gamedata->GetSpell(spell, true);
 		const int spellLevel = spl ? int(spl->SpellLevel) : 0;
 		if (spl) gamedata->FreeSpell(spl, spell, false);
 
-		int roll = RAND(1, 20);
 		const bool ranged = spellRules->attack == FifthEditionRules::SpellRules::Attack::Ranged;
-		const int advantage = rules.AttackAdvantage(caster, victim, ranged);
-		if (advantage) {
-			const int second = RAND(1, 20);
-			roll = advantage > 0 ? std::max(roll, second) : std::min(roll, second);
+		int advantage = rules.AttackAdvantage(caster, victim, ranged);
+		// Innate Sorcery: advantage on the caster's spell attacks
+		if (rules.spellAdvantageState >= 0 && caster.HasSpellState(ieDword(rules.spellAdvantageState))) {
+			advantage = advantage < 0 ? 0 : 1;
 		}
 		const int bonus = rules.SpellAttackBonus(caster, spellLevel + levels);
 		// rules-spec 2: AC_5e = 20 - AC_ie
 		const int armorClass = 20 - victim->AC.GetTotal();
-		const bool critical = roll == 20;
-		const bool hit = critical || (roll != 1 && roll + bonus >= armorClass);
 
-		if (core->HasFeedback(FT_TOHIT)) {
-			String msg = fmt::format(u"Spell attack {} (d20 {} + {}) vs. AC {}: {}", roll + bonus, roll, bonus, armorClass,
-						 critical ? u"critical hit" : (hit ? u"hit" : u"miss"));
-			displaymsg->DisplayStringName(std::move(msg), GUIColors::WHITE, &caster);
+		// each beam (Eldritch Blast) rolls its own attack and carries its own copy of the effects
+		const int beams = Features5e::Beams(caster, *spellRules);
+		std::vector<Effect> originals;
+		if (beams > 1) {
+			auto it = effects.GetFirstEffect();
+			while (const Effect* fx = effects.GetNextEffect(it)) {
+				originals.push_back(*fx);
+			}
 		}
-		if (!hit) {
+		EffectQueue hits;
+		bool anyHit = false;
+		for (int beam = 0; beam < beams; ++beam) {
+			int roll = RAND(1, 20);
+			if (advantage) {
+				const int second = RAND(1, 20);
+				roll = advantage > 0 ? std::max(roll, second) : std::min(roll, second);
+			}
+			const bool critical = roll == 20;
+			const bool hit = critical || (roll != 1 && roll + bonus >= armorClass);
+
+			if (core->HasFeedback(FT_TOHIT)) {
+				String msg = fmt::format(u"Spell attack {} (d20 {} + {}) vs. AC {}: {}", roll + bonus, roll, bonus, armorClass,
+							 critical ? u"critical hit" : (hit ? u"hit" : u"miss"));
+				displaymsg->DisplayStringName(std::move(msg), GUIColors::WHITE, &caster);
+			}
+			if (!hit) continue;
+			anyHit = true;
+			if (beams == 1) {
+				if (critical) AddDice(effects, 0, 0, true);
+				Features5e::ModifySpellEffects(caster, spell, projectile, effects, target, true);
+				break;
+			}
+			EffectQueue copy;
+			for (const Effect& fx : originals) {
+				copy.AddEffect(std::make_unique<Effect>(fx));
+			}
+			if (critical) AddDice(copy, 0, 0, true);
+			Features5e::ModifySpellEffects(caster, spell, projectile, copy, target, true);
+			auto it = copy.GetFirstEffect();
+			while (const Effect* fx = copy.GetNextEffect(it)) {
+				hits.AddEffect(std::make_unique<Effect>(*fx));
+			}
+		}
+		if (!anyHit) {
 			// the projectile still flies, harmlessly
 			effects = EffectQueue();
 			return false;
 		}
-		if (critical) AddDice(effects, 0, 0, true);
+		if (beams > 1) effects = std::move(hits);
 		victim->AttackedBy(&caster);
 		return true;
 	}

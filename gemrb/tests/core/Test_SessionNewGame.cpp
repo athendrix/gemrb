@@ -723,6 +723,14 @@ TEST_F(SessionRealDataTest, IllegalCharactersAreRefused)
 	d = mage;
 	d.wizardSpells.back() = ResRef("SPWI901"); // ninth level at the start
 	EXPECT_FALSE(SessionCharGen::Validate(d, SessionCharGen::Campaign { false }, server.Rolls(0), &why));
+	// a level-1 mage casts only 1st-level spells, so it learns only those (splwizkn.2da offers
+	// some of every level at every level)
+	for (const ResRef& spell : mage.wizardSpells) {
+		EXPECT_TRUE(spell.BeginsWith("SPWI1")) << spell.c_str();
+	}
+	d = mage;
+	d.wizardSpells.back() = ResRef("SPWI201");
+	EXPECT_FALSE(SessionCharGen::Validate(d, SessionCharGen::Campaign { false }, server.Rolls(0), &why));
 
 	// fuzzed descriptions: refused or valid, the server never falls over
 	std::mt19937 rng(99);

@@ -664,6 +664,9 @@ def SetupSpellLevels (pc, TableName, Type, Level):
 		# 5erules.2da NO_SPECIALIST_SLOT drops the specialist slot (not the sorcerer kit one, which mxsplDD offsets)
 		specialist = GemRB.GetVar ("MAGESCHOOL") and not Rules5e.NoSpecialistSlot ()
 		school = specialist or int(IsSorcererKit (pc))
+		# a 5ekit.2da slot table has its own counts
+		if Rules5e.KitKnownTable (TableName):
+			school = 0
 		if (Type == IE_SPELL_TYPE_WIZARD and school != 0) or \
 			(GameCheck.IsIWD2() and Type == IE_IWD2_SPELL_WIZARD and not (kit&0x4000)):
 			if value > 0:
@@ -943,6 +946,10 @@ def GetClassFlag(tableName):
 def GetSpellLearningTable (tableName, className=None):
 	# 5eclass.2da KNOWN: a 5e class's own table of spells to choose
 	known = Rules5e.KnownSpellsTable (className)
+	if known:
+		return known
+	# 5ekit.2da: a kit's own slot table goes with its own known table
+	known = Rules5e.KitKnownTable (tableName)
 	if known:
 		return known
 

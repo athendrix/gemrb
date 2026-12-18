@@ -4,6 +4,7 @@
 
 # character generation - ability; next skills/profs/spells (CharGen6)
 import GemRB
+import Rules5e
 import GUICommon
 import Spellbook
 import CommonTables
@@ -37,6 +38,9 @@ def OnLoad():
 	TableName = CommonTables.ClassSkills.GetValue (ClassName, "MAGESPELL", GTV_STR)
 	if Spellbook.IsSorcererKit (MyChar):
 		TableName = "MXSPLDD"
+	# 5ekit.2da: a kit's own slot table (the Warlock's Pact Magic)
+	if TableName != "*" and Rules5e.KitSlotTable (MyChar):
+		TableName = Rules5e.KitSlotTable (MyChar)
 	if TableName != "*":
 		levelIdx = 0
 		if IsMulti[0] > 1:

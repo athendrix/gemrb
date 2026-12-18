@@ -133,3 +133,89 @@ def MageUsability (kit, alignmentUsability):
 	if NoOppositionSchools ():
 		kit &= ~SPECIALIST_KITS
 	return kit | alignmentUsability
+
+# --- combat (rules-spec 7a): the GUI's buttons for the engine's 5e combat rules ---
+
+def ActionEconomy ():
+	"""Bonus actions and reactions (5erules.2da ACTION_ECONOMY)."""
+	return Switch ("ACTION_ECONOMY") != 0
+
+def OpportunityAttacks ():
+	"""Opportunity attacks and Disengage (the game's OPPORTUNITY_ATTACKS host option)."""
+	return ActionEconomy () and Switch ("OPPORTUNITY_ATTACKS") != 0
+
+def Upcasting ():
+	return Switch ("UPCASTING") != 0
+
+def SpellRow (spell):
+	"""The 5espells.2da row of a spell as a dict of its columns, or None."""
+	table = GemRB.LoadTable ("5espells", True, True)
+	if not table or not spell or table.GetRowIndex (spell.upper ()) is None:
+		return None
+	row = {}
+	for column in ("ACTION", "TRIGGER", "HITAC", "CONC", "ATTACK", "UPDICE", "UPREPEAT"):
+		if table.GetColumnIndex (column) is None:
+			continue
+		row[column] = str(table.GetValue (spell.upper (), column, GTV_STR))
+	return row
+
+def Upcastable (spell):
+	"""Whether a spell grows when cast from a higher slot (UPDICE or UPREPEAT), with UPCASTING on."""
+	if not Upcasting ():
+		return False
+	row = SpellRow (spell)
+	if not row:
+		return False
+	return row.get ("UPDICE", "*") not in ("*", "", "0") or row.get ("UPREPEAT", "*") not in ("*", "", "0")
+
+# --- class features (core/Features5e.h) ---
+
+def KitValue (pc, column):
+	"""A 5ekit.2da field of the character's kit (by its kitlist.2da row name); "*" when it has none."""
+	table = GemRB.LoadTable ("5ekit", True, True)
+	if not table:
+		return "*"
+	import GUICommon
+	import CommonTables
+	kitIndex = GUICommon.GetKitIndex (pc)
+	if not kitIndex:
+		return "*"
+	name = CommonTables.KitList.GetValue (kitIndex, 0, GTV_STR)
+	if not name or table.GetRowIndex (name.upper ()) is None or table.GetColumnIndex (column) is None:
+		return "*"
+	return str(table.GetValue (name.upper (), column, GTV_STR))
+
+def KitSlotTable (pc):
+	"""The character's kit's own wizard slot table (5ekit.2da MAGESPELL: the Warlock's Pact Magic), or None."""
+	value = KitValue (pc, "MAGESPELL")
+	if value in ("*", "") or not GemRB.HasResource (value, RES_2DA):
+		return None
+	return value
+
+def KitKnownTable (slotTable):
+	"""The known spells table of a kit slot table (5ekit.2da KNOWN), or None."""
+	table = GemRB.LoadTable ("5ekit", True, True)
+	if not table or not slotTable or table.GetColumnIndex ("MAGESPELL") is None or table.GetColumnIndex ("KNOWN") is None:
+		return None
+	for row in range (table.GetRowCount ()):
+		if str(table.GetValue (row, table.GetColumnIndex ("MAGESPELL"), GTV_STR)).upper () == slotTable.upper ():
+			known = str(table.GetValue (row, table.GetColumnIndex ("KNOWN"), GTV_STR))
+			if known != "*" and GemRB.HasResource (known, RES_2DA):
+				return known
+	return None
+
+def PoolNames ():
+	"""The resource pools of 5epools.2da (Focus, Sorcery Points)."""
+	table = GemRB.LoadTable ("5epools", True, True)
+	if not table:
+		return []
+	return [table.GetRowName (i) for i in range (table.GetRowCount ())]
+
+def PoolsText (pc):
+	"""'FOCUS 3/5, ...' of the character's pools, or ''."""
+	parts = []
+	for name in PoolNames ():
+		left, total = GemRB.GetPool5e (pc, name)
+		if total > 0:
+			parts.append ("%s %d/%d" % (name.capitalize (), left, total))
+	return ", ".join (parts)

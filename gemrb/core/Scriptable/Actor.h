@@ -528,6 +528,7 @@ public:
 	WeaponInfo weaponInfo[2] {};
 	int attackcount = 0; // how many attacks left in this round, must be public for cleave opcode
 	bool usedLeftHand = false; // which weaponInfo index was used in an attack last
+	bool unarmedBonus5e = false; // 5e Martial Arts: this round's last attack is the bonus-action unarmed strike
 	bool offhandBonus5e = false; // 5e OFFHAND_BONUS_ACTION: this round's last attack is the off-hand's bonus action
 	int LastDamageType = 0;
 	int LastDamage = 0;
@@ -610,6 +611,8 @@ private:
 public:
 	/** The kitlist.2da row of the actor's base kit (0 for none): the command checks need it. */
 	TableMgr::index_t BaseKitIndex() const;
+	// the kitlist.2da row of the (base) kit, looked up in the active class's kits (BaseKitIndex gives 0 for BG2 kits)
+	TableMgr::index_t ClassKitIndex() const;
 	/* the classes a class ID combines (classes.2da MULTI; 0 for a single class), -1 for no such class */
 	static int ClassMultiMask(ieDword classID);
 

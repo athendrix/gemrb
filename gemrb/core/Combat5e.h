@@ -52,6 +52,11 @@ struct GEM_EXPORT ActorCombat5e {
 	ResRef upcastSpell; // the next cast of this spell is upcast
 	uint8_t upcastLevels = 0; // by this many slot levels
 	std::map<ResRef, uint8_t> reactionSettings; // Setting by reaction (Combat5e::OpportunityAttack or a spell), non-default ones
+	// class features (core/Features5e.h)
+	std::map<ResRef, uint8_t> poolsUsed; // spent Focus, Sorcery Points ... by 5epools.2da row, until a rest
+	uint8_t metamagic = 0; // FifthEditionRules::Metamagic bits for the actor's next slotted spell
+	/** No class feature state (saved and hashed apart, so actors without any stay as before). */
+	bool FeaturesEmpty() const { return poolsUsed.empty() && !metamagic; }
 
 	bool Empty() const;
 	bool operator==(const ActorCombat5e& other) const;

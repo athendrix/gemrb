@@ -281,6 +281,14 @@ def TopRing (pc):
 		Entry ("ring", "Modal", ring = lambda: ModalRing (pc), enabled = len(modal) > 0, action = ACT_STEALTH),
 		Entry ("ring", "Quick slots", ring = lambda: QuickSlotsRing (pc), enabled = len(quick) > 0, action = ACT_QSPELL1),
 	]
+	# 5e combat (Rules5e): Disengage and the reaction settings fill the ring's last two wedges
+	import Rules5e
+	if Rules5e.OpportunityAttacks ():
+		import Reactions5e
+		entries.append (Entry ("action", "Disengage", run = lambda: Reactions5e.Disengage (pc), action = ACT_DEFEND))
+	if Rules5e.ActionEconomy ():
+		import Reactions5e
+		entries.append (Entry ("action", "Reactions", run = lambda: Reactions5e.OpenSettings (pc), action = ACT_DEFEND))
 	return Ring (GemRB.GetPlayerName (pc, 0) or "", entries, pc)
 
 def DescribeRing (ring, depth = 1):

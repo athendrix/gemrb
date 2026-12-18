@@ -8,7 +8,7 @@
 // with ValhallaLoadSave = auto, then Server::Start) and left to run, so the mod's global script runs.
 //
 // Skipped unless GEMRB_TEST_BG5E names the modded game folder (components 5, 0, 10, 20, 30, 40, 50,
-// 60 and 70 installed; the folder make-mod-layer.py compares) and GEMRB_TEST_BG5E_SAVE a save slot
+// 60, 70 and 90 installed; the folder make-mod-layer.py compares) and GEMRB_TEST_BG5E_SAVE a save slot
 // folder of that game whose protagonist (Player1) has not made the mod's background choice yet.
 // Like the SessionRealData tests they run on their own (--gtest_filter='Bg5eRealData*'): GemRB keeps
 // values from a game's data in statics.
@@ -19,6 +19,7 @@
 #include "../../core/Command.h"
 #include "../../core/Determinism.h"
 #include "../../core/EffectQueue.h"
+#include "../../core/Features5e.h"
 #include "../../core/Game.h"
 #include "../../core/GameData.h"
 #include "../../core/Interface.h"
@@ -567,4 +568,200 @@ TEST_F(Bg5eRealDataTest, TheBackgroundMenuOpens)
 	EXPECT_GE(state->choices.size(), 2u) << "a menu of backgrounds";
 }
 
+// component 90: the Warlock, Monk and Sorcerer features' tables
+TEST_F(Bg5eRealDataTest, TheClassFeatureTablesLoad)
+{
+	AutoTable kitlist = gamedata->LoadTable("kitlist", true);
+	ASSERT_TRUE(kitlist);
+	TableMgr::index_t warlockRow = TableMgr::npos;
+	for (TableMgr::index_t row = 0; row < kitlist->GetRowCount(); ++row) {
+		if (kitlist->QueryField(row, kitlist->GetColumnIndex("ROWNAME")) == "B5WARLCK") warlockRow = row;
+	}
+	ASSERT_TRUE(warlockRow != TableMgr::npos) << "ADD_KIT added the Warlock to kitlist.2da";
+	const auto* warlock = Rules().GetKit(ieDword(warlockRow));
+	ASSERT_NE(warlock, nullptr);
+	EXPECT_TRUE(warlock->pact);
+	EXPECT_EQ(warlock->slotTable, "MXSPLWLK");
+	EXPECT_EQ(warlock->knownTable, "SPLWLKKN");
+	EXPECT_EQ(warlock->onKill, ResRef("B5WFDOB"));
+	EXPECT_EQ(Rules().KitKnownTable("mxsplwlk"), "SPLWLKKN");
+	ASSERT_EQ(Rules().pools.size(), 2u);
+	EXPECT_EQ(Rules().pools[0].name, ResRef("FOCUS"));
+	EXPECT_EQ(Rules().pools[0].classID, 20u);
+	EXPECT_TRUE(Rules().pools[0].shortRest);
+	EXPECT_EQ(Rules().pools[1].kit, "!B5WARLCK");
+	ASSERT_NE(Rules().GetClass(20), nullptr);
+	EXPECT_EQ(Rules().GetClass(20)->unarmoredStat, ieDword(IE_WIS));
+	EXPECT_EQ(Rules().GetClass(20)->martialArtsLevel, 1);
+	EXPECT_EQ(Rules().GetClass(20)->deflectLevel, 3);
+
+	const auto* blast = Rules().GetSpell(ResRef("B5WEBLS"));
+	ASSERT_NE(blast, nullptr);
+	EXPECT_EQ(blast->beamLevels, (std::vector<int> { 5, 11, 17 }));
+	EXPECT_EQ(blast->addModState, 146);
+	EXPECT_EQ(blast->pushState, 147);
+	EXPECT_TRUE(blast->atWill);
+	const auto* hex = Rules().GetSpell(ResRef("B5WHEX"));
+	ASSERT_NE(hex, nullptr);
+	EXPECT_EQ(hex->markDice, 1);
+	EXPECT_EQ(hex->markSides, 6);
+	EXPECT_EQ(hex->costSlot, 1);
+	EXPECT_TRUE(hex->concentration);
+	EXPECT_EQ(hex->action, FifthEditionRules::SpellRules::Action::Bonus);
+	EXPECT_EQ(Rules().GetSpell(ResRef("B5MFLUR"))->costPool, ResRef("FOCUS"));
+	EXPECT_EQ(Rules().GetSpell(ResRef("B5SFC2"))->cost, 3);
+	EXPECT_EQ(Rules().GetSpell(ResRef("B5SFC2"))->gainSlot, 2);
+	EXPECT_EQ(Rules().GetSpell(ResRef("B5SMQK"))->metamagic, FifthEditionRules::Quickened);
+	EXPECT_TRUE(Rules().GetSpell(ResRef("B5SRDON"))->shortRest);
+	EXPECT_EQ(Rules().spellDCBonusState, 151);
+	EXPECT_EQ(Rules().spellAdvantageState, 150);
+	// MONKFIST.2DA: the Martial Arts die
+	EXPECT_EQ(gamedata->GetFist(20, 5), ResRef("MFIST2"));
+	const Item* fist = gamedata->GetItem(ResRef("MFIST2"), true);
+	ASSERT_NE(fist, nullptr);
+	EXPECT_EQ(fist->extHeaders[0].DiceSides, 8);
+	gamedata->FreeItem(fist, ResRef("MFIST2"), false);
+}
+
+namespace {
+	// a party member made something else for a test, and put back
+	struct Disguise {
+		Actor* actor;
+		ieDword cls, kit, level, wis;
+		ActorCombat5e combat;
+		explicit Disguise(Actor* a)
+			: actor(a), cls(a->GetBase(IE_CLASS)), kit(a->GetBase(IE_KIT)), level(a->GetBase(IE_LEVEL)), wis(a->GetBase(IE_WIS)), combat(a->combat5e)
+		{
+		}
+		~Disguise()
+		{
+			actor->SetBase(IE_CLASS, cls);
+			actor->SetBase(IE_KIT, kit);
+			actor->SetBase(IE_LEVEL, level);
+			actor->SetBase(IE_WIS, wis);
+			actor->combat5e = combat;
+			actor->RefreshEffects();
+		}
+	};
+
+	ieDword KitValue(const char* rowName)
+	{
+		AutoTable kitlist = gamedata->LoadTable("kitlist", true);
+		for (TableMgr::index_t row = 0; row < kitlist->GetRowCount(); ++row) {
+			if (kitlist->QueryField(row, kitlist->GetColumnIndex("ROWNAME")) == rowName) {
+				return ieDword(strtoul(kitlist->QueryField(row, kitlist->GetColumnIndex("KITIDS")).c_str(), nullptr, 0));
+			}
+		}
+		return 0;
+	}
+}
+
+TEST_F(Bg5eRealDataTest, WarlockFeatures)
+{
+	ASSERT_GE(game->GetPartySize(false), 2) << "needs a target";
+	Actor* pc = game->GetPC(0, false);
+	Actor* target = game->GetPC(1, false);
+	const Disguise disguise(pc);
+	const ieDword kit = KitValue("B5WARLCK");
+	ASSERT_NE(kit, 0u);
+	pc->SetBase(IE_CLASS, 19);
+	pc->SetBase(IE_KIT, kit);
+	pc->SetBase(IE_LEVEL, 11);
+	EXPECT_TRUE(Features5e::IsPact(*pc));
+	EXPECT_EQ(Features5e::PoolMax(*pc, ResRef("SORCERY")), 0) << "warlocks have no Sorcery Points";
+
+	// Eldritch Blast: three beams at 11, each with its own attack roll; Agonizing Blast adds CHA to each
+	const int cha = FifthEditionRules::AbilityModifier(int(pc->GetStat(IE_CHR)));
+	pc->SetSpellState(146);
+	static EffectRef damageRef = { "Damage", -1 };
+	size_t most = 0;
+	for (int i = 0; i < 100; ++i) {
+		Projectile projectile;
+		std::unique_ptr<Effect> fx = EffectQueue::CreateEffect(damageRef, 0, 0, FX_DURATION_INSTANT_PERMANENT);
+		fx->DiceThrown = 1;
+		fx->DiceSides = 10;
+		projectile.GetEffects().AddEffect(std::move(fx));
+		if (!Combat5e::ModifySpellProjectile(*pc, ResRef("B5WEBLS"), projectile, target->GetGlobalID())) continue;
+		auto it = projectile.GetEffects().GetFirstEffect();
+		while (const Effect* beam = projectile.GetEffects().GetNextEffect(it)) {
+			EXPECT_EQ(int(beam->Parameter1), std::max(0, cha)) << "Agonizing Blast";
+		}
+		most = std::max(most, projectile.GetEffects().GetEffectsCount());
+	}
+	EXPECT_EQ(most, 3u);
+
+	// Hex: the real spell marks the target, the warlock's hits deal 1d6 more
+	EXPECT_EQ(Features5e::MarkDamage(*pc, *target), 0);
+	core->ApplySpell(ResRef("B5WHEX"), target, pc, 1);
+	const int extra = Features5e::MarkDamage(*pc, *target);
+	EXPECT_GE(extra, 1);
+	EXPECT_LE(extra, 6);
+	target->fxqueue.RemoveAllEffects(ResRef("B5WHEX"));
+	EXPECT_EQ(Features5e::MarkDamage(*pc, *target), 0);
+}
+
+TEST_F(Bg5eRealDataTest, MonkFeatures)
+{
+	Actor* pc = game->GetPC(0, false);
+	const Disguise disguise(pc);
+	pc->SetBase(IE_CLASS, 20);
+	pc->SetBase(IE_KIT, 0x4000);
+	pc->SetBase(IE_LEVEL, 5);
+	pc->SetBase(IE_WIS, 16);
+	ASSERT_EQ(Features5e::ClassLevel(*pc, 20), 5);
+	EXPECT_EQ(Features5e::PoolMax(*pc, ResRef("FOCUS")), 5);
+	EXPECT_TRUE(Features5e::CanPay(*pc, ResRef("B5MFLUR")));
+	Features5e::SpellReleased(*pc, ResRef("B5MFLUR"));
+	EXPECT_EQ(Features5e::PoolLeft(*pc, ResRef("FOCUS")), 4);
+	Features5e::SpellReleased(*pc, ResRef("B5MSTEP"));
+	EXPECT_TRUE(Combat5e::Disengaged(*pc)) << "Step of the Wind disengages";
+	// the short rest's marker spell refills Focus
+	core->ApplySpell(ResRef("B5SRDON"), pc, pc, 1);
+	EXPECT_EQ(Features5e::PoolLeft(*pc, ResRef("FOCUS")), 5);
+	// Unarmored Defense: WIS 16 (+3) without body armour
+	const CREItem* armour = pc->inventory.GetSlotItem(ieDword(Inventory::GetArmorSlot()));
+	if (!armour) {
+		EXPECT_EQ(Features5e::UnarmoredBonus(*pc), 3);
+	}
+	// the global script gave the party's monks their abilities
+	for (int slot = 0; slot < game->GetPartySize(false); ++slot) {
+		const Actor* member = game->GetPC(slot, false);
+		if (member == pc || member->GetBase(IE_CLASS) != 20) continue;
+		EXPECT_TRUE(member->spellbook.KnowSpell(ResRef("B5MFLUR"))) << "slot " << slot;
+	}
+}
+
+TEST_F(Bg5eRealDataTest, SorcererFeatures)
+{
+	Actor* pc = game->GetPC(0, false);
+	const Disguise disguise(pc);
+	pc->SetBase(IE_CLASS, 19);
+	pc->SetBase(IE_KIT, 0x4000);
+	pc->SetBase(IE_LEVEL, 5);
+	EXPECT_FALSE(Features5e::IsPact(*pc));
+	EXPECT_EQ(Features5e::PoolMax(*pc, ResRef("SORCERY")), 5);
+	EXPECT_TRUE(Features5e::CanPay(*pc, ResRef("B5SMQK")));
+	Features5e::SpellReleased(*pc, ResRef("B5SMQK"));
+	EXPECT_EQ(pc->combat5e.metamagic, FifthEditionRules::Quickened);
+	EXPECT_EQ(Features5e::PoolLeft(*pc, ResRef("SORCERY")), 3);
+	EXPECT_TRUE(Features5e::Quickened(*pc, ResRef("SPWI112"))) << "the next slotted spell is a bonus action";
+	EXPECT_FALSE(Features5e::CanPay(*pc, ResRef("B5SMTW"))) << "one metamagic per spell";
+	// a long rest refills Sorcery Points
+	pc->Rest(8);
+	EXPECT_EQ(Features5e::PoolLeft(*pc, ResRef("SORCERY")), 5);
+	EXPECT_EQ(pc->combat5e.metamagic, 0);
+	// Innate Sorcery: one higher DC while it lasts
+	Effect fx;
+	fx.CasterID = pc->GetGlobalID();
+	fx.SpellLevel = 1;
+	const int dc = Rules().SaveDC(pc, &fx);
+	pc->SetSpellState(151);
+	EXPECT_EQ(Rules().SaveDC(pc, &fx), dc + 1);
+	// the global script gave the party's sorcerers their abilities
+	for (int slot = 0; slot < game->GetPartySize(false); ++slot) {
+		const Actor* member = game->GetPC(slot, false);
+		if (member == pc || member->GetBase(IE_CLASS) != 19) continue;
+		EXPECT_TRUE(member->spellbook.KnowSpell(ResRef("B5SMQK"))) << "slot " << slot;
+	}
+}
 }

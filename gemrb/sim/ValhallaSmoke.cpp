@@ -10,6 +10,7 @@
 // against Valhalla's limits and the state hashes against the golden table, and prints a digest
 // of everything the server published (equal digests: identical views and events).
 
+#include "Combat5e.h"
 #include "Determinism.h"
 #include "Game.h"
 #include "GoldenScenarios.h"
@@ -18,6 +19,7 @@
 #include "StateHash.h"
 #include "ValhallaExports.h"
 
+#include <algorithm>
 #include <array>
 #include <clocale>
 #include <cstdio>
@@ -188,6 +190,9 @@ void Usage()
 		   "  --exec T:SLOT:ACTION with --play: seat 0 sends the script action for party slot SLOT at\n"
 		   "                       tick T (a trusted seat 0, ValhallaHostSeat=0, may send any action)\n"
 		   "  --assign T:SLOT:SEAT with --play: the host gives party slot SLOT to SEAT at tick T\n"
+		   "  --ask-reaction T:SLOT:SOURCE  with --play (a test hook outside the commands): at tick T party\n"
+		   "                       slot SLOT is asked whether to take an opportunity attack on slot SOURCE\n"
+		   "                       (5e reactions set to Ask, fork/5e/README.md): the game pauses for the answer\n"
 		   "  --join T:SEAT, --leave T:SEAT  with --play: player_active(SEAT) from tick T (all join at 0)\n"
 		   "  --session T:SEAT:VERB[:ARG]  with --play: SEAT sends a session command at tick T (fork/VALHALLA.md,\n"
 		   "                       \"A new game\"): newgame:0|1, start, load:FOLDER, roll:RACE,CLASS[,KIT], create:DESCRIPTION\n"
@@ -460,6 +465,7 @@ struct PlayCommand {
 	unsigned int slot = 0;
 	std::string action;
 	int seat = -1; // --assign: the host gives party slot `slot` to this seat
+	int askSource = -1; // --ask-reaction: party slot `slot` is asked about an opportunity attack on this slot
 };
 
 struct PlaySession {
@@ -539,7 +545,13 @@ static int Play(unsigned int ticks, int seats, const std::string& dumpFile, int 
 		for (const PlayCommand& exec : execs) {
 			const Actor* pc = exec.tick == tick && game ? game->GetPC(exec.slot, false) : nullptr;
 			if (!pc) continue;
-			if (exec.seat < 0) {
+			if (exec.askSource >= 0) {
+				Actor* source = game->GetPC(size_t(exec.askSource), false);
+				if (source) {
+					Combat5e::Ask(*game, *game->GetPC(exec.slot, false), Combat5e::OpportunityAttack, *source);
+					fmt::print("ask: party slot {} about slot {}, {} prompt(s) open\n", exec.slot, exec.askSource, game->reactionPrompts5e.size());
+				}
+			} else if (exec.seat < 0) {
 				cmds.push_back(Command::Action(pc->GetGlobalID(), exec.action));
 			} else {
 				Command assign(CommandVerb::AssignSeat);
@@ -587,6 +599,9 @@ static int Play(unsigned int ticks, int seats, const std::string& dumpFile, int 
 	}
 	for (const std::string& trap : host.traps) {
 		fmt::print(stderr, "Valhalla would trap: {}\n", trap);
+	}
+	if (game && std::any_of(execs.begin(), execs.end(), [](const PlayCommand& e) { return e.askSource >= 0; })) {
+		fmt::print("ask: {} prompt(s) still open at the end, next prompt id {}\n", game->reactionPrompts5e.size(), game->nextReactionPrompt5e);
 	}
 	// live clients' commands may be refused (a player's click the rules don't allow): reported, not a failure
 	if (!liveSocket.empty()) fmt::print("live: {} commands refused\n", rejections);
@@ -657,6 +672,19 @@ int main(int argc, char* argv[])
 			exec.tick = unsigned(std::strtoul(v.c_str(), nullptr, 10));
 			exec.slot = unsigned(std::strtoul(v.c_str() + a + 1, nullptr, 10));
 			exec.seat = int(std::strtol(v.c_str() + b + 1, nullptr, 10));
+			execs.push_back(exec);
+		} else if (arg == "--ask-reaction" && i + 1 < argc) {
+			PlayCommand exec;
+			const std::string v = argv[++i];
+			const size_t a = v.find(':');
+			const size_t b = a == std::string::npos ? a : v.find(':', a + 1);
+			if (b == std::string::npos) {
+				Usage();
+				return 2;
+			}
+			exec.tick = unsigned(std::strtoul(v.c_str(), nullptr, 10));
+			exec.slot = unsigned(std::strtoul(v.c_str() + a + 1, nullptr, 10));
+			exec.askSource = int(std::strtol(v.c_str() + b + 1, nullptr, 10));
 			execs.push_back(exec);
 		} else if (arg == "--session" && i + 1 < argc) {
 			PlaySession session;

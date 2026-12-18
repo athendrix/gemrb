@@ -194,7 +194,14 @@ def OpenSpellsWindow (actor, table, level, diff, kit=0, gen=0, recommend=True, b
 	AlreadyShown = 0
 	for i in range (9):
 		# also make sure we don't learn too many, which is important for sorcerers
-		PreviousPoints = SpellLearnTable.GetValue (str(level - diff), str(i + 1), GTV_INT)
+		# only spell levels the character can cast: a level-1 mage chooses 1st-level spells, and
+		# the 2nd-level ones once its slot table gives it 2nd-level slots (learning tables such as
+		# splwizkn.2da give the same counts at every level)
+		if not IWD2 and not MemoOnlyMode and not Castable (SpellsToMemoTable, level, i):
+			continue
+		PreviousPoints = 0
+		if IWD2 or MemoOnlyMode or Castable (SpellsToMemoTable, level - diff, i):
+			PreviousPoints = SpellLearnTable.GetValue (str(level - diff), str(i + 1), GTV_INT)
 		SpellsSelectPointsLeft[i] = SpellLearnTable.GetValue (str(level), str(i + 1), GTV_INT) - PreviousPoints
 
 		if SpellsSelectPointsLeft[i] <= 0:
@@ -255,6 +262,12 @@ def OpenSpellsWindow (actor, table, level, diff, kit=0, gen=0, recommend=True, b
 	if AlreadyShown == 0:
 		CloseAndContinue ()
 	return
+
+def Castable (SlotTable, level, spellLevel):
+	"""Whether the slot table (MXSPLxxx) gives slots of spellLevel (0-based) at level."""
+	if level <= 0 or spellLevel >= SlotTable.GetColumnCount ():
+		return False
+	return SlotTable.GetValue (str(level), str(spellLevel + 1), GTV_INT) > 0
 
 def GetBonusSlots (KitMask, SpellBookType, level, className):
 	global BonusPoints

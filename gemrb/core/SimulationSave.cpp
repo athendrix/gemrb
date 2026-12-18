@@ -103,6 +103,8 @@ namespace SimulationSave {
 			std::map<ieDword, ActorClock> actorClocks; // by global ID
 			std::map<ieDword, ScriptClock> scriptClocks; // by global ID
 			std::map<ieDword, std::pair<std::string, ActorCombat5e>> combat5e; // by global ID: scripting name, state
+			// by global ID: scripting name, class feature state (metamagic, pools; C5EF)
+			std::map<ieDword, std::pair<std::string, std::pair<uint8_t, std::map<ResRef, uint8_t>>>> features5e;
 		};
 		Pending pending;
 
@@ -795,6 +797,95 @@ namespace SimulationSave {
 			w.EndChunk(chunk);
 		}
 
+		// C5EF: the actors' class feature state (pools, metamagic), the same list and keys as C5EA (whose entries it
+		// extends); only actors that have any
+		void WriteFeatures5eActors(Writer& w, const Game& game)
+		{
+			uint32_t count = 0;
+			ForEachGlobalActor(game, [&count](const Actor& actor, uint32_t, uint32_t) {
+				if (!actor.combat5e.FeaturesEmpty()) ++count;
+			});
+			ForEachActor(game, [&count](const Actor& actor) {
+				if (!actor.InParty && !actor.combat5e.FeaturesEmpty()) ++count;
+			});
+			if (!count) return;
+			auto fields = [&w](const ActorCombat5e& c) {
+				w.U32(c.metamagic);
+				w.U32(uint32_t(c.poolsUsed.size()));
+				for (const auto& pool : c.poolsUsed) {
+					w.Name(pool.first.c_str(), pool.first.length());
+					w.U32(pool.second);
+				}
+			};
+			const size_t chunk = w.BeginChunk("C5EF");
+			w.U32(count);
+			ForEachGlobalActor(game, [&w, &fields](const Actor& actor, uint32_t list, uint32_t index) {
+				if (actor.combat5e.FeaturesEmpty()) return;
+				w.U32(list);
+				w.U32(index);
+				const auto& name = actor.GetScriptName();
+				w.Name(name.c_str(), name.length());
+				fields(actor.combat5e);
+			});
+			ForEachActor(game, [&w, &fields](const Actor& actor) {
+				if (actor.InParty || actor.combat5e.FeaturesEmpty()) return;
+				w.U32(2);
+				w.U32(actor.GetGlobalID());
+				const auto& name = actor.GetScriptName();
+				w.Name(name.c_str(), name.length());
+				fields(actor.combat5e);
+			});
+			w.EndChunk(chunk);
+		}
+
+		struct Features5eEntry {
+			uint32_t list = 0;
+			uint32_t index = 0;
+			std::string name;
+			uint8_t metamagic = 0;
+			std::map<ResRef, uint8_t> pools;
+		};
+
+		std::vector<Features5eEntry> ReadFeatures5eActors(Reader& r)
+		{
+			std::vector<Features5eEntry> entries;
+			const uint32_t count = r.U32();
+			for (uint32_t i = 0; i < count && !r.Failed(); ++i) {
+				Features5eEntry entry;
+				entry.list = r.U32();
+				entry.index = r.U32();
+				entry.name = r.Name();
+				entry.metamagic = uint8_t(r.U32() & 0xff);
+				const uint32_t pools = r.U32();
+				for (uint32_t p = 0; p < pools && p < 64 && !r.Failed(); ++p) {
+					const std::string key = r.Name();
+					const uint32_t used = r.U32();
+					if (!key.empty() && key.size() <= 8) entry.pools[ResRef(key.c_str())] = uint8_t(std::min<uint32_t>(used, 255));
+				}
+				if (!r.Failed()) entries.push_back(std::move(entry));
+			}
+			return entries;
+		}
+
+		void ApplyFeatures5e(Actor& actor, const Features5eEntry& entry)
+		{
+			actor.combat5e.metamagic = entry.metamagic;
+			actor.combat5e.poolsUsed = entry.pools;
+		}
+
+		size_t ApplyFeatures5eGlobal(const std::vector<Features5eEntry>& entries, Game& game)
+		{
+			size_t applied = 0;
+			for (const Features5eEntry& entry : entries) {
+				if (entry.list > 1) continue;
+				Actor* actor = entry.list == 0 ? game.GetPC(entry.index, false) : game.GetNPC(entry.index);
+				if (!actor || !SameName(*actor, entry.name)) continue;
+				ApplyFeatures5e(*actor, entry);
+				++applied;
+			}
+			return applied;
+		}
+
 		struct Combat5eEntry {
 			uint32_t list = 0;
 			uint32_t index = 0;
@@ -866,6 +957,9 @@ namespace SimulationSave {
 			} else if (std::memcmp(tag, "C5EA", 4) == 0) {
 				Reader r(data.data() + V1Size + chunks.Pos(), chunkSize);
 				applied += ApplyCombat5eGlobal(ReadCombat5eActors(r), game);
+			} else if (std::memcmp(tag, "C5EF", 4) == 0) {
+				Reader r(data.data() + V1Size + chunks.Pos(), chunkSize);
+				applied += ApplyFeatures5eGlobal(ReadFeatures5eActors(r), game);
 			}
 			chunks.Skip(chunkSize);
 		}
@@ -901,6 +995,7 @@ namespace SimulationSave {
 		WriteSeatAssignments(w, game);
 		WriteCombat5eGame(w, game);
 		WriteCombat5eActors(w, game);
+		WriteFeatures5eActors(w, game);
 
 		FileStream str;
 		const path_t path = PathJoin(folder, FileName);
@@ -1004,6 +1099,12 @@ namespace SimulationSave {
 					for (Combat5eEntry& entry : ReadCombat5eActors(r2)) {
 						if (entry.list == 2) pending.combat5e[entry.index] = std::make_pair(std::move(entry.name), entry.state);
 					}
+				} else if (std::memcmp(tag, "C5EF", 4) == 0) {
+					for (Features5eEntry& entry : ReadFeatures5eActors(r2)) {
+						if (entry.list == 2) {
+							pending.features5e[entry.index] = std::make_pair(std::move(entry.name), std::make_pair(entry.metamagic, std::move(entry.pools)));
+						}
+					}
 				}
 				chunks.Skip(chunkSize);
 			}
@@ -1036,6 +1137,12 @@ namespace SimulationSave {
 			const auto it = pending.combat5e.find(actor.GetGlobalID());
 			if (it == pending.combat5e.end() || actor.InParty || !SameName(actor, it->second.first)) return;
 			actor.combat5e = it->second.second;
+		});
+		ForEachActor(game, [](Actor& actor) {
+			const auto it = pending.features5e.find(actor.GetGlobalID());
+			if (it == pending.features5e.end() || actor.InParty || !SameName(actor, it->second.first)) return;
+			actor.combat5e.metamagic = it->second.second.first;
+			actor.combat5e.poolsUsed = it->second.second.second;
 		});
 		// and every object's scripting clocks: when its scripts run (Ticks against the global
 		// ID staggers them), waits and script timers

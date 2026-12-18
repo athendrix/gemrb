@@ -458,6 +458,7 @@ def UpdateActionsWindow ():
 		# this is based on class
 		# cleric/thief wants 13 icons, so we push the extra under innates (original did picking, we do turning)
 		SetupControls (CurrentWindow, pc, ActionBarControlOffset)
+		SetupDisengage5e (CurrentWindow, pc, ActionBarControlOffset)
 	elif level == UAW_EQUIPMENT:
 		CurrentWindow.SetupEquipmentIcons(globals(), pc, TopIndex, ActionBarControlOffset)
 	elif level == UAW_SPELLS or level == UAW_SPELLS_DIRECT: # spells
@@ -678,6 +679,43 @@ def SetActionIconWorkaround(Button, action, function):
 	Button.SetActionIcon (globals(), action, function)
 
 # no check needed because the button wouldn't be drawn if illegal
+def SetupDisengage5e (Window, pc, Offset):
+	"""5e opportunity attacks (Rules5e.OpportunityAttacks): the bar's first free button, else its
+	Talk button (talking is a click on the creature too), becomes Disengage; its right click opens
+	the character's reaction settings (Always/Never/Ask)."""
+	if GameCheck.IsIWD2 () or GameCheck.IsPST ():
+		return
+	import Rules5e
+	if not Rules5e.OpportunityAttacks ():
+		return
+	try:
+		Row = GemRB.GetPlayerActionRow (pc)
+	except Exception:
+		return
+	Index = None
+	for Wanted in (ACT_NONE, ACT_TALK):
+		if Wanted in Row:
+			Index = list (Row).index (Wanted)
+			break
+	if Index is None:
+		return
+	Button = Window.GetControl (Index + Offset)
+	if not Button:
+		return
+	Button.SetActionIcon (globals (), ACT_DEFEND, Index + 1)
+	Button.OnPress (lambda: Disengage5ePressed (pc))
+	Button.OnRightPress (lambda: Reactions5ePressed (pc))
+	Button.SetTooltip ("Disengage: leave melee without opportunity attacks this round (right click: reactions)")
+	Button.SetState (IE_GUI_BUTTON_UNPRESSED)
+
+def Disengage5ePressed (pc):
+	import Reactions5e
+	Reactions5e.Disengage (pc)
+
+def Reactions5ePressed (pc):
+	import Reactions5e
+	Reactions5e.OpenSettings (pc)
+
 def ActionLeftPressed ():
 	"""Scrolls the actions window left.
 
@@ -1139,6 +1177,10 @@ def SpellPressed ():
 		ActionBardSongPressed()
 		return
 
+	# 5e upcasting: an upcastable spell with higher slots ready asks for the slot level first
+	if Type != -1 and not GemRB.GetVar ("SettingButtons") and Upcast5eOffer (pc, Spell):
+		return
+
 	Target = None
 	if Type != -1:
 		Type = Spell // 1000
@@ -1173,6 +1215,106 @@ def SpellPressed ():
 	GemRB.SetVar ("TopIndex", 0)
 	UpdateActionsWindow ()
 	return
+
+Upcast5eWindow = None
+Upcast5eAnswered = False
+
+def Upcast5eChoices (pc, BaseType, Spell, Level):
+	"""The slot levels pc can cast Spell (of Level, 1-based) from: (level, ready memorisation)."""
+	Choices = []
+	for SlotLevel in range (Level, 10):
+		for i in range (GemRB.GetMemorizedSpellsCount (pc, BaseType, SlotLevel - 1, False)):
+			Memorised = GemRB.GetMemorizedSpell (pc, BaseType, SlotLevel - 1, i)
+			if Memorised and Memorised["Flags"]:
+				Choices.append ((SlotLevel, Memorised["SpellResRef"]))
+				break
+	return Choices
+
+def Upcast5eOffer (pc, SpellVar):
+	"""Opens the slot level chooser for an upcastable spell (Rules5e.Upcastable) when a higher slot is
+	ready; True when it did (its answer then carries on with SpellPressed)."""
+	global Upcast5eWindow, Upcast5eAnswered
+
+	if Upcast5eAnswered:
+		Upcast5eAnswered = False
+		return False
+	if GameCheck.IsIWD2 () or GameCheck.IsPST ():
+		return False
+	import Rules5e
+	if not Rules5e.Upcasting ():
+		return False
+	TypeMask = SpellVar // 1000
+	if TypeMask <= 0 or TypeMask >= 255:
+		return False
+	BaseType = UnshiftBookType (TypeMask)
+	if BaseType not in (IE_SPELL_TYPE_PRIEST, IE_SPELL_TYPE_WIZARD):
+		return False
+	Refs = GemRB.GetSpelldata (pc, TypeMask) # SpellCast's index is within the book type
+	Index = SpellVar % 1000
+	if Index >= len (Refs) or not Rules5e.Upcastable (Refs[Index]):
+		return False
+	Ref = Refs[Index]
+	Info = GemRB.GetSpell (Ref, 1)
+	if not Info:
+		return False
+	Level = Info["SpellLevel"]
+	Choices = Upcast5eChoices (pc, BaseType, Ref, Level)
+	if not [c for c in Choices if c[0] > Level]:
+		return False
+
+	Chosen = [0]
+	Upcast5eWindow = Window = GemRB.LoadWindow (5, "GUIOPT")
+	Window.SetFlags (WF_BORDERLESS, OP_OR)
+	Name = GemRB.GetString (Info["SpellName"]) if Info["SpellName"] >= 0 else Ref
+
+	def Redraw ():
+		SlotLevel = Choices[Chosen[0]][0]
+		Text = "Cast %s from a level %d slot?" % (Name, SlotLevel)
+		if SlotLevel > Level:
+			Text += "\nUpcast by %d level%s: it grows with the higher slot." % (SlotLevel - Level, "s" if SlotLevel - Level > 1 else "")
+		Window.GetControl (3).SetText (Text)
+
+	def Higher ():
+		Chosen[0] = (Chosen[0] + 1) % len (Choices)
+		Redraw ()
+
+	def Cast ():
+		global Upcast5eAnswered
+		SlotLevel, SlotSpell = Choices[Chosen[0]]
+		Close ()
+		Var = SpellVar
+		if SlotLevel > Level:
+			NewIndex = GemRB.Upcast5e (pc, SlotSpell, BaseType, SlotLevel - 1, Ref, Level - 1)
+			if NewIndex < 0:
+				return
+			Var = NewIndex + 1000 * TypeMask
+		GemRB.SetVar ("Spell", Var)
+		Upcast5eAnswered = True
+		SpellPressed ()
+
+	def Close ():
+		global Upcast5eWindow
+		if Upcast5eWindow:
+			Upcast5eWindow.Close ()
+			Upcast5eWindow = None
+
+	Button = Window.GetControl (0)
+	Button.SetText ("Cast")
+	Button.SetState (IE_GUI_BUTTON_ENABLED)
+	Button.OnPress (Cast)
+	Button.MakeDefault ()
+	Button = Window.GetControl (1)
+	Button.SetText ("Slot level")
+	Button.SetState (IE_GUI_BUTTON_ENABLED)
+	Button.OnPress (Higher)
+	Button = Window.GetControl (2)
+	Button.SetText ("Cancel")
+	Button.SetState (IE_GUI_BUTTON_ENABLED)
+	Button.OnPress (Close)
+	Button.MakeEscape ()
+	Redraw ()
+	Window.ShowModal (MODAL_SHADOW_GRAY)
+	return True
 
 def SpellRightPressed ():
 	spell = GemRB.GetVar ("Spell")

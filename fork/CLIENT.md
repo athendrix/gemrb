@@ -250,8 +250,16 @@ and game-wide values (reputation, journal, formation, chapter).
 - **Kind 1, party member**: the actor as a CRE (`ActorMgr::PutActor`, the format saves use: base stats,
   inventory, spellbook, effects, portraits, scripts), then the 256 modified stats (u32 each, so the client shows the
   server's values instead of re-running effects), then the PC stats the CRE lacks (quick weapon/spell/item slots,
-  quick spell types). The client imports it with `ActorMgr::GetActor()` into the presentation actor.
+  quick spell types), then, only when the actor has any, its 5e reaction settings that differ from the defaults
+  (u8 count ≤ 64, then per setting char[8] reaction key and u8 setting 0–2; `ActorCombat5e::reactionSettings`),
+  then, only when the actor has class feature state, the features: u8 pending metamagic bits, u8 pool count
+  (≤ 16), then per pool char[8] name and u8 points used (the reaction count can be 0 when the features follow).
+  The client imports it with `ActorMgr::GetActor()` into the presentation actor.
 - **Kind 2, game**: reputation, formation, journal entries, the chapter variable, party gold (also in the view).
+  After the notes and text screen sections (§8a), only while the game waits for answers: the 5e reaction prompts
+  (`Game::reactionPrompts5e`; u16 count ≤ 64, per prompt u32 id, actor, source, tick and char[8] reaction). The
+  text screen section is then present with serial 0 when no screen is open. The presenter copies them into the
+  mirror's game, where `GemRB.GetReactionPrompts5e()` and `Reactions5e.py` read them.
 - **When**: a party member's detail is rebuilt when a command naming it applied this tick, and otherwise one party
   member per tick round robin; it is sent only if its bytes differ from the last ones sent (the server keeps the
   last sent bytes per subject). A new or reconnected seat gets everything.

@@ -912,6 +912,73 @@ void Spellbook::DepleteLevel(Holder<CRESpellMemorization> sm, const ResRef& exce
 	}
 }
 
+int Spellbook::ReadyCharges(int type, unsigned int level) const
+{
+	if (type < 0 || type >= NUM_BOOK_TYPES || level >= spells[type].size()) return 0;
+	const auto& sm = spells[type][level];
+	if (!sm || sm->memorizedSpells.empty()) return 0;
+	int ready = 0;
+	if (sorcerer & (1 << type)) {
+		// every spell of the page has the same charges: count the first one's
+		const ResRef first = sm->memorizedSpells.front()->SpellResRef;
+		for (const auto& ms : sm->memorizedSpells) {
+			if (ms->SpellResRef == first && ms->Flags) ++ready;
+		}
+		return ready;
+	}
+	for (const auto& ms : sm->memorizedSpells) {
+		if (ms->Flags) ++ready;
+	}
+	return ready;
+}
+
+bool Spellbook::DepleteLevelCharge(int type, unsigned int level)
+{
+	if (type < 0 || type >= NUM_BOOK_TYPES || level >= spells[type].size()) return false;
+	const auto& sm = spells[type][level];
+	if (!sm) return false;
+	for (const auto& ms : sm->memorizedSpells) {
+		if (!ms->Flags) continue;
+		const ResRef name = ms->SpellResRef;
+		ms->Flags = 0;
+		if (sorcerer & (1 << type)) DepleteLevel(sm, name);
+		ClearSpellInfo();
+		return true;
+	}
+	return false;
+}
+
+bool Spellbook::ChargeLevelOnce(int type, unsigned int level)
+{
+	if (type < 0 || type >= NUM_BOOK_TYPES || level >= spells[type].size()) return false;
+	const auto& sm = spells[type][level];
+	if (!sm) return false;
+	bool charged = false;
+	ResRef last;
+	for (const auto& ms : sm->memorizedSpells) {
+		if (ms->Flags) continue;
+		if (charged && !(sorcerer & (1 << type))) break;
+		// a sorcerer page: one charge of each spell (they are created in order)
+		if (charged && last == ms->SpellResRef) continue;
+		last = ms->SpellResRef;
+		ms->Flags = 1;
+		charged = true;
+	}
+	if (charged) ClearSpellInfo();
+	return charged;
+}
+
+void Spellbook::ChargeType(int type)
+{
+	if (type < 0 || type >= NUM_BOOK_TYPES) return;
+	for (const auto& sm : spells[type]) {
+		for (const auto& ms : sm->memorizedSpells) {
+			ms->Flags = 1;
+		}
+	}
+	ClearSpellInfo();
+}
+
 bool Spellbook::ChargeSpell(CREMemorizedSpell* spl)
 {
 	spl->Flags = 1;

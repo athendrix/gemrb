@@ -13,6 +13,7 @@
 #include "DataFileMgr.h"
 #include "DisplayMessage.h"
 #include "EffectQueue.h"
+#include "Features5e.h"
 #include "Game.h"
 #include "GameData.h"
 #include "ImageMgr.h"
@@ -11877,12 +11878,40 @@ static PyObject* GemRB_GetReactions5e(PyObject* /*self*/, PyObject* args)
 		if (entry.second.action != FifthEditionRules::SpellRules::Action::Reaction) continue;
 		if (actor->spellbook.KnowSpell(entry.first) || actor->spellbook.HaveSpell(entry.first, 0)) keys.push_back(entry.first);
 	}
+	// Deflect Attacks (5eclass.2da DEFLECT)
+	for (const auto& entry : FifthEditionRules::Active().classes) {
+		if (entry.second.deflectLevel > 0 && Features5e::ClassLevel(*actor, entry.first) >= entry.second.deflectLevel) {
+			keys.push_back(Features5e::DeflectAttacks);
+			break;
+		}
+	}
 	for (const ResRef& key : keys) {
 		PyObject* pair = Py_BuildValue("(Ni)", PyString_FromResRef(key), int(Combat5e::GetSetting(*actor, key)));
 		PyList_Append(list, pair);
 		Py_DECREF(pair);
 	}
 	return list;
+}
+
+PyDoc_STRVAR(GemRB_GetPool5e__doc,
+	     "===== GetPool5e =====\n\
+\n\
+**Prototype:** GemRB.GetPool5e (globalID, pool)\n\
+\n\
+**Description:** A 5e class resource pool of the creature (5epools.2da: \n\
+FOCUS, SORCERY): what is left and its size.\n\
+\n\
+**Return value:** (left, size); (0, 0) without it");
+
+static PyObject* GemRB_GetPool5e(PyObject* /*self*/, PyObject* args)
+{
+	int globalID;
+	PyObject* pool = nullptr;
+	PARSE_ARGS(args, "iO", &globalID, &pool);
+	GET_GAME();
+	GET_ACTOR_GLOBAL();
+	const ResRef name = ResRefFromPy(pool);
+	return Py_BuildValue("(ii)", Features5e::PoolLeft(*actor, name), Features5e::PoolMax(*actor, name));
 }
 
 PyDoc_STRVAR(GemRB_SetReaction5e__doc,
@@ -13875,6 +13904,7 @@ static PyMethodDef GemRBMethods[] = {
 	METHOD(GetReactionPrompts5e, METH_NOARGS),
 	METHOD(AnswerReaction5e, METH_VARARGS),
 	METHOD(Disengage5e, METH_VARARGS),
+	METHOD(GetPool5e, METH_VARARGS),
 	METHOD(Upcast5e, METH_VARARGS),
 	METHOD(GetGameOptions5e, METH_VARARGS),
 	METHOD(SetGameOption5e, METH_VARARGS),

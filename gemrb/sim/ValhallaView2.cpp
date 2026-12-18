@@ -344,6 +344,33 @@ namespace Valhalla {
 			for (size_t i = 0; i < ModifiedStatCount; ++i) {
 				w.U32(actor.Modified[i]);
 			}
+			// the 5e reaction settings that differ from the defaults (fork/CLIENT.md §5), only when
+			// there are any: other details stay alike
+			const auto& settings = actor.combat5e.reactionSettings;
+			const bool features = !actor.combat5e.FeaturesEmpty();
+			if (!settings.empty() || features) {
+				const size_t count = std::min<size_t>(settings.size(), MaxReactionSettings);
+				w.U8(uint8_t(count));
+				size_t written = 0;
+				for (const auto& setting : settings) {
+					if (written++ == count) break;
+					w.Name8(setting.first.c_str(), setting.first.length());
+					w.U8(setting.second);
+				}
+			}
+			// then the class feature state (pools, metamagic), only when there is any
+			if (features) {
+				const auto& pools = actor.combat5e.poolsUsed;
+				const size_t count = std::min<size_t>(pools.size(), MaxPools5e);
+				w.U8(actor.combat5e.metamagic);
+				w.U8(uint8_t(count));
+				size_t written = 0;
+				for (const auto& pool : pools) {
+					if (written++ == count) break;
+					w.Name8(pool.first.c_str(), pool.first.length());
+					w.U8(pool.second);
+				}
+			}
 			return true;
 		}
 
@@ -367,7 +394,7 @@ namespace Valhalla {
 			// the player's notes, after the journal (only when there are any: older details stay alike)
 			const auto& notes = game.GetPlayerNotes();
 			const uint32_t screen = game.OpenTextScreen();
-			if (!notes.empty() || screen) {
+			if (!notes.empty() || screen || !game.reactionPrompts5e.empty()) {
 				w.U16(uint16_t(notes.size())); // at most Game::MaxPlayerNotes (0: a text screen follows)
 				for (const auto& note : notes) {
 					w.U32(note.first);
@@ -376,13 +403,29 @@ namespace Valhalla {
 				}
 			}
 			// the open text screen, after the notes (fork/CLIENT.md §8a): a client that joins
-			// while it is open still shows it; only while one is open
-			if (screen) {
+			// while it is open still shows it; only while one is open (or with serial 0 before
+			// the reaction prompts)
+			const auto& prompts = game.reactionPrompts5e;
+			if (screen || !prompts.empty()) {
 				w.U32(screen);
-				w.U32(uint32_t(game.GetGlobal("CHAPTER", 0)));
-				const std::string resource = game.TextScreen.c_str();
+				w.U32(screen ? uint32_t(game.GetGlobal("CHAPTER", 0)) : 0);
+				const std::string resource = screen ? game.TextScreen.c_str() : "";
 				w.U16(uint16_t(resource.size())); // at most 8
 				w.Bytes(resource.data(), resource.size());
+			}
+			// the 5e reaction questions waiting for their players (Combat5e::Ask), after the text
+			// screen: the client's Reactions5e.py shows each to the seat commanding the actor
+			if (!prompts.empty()) {
+				const size_t count = std::min<size_t>(prompts.size(), MaxReactionPrompts);
+				w.U16(uint16_t(count));
+				for (size_t i = 0; i < count; ++i) {
+					const ReactionPrompt5e& prompt = prompts[i];
+					w.U32(prompt.id);
+					w.U32(prompt.actor);
+					w.U32(prompt.source);
+					w.U32(prompt.tick);
+					w.Name8(prompt.reaction.c_str(), prompt.reaction.length());
+				}
 			}
 		}
 

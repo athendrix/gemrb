@@ -174,6 +174,26 @@ the round it last used them, `ActorCombat5e`, saved in the sidecar and hashed on
   unpaused counts as no. `GemRB.SetReaction5e` / `GetReactions5e` change and list the settings
   (the `ReactionSetting5e` command).
 
+### Buttons (GUI)
+
+- **Disengage**: with `OPPORTUNITY_ATTACKS`, a single selected character's action bar shows a
+  Disengage button (the Guard icon) in its first free button, else in place of Talk (talking is a
+  click on the creature too); `ActionsWindow.SetupDisengage5e`. Its right click opens the
+  character's **reaction settings** (`Reactions5e.OpenSettings`): each reaction (opportunity
+  attacks, the reaction spells the character has) with Always / Never / Ask, changed with
+  `GemRB.SetReaction5e` (a command). The controller's radial menu (`RadialMenu.TopRing`) has both
+  as wedges.
+- **Upcasting**: with `UPCASTING`, casting a spell whose `5espells.2da` row has `UPDICE` or
+  `UPREPEAT` while a higher slot of its book is ready first asks for the slot level
+  (`ActionsWindow.Upcast5eOffer`, a small window: Cast / Slot level / Cancel); a higher level goes
+  through `GemRB.Upcast5e`. Memorising casters can upcast too: they spend a ready memorisation
+  of the higher level, as a 5e prepared caster casts from any higher slot.
+- **Valhalla clients**: the prompts are in the game detail and the reaction settings in each
+  party member's detail (fork/CLIENT.md §5), so a client's `Reactions5e.py` asks the seat that
+  commands the creature and the other seats see whom the game waits for. Checked live by
+  `client/session-reaction-prompt.sh` (a session from a save on the modded game; the server asks
+  through the smoke's `--ask-reaction` test hook).
+
 ### Opportunity attacks (`OPPORTUNITY_ATTACKS`)
 
 After every step (`Map::UpdateScripts`), a creature that leaves the melee reach of a hostile
@@ -325,6 +345,15 @@ character that may take levels in other classes.
 - With `SPONTANEOUS_SCROLLS`, arcane spontaneous casters can read scrolls. The usual checks stay
   (spell known, intelligence on harder difficulties, the INT limit of spells per level).
 
+### Spells chosen by level (all games)
+
+Character creation and level-up offer only the spell levels the character can cast: those its slot table
+(`MXSPLxxx`, the table the spell window is given) has slots of at its level. Learning tables such as
+`SPLWIZKN.2DA` give the same counts at every level, so a level-1 mage used to choose 2nd- to 9th-level spells as
+well; now it chooses 1st-level ones, and a memorising mage chooses a new spell level's spells at the level-up
+that brings its first slots (`LevelUp.py`; BG2 and the EEs). The session server's chargen check
+(`SessionCharGen`, `Picks`) applies the same rule. Every game, modded or not; IWD2 is unchanged.
+
 ### Specialist wizards (`NO_SPECIALIST_SLOT`, `NO_OPPOSITION`)
 
 The bonus slot is a GUI rule (`LevelUp.py`, `Spellbook.SetupSpellLevels`), so the switch drops
@@ -332,6 +361,34 @@ it there. Opposition schools are the specialist kit bits in the spells' exclusio
 `NO_OPPOSITION` the spell lists ignore them. The kit usability bits on scrolls (ITM) are separate
 data: the mod clears them (as it does now). The specialist +2/−2 save modifiers vs their school
 are unchanged.
+
+### Class features (`5ekit.2da`, `5epools.2da`, feature columns)
+
+`core/Features5e.cpp`; all off without the tables and columns (the mod's component 90 writes them).
+
+- **`5ekit.2da`** (rows: kitlist `ROWNAME`): `MAGESPELL`/`KNOWN` replace the class's slot and known
+  tables for the kit (chargen, level up, the session's checks, `Spellbook.py`); `CASTER PACT` is Pact
+  Magic: the slot table gives the same count at every level up to the pact level, a cast spends a
+  charge at every level and is cast at the highest (auto-upcast); `UNARMORED` (a stat, from kit
+  level 3); `ONKILL` (a spell applied to the killer at level 3+). With `5ekit.2da` present the EE
+  kits, which share usability 0x4000, are matched by `KITIDS` (`KitMatches` in `Actor.cpp`).
+- **`5epools.2da`** (rows: pool names): `CLASS`, `KIT` (a name, `!NAME` for every kit but that,
+  `*`), `FROM`, `MAX` (`LEVEL` or a number), `REST` (`SHORT`/`LONG`). Points used are
+  `ActorCombat5e::poolsUsed`.
+- **`5eclass.2da`**: `UNARMORED` (10 + DEX + that stat without body armour or shield), `MARTIAL`
+  (the level of the bonus-action unarmed strike with the fist equipped), `DEFLECT` (the level of the
+  Deflect Attacks reaction, key `*DEFLECT`: 1d10 + DEX + level off a weapon hit; Ask acts as Always).
+- **`5espells.2da`**: `BEAMS` (levels that add a beam; each beam is its own spell attack), `ADDMOD`
+  (a state that adds the casting modifier to each beam), `PUSH` (a state that pushes the target),
+  `MARK` (dice the caster's hits add against the creature carrying the spell's effects: Hex),
+  `DISENGAGE`, `COST`/`GAIN` (`POOL:n` or `SLOT:level`: Font of Magic), `METAMAGIC` (`Q`uickened:
+  the next slotted spell is a bonus action, `T`winned: one more projectile at a second creature,
+  `E`mpowered, `C`areful: the area spares allies), `REST` (`SHORT`: applying the spell is a short
+  rest, refilling short-rest pools and Pact Magic; `WILL`: the innate recharges after use).
+- **`5erules.2da`**: `STATE_<NAME>` rows name spell states for the columns above;
+  `SPELL_ADV_ATTACK`/`SPELL_DC_BONUS` are the states of Innate Sorcery.
+- State: pending metamagic and pools used are simulation state (hashed only when set; saved in the
+  `C5EF` chunk; sent in the client's actor details). A long rest (8 hours) refills every pool.
 
 ## What the mod should do on GemRB
 
@@ -383,9 +440,7 @@ of its own):
 - Advantage on ability checks.
 - Combat rules (action economy, reactions, opportunity attacks, concentration, spell attacks,
   upcasting): checked by gtest (`Test_Combat5e.cpp`) and the real-data suite's table checks, not
-  in a running BG2 yet. The `ABILITY_SCORES` and `LEVELUP_HP` host options are stored only. No
-  GUI yet for the reaction settings (the Python calls exist), Disengage or upcasting; the Ask
-  prompt in a Valhalla client needs the client to see the game's prompts.
+  in a running BG2 yet. The `ABILITY_SCORES` and `LEVELUP_HP` host options are stored only.
 - 5e monster save proficiencies (creatures without a class row get none).
 - The priest choice reuses the level-up mage spell window (`GUIREC` window 8); its title still
   says mage spells. Checked for syntax and logic only, not in a running BG2.

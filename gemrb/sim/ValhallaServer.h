@@ -710,9 +710,21 @@ namespace Valhalla {
 	};
 
 	/** A party member's detail (DetailKind::PartyMember). */
+	// the most 5e reaction settings an actor detail carries, and reaction prompts the game detail carries
+	constexpr size_t MaxReactionSettings = 64;
+	constexpr size_t MaxReactionPrompts = 64;
+	constexpr size_t MaxPools5e = 16;
+
 	struct ActorDetail {
 		std::vector<uint8_t> chr; // a CHR file (CHR header + CRE)
 		std::vector<uint32_t> modified; // ModifiedStatCount stats
+		// the 5e reaction settings that differ from the defaults (ActorCombat5e::reactionSettings):
+		// reaction key → setting; an optional trailing section
+		std::map<std::string, uint8_t> reactionSettings;
+		// the 5e class feature state (ActorCombat5e::metamagic, poolsUsed): an optional section after the
+		// settings (whose count is then 0 when there are none)
+		uint8_t metamagic = 0;
+		std::map<std::string, uint8_t> poolsUsed;
 	};
 	bool DecodeActorDetail(const std::vector<uint8_t>& bytes, ActorDetail& out);
 
@@ -736,6 +748,16 @@ namespace Valhalla {
 		uint32_t textScreen = 0;
 		uint32_t textScreenChapter = 0;
 		std::string textScreenResource;
+		// the 5e reaction questions waiting for an answer (Game::reactionPrompts5e), an optional
+		// trailing section after the text screen (whose serial is then 0 when none is open)
+		struct ReactionPrompt {
+			uint32_t id = 0;
+			uint32_t actor = 0;
+			uint32_t source = 0;
+			uint32_t tick = 0;
+			std::string reaction;
+		};
+		std::vector<ReactionPrompt> reactionPrompts;
 	};
 	bool DecodeGameDetail(const std::vector<uint8_t>& bytes, GameDetail& out);
 
