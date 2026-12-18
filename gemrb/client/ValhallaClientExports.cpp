@@ -77,6 +77,27 @@ extern "C"
 	int32_t vh_touches_raw(void* out, int32_t cap);
 	VALHALLA_IMPORT(audio_stream_track)
 	int32_t vh_audio_stream_track(int32_t track, const int16_t* stereo, uint32_t frames);
+	// the manifest's requirements.tick_hz; whether the render size changed; the frame's time (SPEC §6.2)
+	VALHALLA_IMPORT(tick_hz)
+	int32_t vh_tick_hz(void);
+	VALHALLA_IMPORT(display_changed)
+	int32_t vh_display_changed(void);
+	VALHALLA_IMPORT(render_time)
+	int32_t vh_render_time_raw(void* out16);
+	// players' own files (SPEC §20.11): the client reads what the player picked; the bytes go to
+	// the server in CharacterAsset commands, which checks them (core/SessionAssets.h)
+	VALHALLA_IMPORT(file_request)
+	int32_t vh_file_request_n(const char* kind, size_t length);
+	VALHALLA_IMPORT(file_status)
+	int32_t vh_file_status(int32_t handle);
+	VALHALLA_IMPORT(file_size)
+	int32_t vh_file_size(int32_t handle);
+	VALHALLA_IMPORT(file_name)
+	int32_t vh_file_name(int32_t handle, void* dst, size_t cap);
+	VALHALLA_IMPORT(file_read)
+	int32_t vh_file_read(int32_t handle, int64_t offset, void* dst, size_t cap);
+	VALHALLA_IMPORT(file_close)
+	int32_t vh_file_close(int32_t handle);
 }
 
 namespace {
@@ -151,6 +172,32 @@ public:
 
 	const SessionInfo* GetSessionInfo() const override { return &session; }
 
+	bool RequestPlayerFile(const std::string& kind) override
+	{
+		if (fileRequest > 0) { // a new question replaces one the player has not answered
+			vh_file_close(fileRequest);
+			fileRequest = 0;
+		}
+		picked = PickedFile();
+		const int32_t handle = vh_file_request_n(kind.data(), kind.size());
+		if (handle <= 0) {
+			HostLog(fmt::format("the host takes no {} files ({})", kind, handle));
+			return false;
+		}
+		fileRequest = handle;
+		picked.state = PickedFile::State::Waiting;
+		picked.kind = kind;
+		return true;
+	}
+
+	PickedFile TakePlayerFile() override
+	{
+		if (fileRequest > 0) PollPlayerFile();
+		PickedFile out = picked;
+		if (picked.state != PickedFile::State::Waiting) picked = PickedFile();
+		return out;
+	}
+
 	void HoldJoin(bool hold) override
 	{
 		holdJoin = hold;
@@ -197,7 +244,53 @@ public:
 		return false;
 	}
 
+	/** The answer to RequestPlayerFile: the whole file read at once, then the handle closed. */
+	void PollPlayerFile()
+	{
+		const int32_t status = vh_file_status(fileRequest);
+		if (status == 0) return; // VH_FILE_WAITING
+		const int32_t handle = fileRequest;
+		fileRequest = 0;
+		if (status != 1) { // anything but VH_FILE_PICKED is the request's end (and forgets the handle)
+			picked.state = status == 2 ? PickedFile::State::Cancelled : PickedFile::State::Failed;
+			picked.why = status == 3 ? "the file is too large" : status == 4 ? "not a file of this kind" :
+				status == 2                                              ? "" :
+											   "the file could not be read";
+			vh_file_close(handle);
+			return;
+		}
+		const int32_t size = vh_file_size(handle);
+		// the manifest's max_kb caps it; 4 MiB is Valhalla's largest
+		if (size <= 0 || size > 4 * 1024 * 1024) {
+			picked.state = PickedFile::State::Failed;
+			picked.why = size == 0 ? "the file is empty" : "the file is too large";
+			vh_file_close(handle);
+			return;
+		}
+		picked.bytes.assign(size_t(size), 0);
+		size_t at = 0;
+		while (at < picked.bytes.size()) {
+			const int32_t n = vh_file_read(handle, int64_t(at), picked.bytes.data() + at, picked.bytes.size() - at);
+			if (n <= 0) break;
+			at += size_t(n);
+		}
+		std::string name(64, '\0');
+		const int32_t length = vh_file_name(handle, &name[0], name.size());
+		name.resize(length > 0 ? std::min<size_t>(size_t(length), name.size()) : 0);
+		vh_file_close(handle);
+		if (at != picked.bytes.size()) {
+			picked = PickedFile();
+			picked.state = PickedFile::State::Failed;
+			picked.why = "the file could not be read";
+			return;
+		}
+		picked.state = PickedFile::State::Picked;
+		picked.name = name;
+	}
+
 	SessionInfo session;
+	int32_t fileRequest = 0;
+	PickedFile picked;
 	bool holdJoin = false;
 	std::function<void()> releaseJoin;
 
@@ -424,6 +517,8 @@ struct ClientState {
 	uint64_t updates = 0;
 	uint64_t shown = 0; // the clock of the last frame (never runs backwards)
 	unsigned int rendersSinceUpdate = 0;
+	uint64_t tickStartNs = 0; // render_time of the tick's first render
+	bool displayFollowed = false;
 	float rendersPerUpdate = 4.0F; // a running mean: 60 Hz displays at 15 Hz ticks
 	// audio: 48 kHz frames owed to the host (whole frames per tick, the rest carried)
 	uint64_t audioOwed = 0;
@@ -785,7 +880,8 @@ extern "C"
 		settings.Set("UseAsLibrary", "0");
 		// the mirror never pathfinds for the simulation, and the module has no threads
 		settings.Set("PathfinderThreadsCount", "0");
-		unsigned long tickHz = 15;
+		// the manifest's requirements.tick_hz: one update a tick (ValhallaTickHz overrides it)
+		unsigned long tickHz = Clamp<unsigned long>(unsigned(std::max(1, vh_tick_hz())), 1, 1000);
 		if (const std::string* hz = settings.Get("ValhallaTickHz")) {
 			tickHz = Clamp<unsigned long>(std::strtoul(hz->c_str(), nullptr, 10), 1, 1000);
 		}
@@ -916,14 +1012,33 @@ extern "C"
 	{
 		ClientState& state = State();
 		if (!state.running) return;
-		// between ticks the clock runs on by the share of a tick this render is at
-		const float share = std::min(1.0F, float(state.rendersSinceUpdate) / std::max(1.0F, state.rendersPerUpdate));
-		const uint64_t now = state.updates * state.tickUs + uint64_t(double(share) * double(state.tickUs));
+		// between ticks the clock runs on by the time since the tick's first render (the host's
+		// presentation time, render_time), at most a tick; without it, by the share of the renders
+		// a tick has had lately
+		uint64_t into = 0;
+		uint8_t frameTime[16] {};
+		vh_render_time_raw(frameTime);
+		uint64_t ns = 0;
+		for (int i = 7; i >= 0; --i) {
+			ns = ns << 8 | frameTime[i];
+		}
+		if (ns) {
+			if (state.rendersSinceUpdate == 0 || ns < state.tickStartNs) state.tickStartNs = ns;
+			into = std::min<uint64_t>((ns - state.tickStartNs) / 1000, state.tickUs);
+		} else {
+			const float share = std::min(1.0F, float(state.rendersSinceUpdate) / std::max(1.0F, state.rendersPerUpdate));
+			into = uint64_t(double(share) * double(state.tickUs));
+		}
+		const uint64_t now = state.updates * state.tickUs + into;
 		state.shown = std::max(state.shown, now);
 		SetPresentationClock(state.shown);
 		++state.rendersSinceUpdate;
 
-		FollowDisplay(state);
+		// the screen follows the display when it changes (display_changed), and once at the start
+		if (vh_display_changed() || !state.displayFollowed) {
+			state.displayFollowed = true;
+			FollowDisplay(state);
+		}
 		state.frame.rendering = true;
 		state.frame.presented = false;
 		bool more = state.engine->RunFrame();

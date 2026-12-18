@@ -23,6 +23,7 @@
 
 #include <array>
 #include <cstdint>
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -111,9 +112,11 @@ namespace SessionCharGen {
 	 * Checks a description by the chargen GUI's rules for this campaign: legal race, class, kit and
 	 * alignment, ability scores within the limits that add up to one of the seat's rolls, skill,
 	 * proficiency and spell picks within the allowances, a portrait and sound set the game has,
-	 * a bounded name and biography.
+	 * a bounded name and biography. An import (imp) of a file the seat sent reads it from `uploads`
+	 * (the seat's staged character files, SessionAssets::Staging::characters).
 	 */
-	GEM_EXPORT bool Validate(const Description& description, const Campaign& campaign, const std::vector<Roll>& rolls, std::string* why);
+	GEM_EXPORT bool Validate(const Description& description, const Campaign& campaign, const std::vector<Roll>& rolls, std::string* why,
+				 const std::map<std::string, std::vector<uint8_t>>* uploads = nullptr);
 
 	/**
 	 * Makes the character in party slot `slot` (1 the protagonist) of game, as the chargen GUI and
@@ -180,8 +183,10 @@ namespace SessionCharGen {
 	 * (those that exist in the game). A dual-classed character is refused: a new game starts
 	 * at its campaign's experience, where it has not dual-classed. Loading the creature
 	 * makes an actor (a global ID, its saving throw rolls: the same on every replica).
+	 * A name of an upload (SessionAssets::IsCharacterFileName, a file the player picked) reads
+	 * `uploaded`, the bytes the seat sent, instead: checked first, and its name must be theirs.
 	 */
-	GEM_EXPORT bool ReadCharacterFile(const std::string& name, Description& out, std::string* why);
+	GEM_EXPORT bool ReadCharacterFile(const std::string& name, Description& out, std::string* why, const std::vector<uint8_t>* uploaded = nullptr);
 	/**
 	 * The part of Validate() that an import's identity must pass on its own: the race, class,
 	 * kit and alignment legal together and every ability within its limits (no roll).

@@ -15,6 +15,7 @@
 #include "EffectQueue.h"
 #include "Game.h"
 #include "GameData.h"
+#include "ImageMgr.h"
 #include "Interface.h"
 #include "Item.h"
 #include "KeyMap.h"
@@ -22,6 +23,7 @@
 #include "MusicMgr.h"
 #include "Palette.h"
 #include "PalettedImageMgr.h"
+#include "PluginMgr.h"
 #include "PresentationClient.h"
 #include "PythonCallbacks.h"
 #include "PythonConversions.h"
@@ -56,6 +58,7 @@
 #include "Scriptable/Door.h"
 #include "Scriptable/InfoPoint.h"
 #include "Streams/FileStream.h"
+#include "Streams/MemoryStream.h"
 #include "System/FileFilters.h"
 #include "Video/Video.h"
 
@@ -843,7 +846,7 @@ saves (GetSessionInfo's 'Saves').\n\
 static PyObject* GemRB_SessionContinue(PyObject* /*self*/, PyObject* args)
 {
 	PyObject* folder = nullptr;
-	PARSE_ARGS(args, "O", &folder);
+	PARSE_ARGS(args, "U", &folder);
 	Command cmd(CommandVerb::LoadGame);
 	cmd.text = MBStringFromString(PyString_AsStringObj(folder));
 	if (cmd.text.empty() || cmd.text.size() > 80) return RuntimeError("bad savegame folder name");
@@ -871,7 +874,7 @@ static PyObject* GemRB_SessionRollAbilities(PyObject* /*self*/, PyObject* args)
 	PyObject* race = nullptr;
 	PyObject* cls = nullptr;
 	int kit = 0;
-	PARSE_ARGS(args, "OOi", &race, &cls, &kit);
+	PARSE_ARGS(args, "UUi", &race, &cls, &kit);
 	const PresentationClient* client = core->GetPresentationClient();
 	const SessionInfo* info = client ? client->GetSessionInfo() : nullptr;
 	Command cmd(CommandVerb::RollAbilities);
@@ -908,7 +911,7 @@ static PyObject* GemRB_SessionDescribe(PyObject* /*self*/, PyObject* args)
 {
 	int slot = 0;
 	PyObject* cls = nullptr;
-	PARSE_ARGS(args, "iO", &slot, &cls);
+	PARSE_ARGS(args, "iU", &slot, &cls);
 	const Actor* actor = SessionPC(slot);
 	if (!actor) return RuntimeError("no character in that slot");
 	SessionCharGen::Description description;
@@ -934,19 +937,48 @@ A portrait or voice set this machine has as loose files goes first \n\
 \n\
 **Return value:** N/A");
 
+// What this player picked on their own machine (Valhalla's players' own files, SPEC §20.11),
+// by the name the session knows it by (SessionAssets: named by content): sent to the server with
+// the character that uses it (SessionSubmitCharacter), as loose files are
+struct PickedFiles {
+	std::map<std::string, std::vector<uint8_t>> characters; // #xxxxxxc -> CHR
+	std::map<std::string, std::vector<uint8_t>> portraits; // #xxxxxxl, #xxxxxxs -> BMP
+	std::map<std::string, std::map<char, std::vector<uint8_t>>> voiceSets; // #xxxxxx -> clips
+};
+
+static PickedFiles& Picked()
+{
+	static PickedFiles picked;
+	return picked;
+}
+
+static std::string LowerText(std::string text)
+{
+	std::transform(text.begin(), text.end(), text.begin(), [](char ch) { return char(std::tolower(uint8_t(ch))); });
+	return text;
+}
+
 static bool OfferPortrait(const std::string& ref, bool large, std::string& name, std::string* why);
+static bool SendUpload(PresentationClient* client, const std::vector<SessionAssets::Chunk>& chunks);
 static bool OfferVoiceSet(const std::string& set, std::string& name, std::string* why);
 
 static PyObject* GemRB_SessionSubmitCharacter(PyObject* /*self*/, PyObject* args)
 {
 	int slot = 0;
 	PyObject* cls = nullptr;
-	PARSE_ARGS(args, "iO", &slot, &cls);
+	PARSE_ARGS(args, "iU", &slot, &cls);
 	const Actor* actor = SessionPC(slot);
 	if (!actor) return RuntimeError("no character in that slot");
 	SessionCharGen::Description description;
 	std::string why;
 	if (!SessionCharGen::Describe(*actor, MBStringFromString(PyString_AsStringObj(cls)), description, &why)) return RuntimeError(why);
+	// an imported character file the player picked goes first: the server reads its identity from it
+	if (SessionAssets::IsCharacterFileName(description.importFrom)) {
+		const auto at = Picked().characters.find(LowerText(description.importFrom));
+		PresentationClient* client = core->GetPresentationClient();
+		if (at == Picked().characters.end() || !client) return RuntimeError("the imported character's file is gone: import it again");
+		if (!SendUpload(client, SessionAssets::Chunks(SessionAssets::Kind::CharacterFile, at->second))) return RuntimeError("too much to upload at once");
+	}
 	// a portrait or voice set only this machine has goes to the server first, by its content's name
 	std::string large;
 	std::string small;
@@ -990,7 +1022,7 @@ static PyObject* GemRB_SessionCreateLocal(PyObject* /*self*/, PyObject* args)
 	PyObject* text = nullptr;
 	int tob = 0;
 	int start = 0;
-	PARSE_ARGS(args, "iO|ii", &slot, &text, &tob, &start);
+	PARSE_ARGS(args, "iU|ii", &slot, &text, &tob, &start);
 	GET_GAME();
 	SessionCharGen::Description description;
 	std::string why;
@@ -1119,7 +1151,23 @@ static bool OfferPortrait(const std::string& ref, bool large, std::string& name,
 {
 	name = ref;
 	PresentationClient* client = core->GetPresentationClient();
-	if (!client || !client->GetSessionInfo() || ref.empty() || ref.size() > 8 || SessionAssets::IsPortraitName(ref)) return true;
+	if (!client || !client->GetSessionInfo() || ref.empty() || ref.size() > 8) return true;
+	if (SessionAssets::IsPortraitName(ref)) {
+		// one the player picked goes now; any other such name the server has already
+		const auto at = Picked().portraits.find(LowerText(ref));
+		if (at == Picked().portraits.end()) return true;
+		if (LowerText(ref).back() != (large ? 'l' : 's')) {
+			*why = "a picked portrait in the wrong place";
+			return false;
+		}
+		const SessionAssets::Kind kind = large ? SessionAssets::Kind::LargePortrait : SessionAssets::Kind::SmallPortrait;
+		if (!SendUpload(client, SessionAssets::Chunks(kind, at->second))) {
+			*why = "too much to upload at once";
+			return false;
+		}
+		name = at->first;
+		return true;
+	}
 	std::string stem = ref;
 	std::transform(stem.begin(), stem.end(), stem.begin(), [](char ch) { return char(std::tolower(uint8_t(ch))); });
 	const std::map<std::string, path_t> files = LooseFiles(false, stem, stem.size(), ".bmp");
@@ -1175,7 +1223,23 @@ static bool OfferVoiceSet(const std::string& set, std::string& name, std::string
 {
 	name = set;
 	PresentationClient* client = core->GetPresentationClient();
-	if (!client || !client->GetSessionInfo() || set.empty() || set.size() > 7 || SessionAssets::IsVoiceSetName(set)) return true;
+	if (!client || !client->GetSessionInfo() || set.empty() || set.size() > 7) return true;
+	if (SessionAssets::IsVoiceSetName(set)) {
+		// one the player picked goes now; any other such name the server has already
+		const auto at = Picked().voiceSets.find(LowerText(set));
+		if (at == Picked().voiceSets.end()) return true;
+		std::vector<SessionAssets::Chunk> chunks;
+		for (const auto& clip : at->second) {
+			std::vector<SessionAssets::Chunk> part = SessionAssets::Chunks(SessionAssets::Kind::VoiceClip, clip.second, clip.first, at->second.size());
+			chunks.insert(chunks.end(), part.begin(), part.end());
+		}
+		if (!SendUpload(client, chunks)) {
+			*why = "too much to upload at once";
+			return false;
+		}
+		name = at->first;
+		return true;
+	}
 	std::string stem = set;
 	std::transform(stem.begin(), stem.end(), stem.begin(), [](char ch) { return char(std::tolower(uint8_t(ch))); });
 	std::map<char, std::vector<uint8_t>> clips;
@@ -1229,6 +1293,153 @@ static PyObject* GemRB_SessionOfferVoiceSet(PyObject* /*self*/, PyObject* args)
 	return SessionText(name);
 }
 
+PyDoc_STRVAR(GemRB_SessionRequestFile__doc,
+	     "===== SessionRequestFile =====\n\
+\n\
+**Prototype:** GemRB.SessionRequestFile (Kind)\n\
+\n\
+**Description:** In a Valhalla session, asks the player for a file of \n\
+their own (the host shows its file prompt): 'character' a .chr exported \n\
+from another game, 'portrait' a picture (.bmp, .png), 'voice' a voice set \n\
+as one .zip. SessionPickedFile gives the answer.\n\
+\n\
+**Parameters:**\n\
+  * Kind - 'character', 'portrait' or 'voice'\n\
+\n\
+**Return value:** True if asked; False where the host takes no such files");
+
+static PyObject* GemRB_SessionRequestFile(PyObject* /*self*/, PyObject* args)
+{
+	const char* kind = nullptr;
+	PARSE_ARGS(args, "s", &kind);
+	PresentationClient* client = core->GetPresentationClient();
+	const std::string k = kind;
+	if (!client || !client->GetSessionInfo() || (k != "character" && k != "portrait" && k != "voice")) Py_RETURN_FALSE;
+	if (client->RequestPlayerFile(k)) Py_RETURN_TRUE;
+	Py_RETURN_FALSE;
+}
+
+// a picture the player picked as this game's portraits: the large one the size of the game's
+// own (NOPORTMD/NOPORTLG, BG2:EE's 169x266) and the small one (NOPORTLS/NOPORTSM, 54x84)
+static bool PickedPortrait(const std::vector<uint8_t>& bytes, std::string& large, std::string& small, std::string* why)
+{
+	if (bytes.size() < 8) return (*why = "not a picture"), false;
+	const bool png = std::memcmp(bytes.data(), "\x89PNG", 4) == 0;
+	if (!png && (bytes[0] != 'B' || bytes[1] != 'M')) return (*why = "not a .bmp or .png picture"), false;
+	void* copy = malloc(bytes.size());
+	if (!copy) return (*why = "out of memory"), false;
+	std::memcpy(copy, bytes.data(), bytes.size());
+	auto image = GetImporter<ImageMgr>(png ? IE_PNG_CLASS_ID : IE_BMP_CLASS_ID, new MemoryStream("picked", copy, strpos_t(bytes.size())));
+	if (!image) return (*why = "the picture cannot be read"), false;
+	const Size size = image->GetSize();
+	if (size.w <= 0 || size.h <= 0 || size.w > 4096 || size.h > 4096) return (*why = "the picture is larger than 4096x4096"), false;
+	Holder<Sprite2D> sprite = image->GetSprite2D();
+	if (!sprite) return (*why = "the picture cannot be read"), false;
+	std::vector<uint32_t> rgba(size_t(size.w) * size_t(size.h));
+	for (int y = 0; y < size.h; ++y) {
+		for (int x = 0; x < size.w; ++x) {
+			const Color c = sprite->GetPixel(Point(x, y));
+			rgba[size_t(y) * size_t(size.w) + size_t(x)] = uint32_t(c.r) | uint32_t(c.g) << 8 | uint32_t(c.b) << 16 | uint32_t(c.a) << 24;
+		}
+	}
+	const auto sizeOf = [](std::initializer_list<const char*> refs, Size fallback) {
+		for (const char* ref : refs) {
+			auto im = gamedata->GetResourceHolder<ImageMgr>(ResRef(ref), true);
+			if (im && im->GetSize().w >= 16 && im->GetSize().h >= 16 && im->GetSize().w <= 512 && im->GetSize().h <= 512) return im->GetSize();
+		}
+		return fallback;
+	};
+	const Size largeSize = sizeOf({ "NOPORTMD", "NOPORTLG" }, Size(169, 266));
+	Size smallSize = sizeOf({ "NOPORTLS", "NOPORTSM" }, Size(54, 84));
+	smallSize.w = std::min(smallSize.w, 128);
+	smallSize.h = std::min(smallSize.h, 160);
+	const std::vector<uint8_t> largeBmp = SessionAssets::PortraitBmp(rgba, size.w, size.h, std::max(largeSize.w, 64), std::max(largeSize.h, 64));
+	const std::vector<uint8_t> smallBmp = SessionAssets::PortraitBmp(rgba, size.w, size.h, smallSize.w, smallSize.h);
+	if (!SessionAssets::CheckPortrait(largeBmp.data(), largeBmp.size(), true, why) || !SessionAssets::CheckPortrait(smallBmp.data(), smallBmp.size(), false, why)) return false;
+	large = SessionAssets::PortraitName(largeBmp, true);
+	small = SessionAssets::PortraitName(smallBmp, false);
+	if (!KeepLocal(large + ".bmp", largeBmp) || !KeepLocal(small + ".bmp", smallBmp)) return (*why = "the portrait cannot be kept"), false;
+	Picked().portraits[large] = largeBmp;
+	Picked().portraits[small] = smallBmp;
+	return true;
+}
+
+PyDoc_STRVAR(GemRB_SessionPickedFile__doc,
+	     "===== SessionPickedFile =====\n\
+\n\
+**Prototype:** GemRB.SessionPickedFile ()\n\
+\n\
+**Description:** The answer to SessionRequestFile. A picked file is \n\
+checked and kept on this machine under the name of its content; it goes \n\
+to the server with the character that uses it (SessionSubmitCharacter), \n\
+which checks it again. A character file is imported with \n\
+SessionImportCharacter (its 'Character' name); a picture becomes the \n\
+game's large and small portraits ('Large', 'Small'); a voice set's clips \n\
+become a voice set ('Sound').\n\
+\n\
+**Return value:** None while the player chooses; else a dict: 'State' \n\
+('picked', 'cancelled', 'failed', 'none'), 'Kind', 'FileName' (shown to \n\
+this player only), 'Why' (failed), and the names above");
+
+static PyObject* GemRB_SessionPickedFile(PyObject* /*self*/, PyObject* /*args*/)
+{
+	PresentationClient* client = core->GetPresentationClient();
+	PresentationClient::PickedFile file = client ? client->TakePlayerFile() : PresentationClient::PickedFile();
+	using State = PresentationClient::PickedFile::State;
+	if (file.state == State::Waiting) Py_RETURN_NONE;
+	std::string why = file.why;
+	std::map<std::string, std::string> names;
+	if (file.state == State::Picked) {
+		if (file.kind == "character") {
+			if (SessionAssets::CheckCharacterFile(file.bytes.data(), file.bytes.size(), &why)) {
+				const std::string name = SessionAssets::CharacterFileName(file.bytes);
+				Picked().characters[name] = file.bytes;
+				names["Character"] = name;
+			}
+		} else if (file.kind == "portrait") {
+			std::string large;
+			std::string small;
+			if (PickedPortrait(file.bytes, large, small, &why)) {
+				names["Large"] = large;
+				names["Small"] = small;
+			}
+		} else if (file.kind == "voice") {
+			std::map<char, std::vector<uint8_t>> clips;
+			if (SessionAssets::ReadVoiceSetZip(file.bytes, clips, nullptr, &why)) {
+				const std::string name = SessionAssets::VoiceSetName(clips);
+				bool kept = true;
+				for (const auto& clip : clips) {
+					kept = kept && KeepLocal(name + std::string(1, clip.first) + ".wav", clip.second);
+				}
+				if (kept) {
+					Picked().voiceSets[name] = std::move(clips);
+					names["Sound"] = name;
+				} else {
+					why = "the voice set cannot be kept";
+				}
+			}
+		}
+		if (names.empty()) file.state = State::Failed;
+	}
+	const char* state = file.state == State::Picked ? "picked" : file.state == State::Cancelled ? "cancelled" :
+		file.state == State::Failed                                                         ? "failed" :
+												      "none";
+	PyObject* dict = PyDict_New();
+	const auto set = [dict](const char* key, const std::string& value) {
+		PyObject* item = SessionText(value);
+		PyDict_SetItemString(dict, key, item);
+		Py_DECREF(item);
+	};
+	set("State", state);
+	set("Kind", file.kind);
+	set("FileName", file.name);
+	set("Why", file.state == State::Failed ? (why.empty() ? std::string("the file cannot be used") : why) : std::string());
+	for (const auto& name : names) {
+		set(name.first.c_str(), name.second);
+	}
+	return dict;
+}
+
 PyDoc_STRVAR(GemRB_SessionImportCharacter__doc,
 	     "===== SessionImportCharacter =====\n\
 \n\
@@ -1256,14 +1467,17 @@ static PyObject* GemRB_SessionImportCharacter(PyObject* /*self*/, PyObject* args
 	int slot = 0;
 	PyObject* pyName = nullptr;
 	int tob = 0;
-	PARSE_ARGS(args, "iO|i", &slot, &pyName, &tob);
+	PARSE_ARGS(args, "iU|i", &slot, &pyName, &tob);
 	GET_GAME();
 	const std::string name = MBStringFromString(PyString_AsStringObj(pyName));
 	SessionCharGen::Description identity;
 	SessionCharGen::Campaign campaign;
 	campaign.tob = tob != 0;
 	std::string why;
-	if (!SessionCharGen::ReadCharacterFile(name, identity, &why)) return RuntimeError(why);
+	// a file the player picked (SessionPickedFile), or one of the game's characters folder
+	const auto picked = Picked().characters.find(LowerText(name));
+	const std::vector<uint8_t>* bytes = picked == Picked().characters.end() ? nullptr : &picked->second;
+	if (!SessionCharGen::ReadCharacterFile(name, identity, &why, bytes)) return RuntimeError(why);
 	if (!SessionCharGen::ValidateIdentity(identity, campaign, &why)) return RuntimeError(why);
 	if (!SessionCharGen::PrepareImport(*game, identity, unsigned(slot), campaign, &why)) return RuntimeError(why);
 	PyObject* dict = PyDict_New();
@@ -1318,6 +1532,7 @@ static PyObject* GemRB_SessionLevelUp(PyObject* /*self*/, PyObject* args)
 	pos = 0;
 	while (PyDict_Next(skills, &pos, &key, &value)) {
 		const int points = int(PyLong_AsLong(value));
+		if (!PyUnicode_Check(key)) return RuntimeError("SessionLevelUp: skill names are text");
 		if (points > 0) choices.skills.emplace_back(MBStringFromString(PyString_AsStringObj(key)), points);
 	}
 	if (PyErr_Occurred()) return nullptr;
@@ -13722,6 +13937,8 @@ static PyMethodDef GemRBMethods[] = {
 	METHOD(SessionOfferPortrait, METH_VARARGS),
 	METHOD(SessionOfferVoiceSet, METH_VARARGS),
 	METHOD(SessionImportCharacter, METH_VARARGS),
+	METHOD(SessionRequestFile, METH_VARARGS),
+	METHOD(SessionPickedFile, METH_NOARGS),
 	METHOD(SessionLevelUp, METH_VARARGS),
 	METHOD(SessionLevelUpInfo, METH_VARARGS),
 	METHOD(SetToken, METH_VARARGS),
@@ -14199,16 +14416,17 @@ bool GUIScript::ExecString(const std::string& string, bool feedback)
 		PyObject *ptype, *pvalue, *ptraceback;
 		PyErr_Fetch(&ptype, &pvalue, &ptraceback);
 
-		//Get error message
-		String errorString = PyString_AsStringObj(pvalue);
-		if (displaymsg) {
-			displaymsg->DisplayString(u"Error: " + errorString, GUIColors::RED, nullptr);
-		} else {
-			Log(ERROR, "GUIScript", "{}", fmt::WideToChar { errorString });
-		}
+		// the message: the exception as text (pvalue is the exception object, or none)
+		String errorString = u"unknown error";
+		PyObject* text = pvalue ? PyObject_Str(pvalue) : nullptr;
+		if (text && PyUnicode_Check(text)) errorString = PyString_AsStringObj(text);
+		Py_XDECREF(text);
+		PyErr_Clear();
+		Log(ERROR, "GUIScript", "{}", fmt::WideToChar { errorString });
+		if (displaymsg) displaymsg->DisplayString(u"Error: " + errorString, GUIColors::RED, nullptr);
 
-		Py_DECREF(ptype);
-		Py_DECREF(pvalue);
+		Py_XDECREF(ptype);
+		Py_XDECREF(pvalue);
 		Py_XDECREF(ptraceback);
 	}
 	PyErr_Clear();

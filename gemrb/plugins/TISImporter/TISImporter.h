@@ -9,6 +9,9 @@
 
 #include "Plugins/TileSetMgr.h"
 
+#include <utility>
+#include <vector>
+
 namespace GemRB {
 
 struct TISPVRBlock {
@@ -26,8 +29,11 @@ private:
 	bool hasPVRData = false;
 
 	Holder<Sprite2D> badTile; // blank tile to use to fill in bad data
-	ResourceHolder<ImageMgr> lastPVRZ;
-	ieDword lastPVRZPage = 0;
+	// the PVRZ pages of this tileset read so far (each is a zlib-compressed texture: a WED's
+	// overlays and door tiles jump between pages, and every switch decompressed one again);
+	// at most MaxPVRZPages, the least recently used one going first
+	static constexpr size_t MaxPVRZPages = 8;
+	std::vector<std::pair<ieDword, ResourceHolder<ImageMgr>>> pvrzPages;
 
 	Holder<Sprite2D> GetTilePaletted(int index);
 	Holder<Sprite2D> GetTilePVR(int index);

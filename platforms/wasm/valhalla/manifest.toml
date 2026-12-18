@@ -18,8 +18,9 @@ graphics = "fb2d"
 # physical keys instead of keys-as-pad, "touch" hides a touch front end's on-screen pad); the pad
 # stays (controller mode, fork/CONTROLLER.md)
 inputs = ["gamepad", "pointer", "keyboard", "touch"]
-# one rate for the server's ticks and the clients' updates: the simulation's 15 Hz
-# (server: ValhallaTicksPerSimTick = 1); clients draw at the display's rate in between
+# one rate for the server's ticks and the clients' updates: the simulation's 15 Hz (the server
+# runs a simulation tick every tick_hz / 15 ticks, the clients read it with tick_hz); clients
+# draw at the display's rate in between
 tick_hz = 15
 
 [display]
@@ -44,6 +45,33 @@ placement = "auto"
 # the server's ValhallaCommandMax and ValhallaViewMax (server/gemrb.cfg)
 command_max = 1024
 view_max = 65536
+
+# a player's own files (Valhalla SPEC §20.11): character creation asks for them with the host's
+# file prompt (Import: a .chr exported from another game; Custom portrait: a picture; the voice
+# list: a voice set as one .zip). The client reads the picked file, checks it and sends it to the
+# server with the character, in CharacterAsset commands (core/SessionAssets.h), which the server
+# checks again; it never offers the file itself (file_offer), so max_per_session is only the
+# manifest's minimum.
+[[session.player_files]]
+kind = "character"
+label = "Import a character (.chr)"
+extensions = ["chr"]
+max_kb = 64
+max_per_session = 1
+
+[[session.player_files]]
+kind = "portrait"
+label = "A picture for your portrait (.bmp, .png)"
+extensions = ["bmp", "png"]
+max_kb = 2048
+max_per_session = 1
+
+[[session.player_files]]
+kind = "voice"
+label = "Your voice set (a .zip of its .wav files)"
+extensions = ["zip"]
+max_kb = 4096
+max_per_session = 1
 
 # client.wasm streams GemRB's mixer onto these, in this order (ValhallaClientExports.cpp)
 [[audio.tracks]]

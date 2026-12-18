@@ -7,7 +7,9 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cmath>
 #include <cstring>
+#include <zlib.h>
 
 namespace GemRB {
 namespace SessionAssets {
@@ -190,6 +192,7 @@ namespace SessionAssets {
 
 		size_t CapOf(int kind)
 		{
+			if (kind == int(Kind::CharacterFile)) return MaxCharacterFile;
 			return kind == int(Kind::VoiceClip) ? MaxClip : MaxPortrait;
 		}
 
@@ -231,6 +234,60 @@ namespace SessionAssets {
 		if (!data || size < 44 || size > MaxClip) return Fail(why, "a voice clip is a sound of at most 192 KiB");
 		if (std::memcmp(data, "OggS", 4) == 0) return CheckOgg(data, size, why);
 		return CheckRiff(data, size, why);
+	}
+
+	bool CheckCharacterFile(const uint8_t* data, size_t size, std::string* why)
+	{
+		// CHR: signature, version, name (32), the creature's offset and length (CREImporter::SeekCreHeader)
+		constexpr size_t ChrHeader = 0x30;
+		// CRE V1.0's header, up to the end of its list offsets (CREImporter: GetActorBG)
+		constexpr size_t CreHeader = 0x2D4;
+		if (!data || size < ChrHeader || size > MaxCharacterFile) return Fail(why, "a character file is a .chr of at most 64 KiB");
+		if (std::memcmp(data, "CHR V1.0", 8) != 0 && std::memcmp(data, "CHR V2.0", 8) != 0) {
+			return Fail(why, "not a Baldur's Gate character file (.chr)");
+		}
+		const uint32_t offset = U32(data + 0x28);
+		const uint32_t length = U32(data + 0x2C);
+		if (offset < ChrHeader || offset > size || length < CreHeader || length > size - offset) {
+			return Fail(why, "the character file's creature is cut");
+		}
+		const uint8_t* cre = data + offset;
+		if (std::memcmp(cre, "CRE V1.0", 8) != 0) return Fail(why, "the character file holds no Baldur's Gate creature");
+		// the lists: known spells, spell pages, memorized spells, items, effects (offset, count, record)
+		struct List {
+			size_t at;
+			size_t record;
+			uint32_t max;
+		};
+		// (effects are version 2's 264 bytes when the creature says so: CREImporter's TotSCEFF)
+		const size_t effect = cre[0x33] ? 264 : 48;
+		const List lists[] = { { 0x2A0, 12, 4096 }, { 0x2A8, 16, 64 }, { 0x2B0, 12, 4096 }, { 0x2BC, 20, 256 }, { 0x2C4, effect, 1024 } };
+		for (const List& list : lists) {
+			const uint32_t start = U32(cre + list.at);
+			const uint32_t count = U32(cre + list.at + 4);
+			if (count == 0) continue;
+			if (count > list.max || start < CreHeader || start > length || size_t(count) * list.record > length - start) {
+				return Fail(why, "the character file's lists are out of its creature");
+			}
+		}
+		// the item slots: about 40 words and the selected weapon (CREImporter::GetActorBG)
+		const uint32_t slots = U32(cre + 0x2B8);
+		if (slots < CreHeader || slots > length || length - slots < 4) return Fail(why, "the character file's item slots are out of its creature");
+		return true;
+	}
+
+	std::string CharacterFileName(const std::vector<uint8_t>& bytes)
+	{
+		uint64_t h = 0xCBF29CE484222325ULL;
+		const uint8_t tag = 'C';
+		Mix(h, &tag, 1);
+		Mix(h, bytes.data(), bytes.size());
+		return Hex6(h) + "c";
+	}
+
+	bool IsCharacterFileName(const std::string& name)
+	{
+		return name.size() == 8 && IsVoiceSetName(name.substr(0, 7)) && Lower(name[7]) == 'c';
 	}
 
 	std::string PortraitName(const std::vector<uint8_t>& bytes, bool large)
@@ -287,7 +344,7 @@ namespace SessionAssets {
 
 	bool CheckChunkFields(int kind, int offset, int total, int clip, size_t chunkSize)
 	{
-		if (kind < 0 || kind > int(Kind::VoiceClip)) return false;
+		if (kind < 0 || kind > int(Kind::CharacterFile)) return false;
 		if (total <= 0 || size_t(total) > CapOf(kind) || offset < 0 || offset >= total) return false;
 		if (chunkSize == 0 || chunkSize > ChunkSize || chunkSize > size_t(total - offset)) return false;
 		if (kind != int(Kind::VoiceClip)) return clip == 0;
@@ -341,6 +398,14 @@ namespace SessionAssets {
 		// the file is complete: checked, then kept
 		std::vector<uint8_t> bytes = std::move(s.bytes);
 		drop(false);
+		if (kind == int(Kind::CharacterFile)) {
+			if (!CheckCharacterFile(bytes.data(), bytes.size(), why)) return false;
+			const std::string name = CharacterFileName(bytes);
+			if (!s.characters.count(name) && s.characters.size() >= MaxStagedCharacters) s.characters.erase(s.characters.begin());
+			s.characters[name] = std::move(bytes);
+			if (done) *done = name;
+			return true;
+		}
 		if (!isClip) {
 			const bool large = kind == int(Kind::LargePortrait);
 			if (!CheckPortrait(bytes.data(), bytes.size(), large, why)) return false;
@@ -383,6 +448,193 @@ namespace SessionAssets {
 			const size_t n = std::min(ChunkSize, bytes.size() - offset);
 			chunk.bytes.assign(reinterpret_cast<const char*>(bytes.data() + offset), n);
 			out.push_back(std::move(chunk));
+		}
+		return out;
+	}
+
+	// --- the client's side of a file the player picked --------------------------------------
+
+	namespace {
+
+		// one archive member's bytes: stored, or deflated (raw), at most max bytes out
+		bool Inflate(const uint8_t* data, size_t size, uint16_t method, size_t declared, size_t max, std::vector<uint8_t>& out)
+		{
+			if (declared > max) return false;
+			if (method == 0) {
+				if (size != declared) return false;
+				out.assign(data, data + size);
+				return true;
+			}
+			if (method != 8) return false;
+			out.assign(declared, 0);
+			z_stream z {};
+			if (inflateInit2(&z, -MAX_WBITS) != Z_OK) return false;
+			z.next_in = const_cast<Bytef*>(data);
+			z.avail_in = uInt(size);
+			z.next_out = out.data();
+			z.avail_out = uInt(out.size());
+			const int result = inflate(&z, Z_FINISH);
+			const size_t produced = out.size() - z.avail_out;
+			inflateEnd(&z);
+			return result == Z_STREAM_END && produced == declared;
+		}
+
+	}
+
+	bool ReadVoiceSetZip(const std::vector<uint8_t>& zip, std::map<char, std::vector<uint8_t>>& clips, std::string* setName, std::string* why)
+	{
+		clips.clear();
+		const size_t size = zip.size();
+		if (size < 22 || size > MaxVoiceSetZip) return Fail(why, "a voice set is a .zip of at most 4 MiB");
+		const uint8_t* data = zip.data();
+		// the end of the central directory (and at most a 64 KiB comment after it)
+		size_t end = size - 22;
+		const size_t lowest = size > 22 + 65535 ? size - 22 - 65535 : 0;
+		while (U32(data + end) != 0x06054B50) {
+			if (end == lowest) return Fail(why, "not a .zip archive");
+			--end;
+		}
+		const uint16_t entries = U16(data + end + 10);
+		const uint32_t dirSize = U32(data + end + 12);
+		const uint32_t dirAt = U32(data + end + 16);
+		if (U16(data + end + 4) || U16(data + end + 6) || entries > 512 || dirAt > end || dirSize > end - dirAt) {
+			return Fail(why, "a damaged or split .zip archive");
+		}
+		// stem without its last letter -> suffix -> member (data offset, sizes, method)
+		struct Member {
+			size_t at;
+			size_t packed;
+			size_t size;
+			uint16_t method;
+		};
+		std::map<std::string, std::map<char, Member>> sets;
+		size_t at = dirAt;
+		for (uint16_t i = 0; i < entries; ++i) {
+			if (dirAt + dirSize - at < 46 || U32(data + at) != 0x02014B50) return Fail(why, "a damaged .zip archive");
+			const uint16_t flags = U16(data + at + 8);
+			const uint16_t method = U16(data + at + 10);
+			const uint32_t packed = U32(data + at + 20);
+			const uint32_t unpacked = U32(data + at + 24);
+			const uint16_t nameLength = U16(data + at + 28);
+			const size_t skip = size_t(46) + nameLength + U16(data + at + 30) + U16(data + at + 32);
+			const uint32_t local = U32(data + at + 42);
+			if (skip > dirAt + dirSize - at) return Fail(why, "a damaged .zip archive");
+			std::string name(reinterpret_cast<const char*>(data + at + 46), nameLength);
+			at += skip;
+			const size_t slash = name.find_last_of("/\\");
+			if (slash != std::string::npos) {
+				if (name.find("__MACOSX") != std::string::npos) continue;
+				name = name.substr(slash + 1);
+			}
+			std::string lower;
+			for (char c : name) {
+				lower += Lower(c);
+			}
+			if (lower.size() < 6 || lower[0] == '.') continue;
+			const std::string ext = lower.substr(lower.size() - 4);
+			if (ext != ".wav" && ext != ".ogg") continue;
+			const std::string stem = lower.substr(0, lower.size() - 4);
+			if (stem.size() > 8 || !IsSuffix(stem.back())) continue;
+			if (flags & 1) return Fail(why, "the .zip archive is encrypted");
+			if (method != 0 && method != 8) return Fail(why, "the .zip archive is compressed in a way that is not deflate");
+			if (unpacked > MaxClip) return Fail(why, "a voice clip is a sound of at most 192 KiB");
+			// the member's own header: where its bytes start
+			if (local > dirAt || dirAt - local < 30 || U32(data + local) != 0x04034B50) return Fail(why, "a damaged .zip archive");
+			const size_t start = size_t(local) + 30 + U16(data + local + 26) + U16(data + local + 28);
+			if (start > dirAt || packed > dirAt - start) return Fail(why, "a damaged .zip archive");
+			auto& set = sets[stem.substr(0, stem.size() - 1)];
+			set.emplace(stem.back(), Member { start, packed, unpacked, method });
+		}
+		const auto best = std::max_element(sets.begin(), sets.end(), [](const auto& a, const auto& b) { return a.second.size() < b.second.size(); });
+		if (best == sets.end()) return Fail(why, "the .zip archive holds no voice set (files like MyVoiceA.wav, MyVoiceB.wav...)");
+		size_t total = 0;
+		for (const auto& entry : best->second) {
+			const Member& m = entry.second;
+			std::vector<uint8_t> bytes;
+			if (!Inflate(data + m.at, m.packed, m.method, m.size, MaxClip, bytes)) return Fail(why, "a damaged .zip archive");
+			std::string problem;
+			if (!CheckClip(bytes.data(), bytes.size(), &problem)) {
+				if (why) *why = std::string(1, entry.first) + ": " + problem;
+				clips.clear();
+				return false;
+			}
+			total += bytes.size();
+			if (total > MaxVoiceSet) {
+				clips.clear();
+				return Fail(why, "the voice set is over 2 MiB");
+			}
+			clips[entry.first] = std::move(bytes);
+		}
+		if (setName) *setName = best->first;
+		return true;
+	}
+
+	std::vector<uint8_t> PortraitBmp(const std::vector<uint32_t>& rgba, int width, int height, int w, int h)
+	{
+		std::vector<uint8_t> out;
+		if (width <= 0 || height <= 0 || w <= 0 || h <= 0 || rgba.size() != size_t(width) * size_t(height)) return out;
+		// the middle of the picture with the portrait's shape
+		double cropW = width;
+		double cropH = height;
+		if (double(width) * h > double(height) * w) {
+			cropW = double(height) * w / h;
+		} else {
+			cropH = double(width) * h / w;
+		}
+		const double x0 = (width - cropW) / 2;
+		const double y0 = (height - cropH) / 2;
+		const double sx = cropW / w;
+		const double sy = cropH / h;
+		const size_t row = (size_t(w) * 3 + 3) & ~size_t(3);
+		const size_t pixels = row * size_t(h);
+		const size_t fileSize = 54 + pixels;
+		out.assign(fileSize, 0);
+		const auto put32 = [&out](size_t at, uint32_t v) {
+			for (int i = 0; i < 4; ++i) {
+				out[at + size_t(i)] = uint8_t(v >> (8 * i));
+			}
+		};
+		out[0] = 'B';
+		out[1] = 'M';
+		put32(2, uint32_t(fileSize));
+		put32(10, 54);
+		put32(14, 40);
+		put32(18, uint32_t(w));
+		put32(22, uint32_t(h));
+		out[26] = 1;
+		out[28] = 24;
+		put32(34, uint32_t(pixels));
+		// each target pixel: the area it covers, every source pixel weighed by its share of it
+		// (a source pixel per target pixel at least: scaling up samples the nearest)
+		for (int ty = 0; ty < h; ++ty) {
+			const double top = y0 + ty * sy;
+			const double bottom = top + std::max(sy, 1.0);
+			uint8_t* line = out.data() + 54 + size_t(h - 1 - ty) * row; // bottom-up
+			for (int tx = 0; tx < w; ++tx) {
+				const double left = x0 + tx * sx;
+				const double right = left + std::max(sx, 1.0);
+				double sum[3] = { 0, 0, 0 };
+				double weight = 0;
+				for (int y = int(top); y < int(std::ceil(bottom)) && y < height; ++y) {
+					const double wy = std::min(bottom, double(y + 1)) - std::max(top, double(y));
+					if (wy <= 0) continue;
+					for (int x = int(left); x < int(std::ceil(right)) && x < width; ++x) {
+						const double wx = std::min(right, double(x + 1)) - std::max(left, double(x));
+						if (wx <= 0) continue;
+						const uint32_t p = rgba[size_t(y) * size_t(width) + size_t(x)];
+						const double a = double(p >> 24) / 255.0; // transparent parts go black
+						sum[0] += wx * wy * a * double(p & 0xFF);
+						sum[1] += wx * wy * a * double((p >> 8) & 0xFF);
+						sum[2] += wx * wy * a * double((p >> 16) & 0xFF);
+						weight += wx * wy;
+					}
+				}
+				if (weight <= 0) weight = 1;
+				uint8_t* px = line + size_t(tx) * 3;
+				px[0] = uint8_t(std::min(255.0, sum[2] / weight + 0.5)); // B, G, R
+				px[1] = uint8_t(std::min(255.0, sum[1] / weight + 0.5));
+				px[2] = uint8_t(std::min(255.0, sum[0] / weight + 0.5));
+			}
 		}
 		return out;
 	}

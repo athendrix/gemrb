@@ -38,6 +38,12 @@
 	#include <unistd.h>
 	#include <vector>
 
+	// GCC 12 and 13 at -O2 see a copied Command's one-element actors vector as copied out of
+	// bounds (a false -Warray-bounds in libstdc++'s inlined memmove, GCC bug 107852)
+	#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 12 && __GNUC__ <= 13
+		#pragma GCC diagnostic ignored "-Warray-bounds"
+	#endif
+
 namespace GemRB {
 
 using SectionMap = std::map<std::string, uint64_t>;

@@ -18,6 +18,7 @@
 #include <cstdlib>
 #include <gtest/gtest.h>
 #include <random>
+#include <zlib.h>
 
 namespace GemRB {
 
@@ -180,7 +181,10 @@ TEST(SessionAssets, UploadsArriveInPartsAndInOrder)
 	EXPECT_FALSE(CheckChunkFields(0, 900, 1000, 0, 101));
 	EXPECT_FALSE(CheckChunkFields(0, 0, int(MaxPortrait) + 1, 0, 10));
 	EXPECT_FALSE(CheckChunkFields(1, 0, 100, 1, 10));
-	EXPECT_FALSE(CheckChunkFields(3, 0, 100, 0, 10));
+	EXPECT_TRUE(CheckChunkFields(3, 0, 100, 0, 10)); // a character file
+	EXPECT_FALSE(CheckChunkFields(3, 0, int(MaxCharacterFile) + 1, 0, 10));
+	EXPECT_FALSE(CheckChunkFields(3, 0, 100, 1, 10));
+	EXPECT_FALSE(CheckChunkFields(4, 0, 100, 0, 10));
 	EXPECT_FALSE(CheckChunkFields(2, 0, 100, 37 | 1 << 8, 10));
 	EXPECT_FALSE(CheckChunkFields(2, 0, 100, 0, 10)); // no clip count
 	EXPECT_FALSE(CheckChunkFields(2, 0, 100, 1 | 38 << 8, 10));
@@ -310,6 +314,212 @@ TEST(SessionAssets, FuzzedFilesAndPartsAreRefusedNotTrusted)
 	ASSERT_EQ(back.size(), 1u);
 	EXPECT_EQ(back[0].text, wire.text);
 	EXPECT_EQ(back[0].ints, wire.ints);
+}
+
+namespace {
+
+	struct ZipMember {
+		std::string name;
+		std::vector<uint8_t> bytes;
+		bool deflate = false;
+	};
+
+	// a .zip archive as common tools write it: local headers, the central directory, its end
+	std::vector<uint8_t> Zip(const std::vector<ZipMember>& members)
+	{
+		std::vector<uint8_t> out;
+		std::vector<uint8_t> dir;
+		const auto add16 = [](std::vector<uint8_t>& v, uint32_t x) {
+			v.push_back(uint8_t(x));
+			v.push_back(uint8_t(x >> 8));
+		};
+		const auto add32 = [&add16](std::vector<uint8_t>& v, uint32_t x) {
+			add16(v, x & 0xFFFF);
+			add16(v, x >> 16);
+		};
+		for (const ZipMember& m : members) {
+			std::vector<uint8_t> packed = m.bytes;
+			if (m.deflate) {
+				packed.assign(compressBound(uLong(m.bytes.size())) + 64, 0);
+				z_stream z {};
+				deflateInit2(&z, 9, Z_DEFLATED, -MAX_WBITS, 8, Z_DEFAULT_STRATEGY);
+				z.next_in = const_cast<Bytef*>(m.bytes.data());
+				z.avail_in = uInt(m.bytes.size());
+				z.next_out = packed.data();
+				z.avail_out = uInt(packed.size());
+				deflate(&z, Z_FINISH);
+				packed.resize(packed.size() - z.avail_out);
+				deflateEnd(&z);
+			}
+			const uint32_t crc = uint32_t(crc32(0, m.bytes.data(), uInt(m.bytes.size())));
+			const uint32_t local = uint32_t(out.size());
+			add32(out, 0x04034B50);
+			add16(out, 20);
+			add16(out, 0);
+			add16(out, m.deflate ? 8 : 0);
+			add32(out, 0);
+			add32(out, crc);
+			add32(out, uint32_t(packed.size()));
+			add32(out, uint32_t(m.bytes.size()));
+			add16(out, uint32_t(m.name.size()));
+			add16(out, 0);
+			out.insert(out.end(), m.name.begin(), m.name.end());
+			out.insert(out.end(), packed.begin(), packed.end());
+			add32(dir, 0x02014B50);
+			add16(dir, 20);
+			add16(dir, 20);
+			add16(dir, 0);
+			add16(dir, m.deflate ? 8 : 0);
+			add32(dir, 0);
+			add32(dir, crc);
+			add32(dir, uint32_t(packed.size()));
+			add32(dir, uint32_t(m.bytes.size()));
+			add16(dir, uint32_t(m.name.size()));
+			add16(dir, 0);
+			add16(dir, 0);
+			add16(dir, 0);
+			add16(dir, 0);
+			add32(dir, 0);
+			add32(dir, local);
+			dir.insert(dir.end(), m.name.begin(), m.name.end());
+		}
+		const uint32_t dirAt = uint32_t(out.size());
+		out.insert(out.end(), dir.begin(), dir.end());
+		add32(out, 0x06054B50);
+		add16(out, 0);
+		add16(out, 0);
+		add16(out, uint32_t(members.size()));
+		add16(out, uint32_t(members.size()));
+		add32(out, uint32_t(dir.size()));
+		add32(out, dirAt);
+		add16(out, 0);
+		return out;
+	}
+
+	// a character file as GemRB writes one: CHR V2.0, a CRE V1.0 with no lists, its item slots
+	std::vector<uint8_t> Chr()
+	{
+		std::vector<uint8_t> out(0x64 + 0x2D4 + 0x50, 0);
+		std::memcpy(out.data(), "CHR V2.0", 8);
+		std::memcpy(out.data() + 8, "Testy", 5);
+		AssetSamples::Put32(out, 0x28, 0x64);
+		AssetSamples::Put32(out, 0x2C, 0x2D4 + 0x50);
+		std::memcpy(out.data() + 0x64, "CRE V1.0", 8);
+		AssetSamples::Put32(out, 0x64 + 0x2B8, 0x2D4);
+		return out;
+	}
+
+}
+
+TEST(SessionAssets, AVoiceSetComesAsAZip)
+{
+	const std::vector<uint8_t> a = AssetSamples::Ogg(9000);
+	const std::vector<uint8_t> b = AssetSamples::Wav(2000);
+	const std::vector<uint8_t> c = AssetSamples::Ogg(5000);
+	// a folder in the archive, mixed case, stored and deflated, other files and a smaller set beside
+	const std::vector<uint8_t> zip = Zip({ { "MyVoice/MYVOICEa.wav", a, true }, { "MyVoice/myvoiceB.WAV", b, false }, { "MyVoice/MyVoice0.ogg", c, true }, { "readme.txt", { 'h', 'i' }, false }, { "__MACOSX/MyVoice/._MYVOICEa.wav", { 1, 2, 3 }, false }, { "other/OTHERa.wav", a, false } });
+	std::map<char, std::vector<uint8_t>> clips;
+	std::string set;
+	std::string why;
+	ASSERT_TRUE(ReadVoiceSetZip(zip, clips, &set, &why)) << why;
+	EXPECT_EQ(set, "myvoice");
+	ASSERT_EQ(clips.size(), 3u);
+	EXPECT_EQ(clips['a'], a);
+	EXPECT_EQ(clips['b'], b);
+	EXPECT_EQ(clips['0'], c);
+	// the uploads it makes are a voice set the server takes
+	Staging staging;
+	std::string done;
+	for (const auto& clip : clips) {
+		done = Upload(staging, Kind::VoiceClip, clip.second, clip.first, clips.size());
+	}
+	EXPECT_EQ(done, VoiceSetName(clips));
+	// no set, no sound, not a zip
+	EXPECT_FALSE(ReadVoiceSetZip(Zip({ { "readme.txt", { 'h' }, false } }), clips, nullptr, &why));
+	EXPECT_FALSE(ReadVoiceSetZip(Zip({ { "MYVOICEa.wav", { 'n', 'o', 't', 'a', 's', 'o', 'u', 'n', 'd' }, false } }), clips, nullptr, &why));
+	EXPECT_TRUE(clips.empty());
+	EXPECT_FALSE(ReadVoiceSetZip(a, clips, nullptr, &why));
+	// fuzzed archives: refused or read within the limits, never more
+	std::mt19937 rng(99);
+	for (int i = 0; i < 5000; ++i) {
+		const std::vector<uint8_t> bad = Mutate(zip, rng);
+		if (ReadVoiceSetZip(bad, clips, nullptr, nullptr)) {
+			size_t total = 0;
+			for (const auto& clip : clips) {
+				EXPECT_TRUE(Clip(clip.second));
+				total += clip.second.size();
+			}
+			EXPECT_LE(clips.size(), MaxClips);
+			EXPECT_LE(total, MaxVoiceSet);
+		}
+	}
+}
+
+TEST(SessionAssets, APictureBecomesPortraits)
+{
+	// a wide picture, transparent on the left: the middle of it, scaled down; a small one scaled up
+	std::vector<uint32_t> rgba(300 * 200);
+	for (int y = 0; y < 200; ++y) {
+		for (int x = 0; x < 300; ++x) {
+			rgba[size_t(y) * 300 + size_t(x)] = x < 20 ? 0x00FFFFFFu : (0xFF000000u | uint32_t(x & 0xFF) | 0x00400000u);
+		}
+	}
+	const std::vector<uint8_t> large = PortraitBmp(rgba, 300, 200, 169, 266);
+	const std::vector<uint8_t> small = PortraitBmp(rgba, 300, 200, 54, 84);
+	EXPECT_TRUE(Portrait(large, true));
+	EXPECT_TRUE(Portrait(small, false));
+	EXPECT_FALSE(Portrait(small, true)); // too small for a large one
+	// the middle: no transparent (black) column, blue 0x40 everywhere
+	EXPECT_EQ(large[54], 0x40); // bottom-left pixel's blue
+	EXPECT_GT(large[56], 0); // its red: x > 20
+	const std::vector<uint32_t> tiny(4, 0xFF102030u);
+	const std::vector<uint8_t> up = PortraitBmp(tiny, 2, 2, 169, 266);
+	ASSERT_TRUE(Portrait(up, true));
+	EXPECT_EQ(up[54], 0x10);
+	EXPECT_EQ(up[55], 0x20);
+	EXPECT_EQ(up[56], 0x30);
+	EXPECT_TRUE(PortraitBmp(tiny, 3, 2, 169, 266).empty()); // the wrong pixel count
+}
+
+TEST(SessionAssets, ACharacterFileIsChecked)
+{
+	const std::vector<uint8_t> chr = Chr();
+	std::string why;
+	ASSERT_TRUE(CheckCharacterFile(chr.data(), chr.size(), &why)) << why;
+	const std::string name = CharacterFileName(chr);
+	EXPECT_TRUE(IsCharacterFileName(name));
+	EXPECT_EQ(name.back(), 'c');
+	EXPECT_FALSE(IsCharacterFileName(name.substr(0, 7) + "l"));
+	EXPECT_FALSE(IsAssetFile(name + ".chr")); // never in the cache or a save
+	// the creature out of the file, a list out of the creature, not a CRE V1.0
+	std::vector<uint8_t> bad = chr;
+	AssetSamples::Put32(bad, 0x2C, uint32_t(chr.size()));
+	EXPECT_FALSE(CheckCharacterFile(bad.data(), bad.size(), &why));
+	bad = chr;
+	AssetSamples::Put32(bad, 0x64 + 0x2C4, 0x2D4);
+	AssetSamples::Put32(bad, 0x64 + 0x2C8, 3);
+	EXPECT_FALSE(CheckCharacterFile(bad.data(), bad.size(), &why));
+	bad = chr;
+	bad[0x64 + 5] = '9';
+	EXPECT_FALSE(CheckCharacterFile(bad.data(), bad.size(), &why));
+	// it travels in parts as a portrait does
+	Staging staging;
+	EXPECT_EQ(Upload(staging, Kind::CharacterFile, chr), name);
+	ASSERT_EQ(staging.characters.count(name), 1u);
+	EXPECT_EQ(staging.characters[name], chr);
+	std::vector<uint8_t> big(MaxCharacterFile + 1, 0);
+	EXPECT_TRUE(Chunks(Kind::CharacterFile, big).empty());
+	EXPECT_FALSE(CheckChunkFields(int(Kind::CharacterFile), 0, int(MaxCharacterFile) + 1, 0, 10));
+	EXPECT_FALSE(CheckChunkFields(int(Kind::CharacterFile) + 1, 0, 100, 0, 10));
+	// fuzzed: what passes has its lists inside it
+	std::mt19937 rng(7);
+	for (int i = 0; i < 20000; ++i) {
+		const std::vector<uint8_t> mutated = Mutate(chr, rng);
+		if (!CheckCharacterFile(mutated.data(), mutated.size(), nullptr)) continue;
+		const uint32_t at = uint32_t(mutated[0x28] | mutated[0x29] << 8 | mutated[0x2A] << 16 | uint32_t(mutated[0x2B]) << 24);
+		const uint32_t length = uint32_t(mutated[0x2C] | mutated[0x2D] << 8 | mutated[0x2E] << 16 | uint32_t(mutated[0x2F]) << 24);
+		EXPECT_LE(size_t(at) + length, mutated.size());
+	}
 }
 
 TEST(SessionRealDataAssets, TheGamesOwnVoiceSetsPassTheCheck)

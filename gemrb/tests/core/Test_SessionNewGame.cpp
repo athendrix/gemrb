@@ -1130,6 +1130,104 @@ TEST_F(SessionRealDataTest, ImportedCharactersStartAsNewOnes)
 	EXPECT_EQ(pc->GetBase(IE_LEVEL), 1u);
 }
 
+TEST_F(SessionRealDataTest, APickedCharacterFileTravelsThroughTheSession)
+{
+	// a character exported elsewhere, picked by seat 1's player (Valhalla's players' own files):
+	// not in the game's characters folder, so its bytes go to the server in CharacterAsset parts
+	Server first;
+	StartLobby(first);
+	NewCampaign(first, false);
+	const SessionCharGen::Roll roll = RollFor(first, 0, "DWARF", "FIGHTER");
+	ASSERT_EQ(Send(first, 0, { Character(Describe("DWARF", "FIGHTER", 0x11, roll, false, "Picked")) }).accepted, 1u);
+	first.SimTick();
+	Actor* made = first.GetGame()->FindPC(1);
+	ASSERT_NE(made, nullptr);
+	made->SetBase(IE_XP, 500000);
+	ASSERT_TRUE(Export(*made, "PICKED"));
+	const ieDword madeRace = made->GetBase(IE_RACE);
+	std::vector<uint8_t> bytes;
+	{
+		FileStream file;
+		ASSERT_TRUE(file.Open(PathJoin(CharactersDir(), "PICKED.chr")) || file.Open(PathJoin(CharactersDir(), "picked.chr")));
+		bytes.resize(size_t(file.Size()));
+		ASSERT_EQ(file.Read(bytes.data(), bytes.size()), static_cast<strret_t>(bytes.size()));
+	}
+	std::string why;
+	ASSERT_TRUE(SessionAssets::CheckCharacterFile(bytes.data(), bytes.size(), &why)) << why;
+	const std::string name = SessionAssets::CharacterFileName(bytes);
+	// the client's side: the identity from the bytes (none of the folder's files has this name)
+	SessionCharGen::Description file;
+	EXPECT_FALSE(SessionCharGen::ReadCharacterFile(name, file, &why)); // no bytes: not arrived
+	ASSERT_TRUE(SessionCharGen::ReadCharacterFile(name, file, &why, &bytes)) << why;
+	EXPECT_EQ(file.importFrom, name);
+	EXPECT_EQ(file.race, "DWARF");
+	EXPECT_EQ(file.abilities, roll.scores);
+	std::vector<uint8_t> other = bytes;
+	other.back() ^= 1;
+	EXPECT_FALSE(SessionCharGen::ReadCharacterFile(name, file, &why, &other)); // not the file named
+	ASSERT_TRUE(SessionCharGen::ReadCharacterFile(name, file, &why, &bytes)) << why;
+	SessionCharGen::Description d = file;
+	ASSERT_TRUE(SessionCharGen::Complete(d, SessionCharGen::Campaign { false }, &why)) << why;
+
+	std::vector<Command> upload;
+	for (const SessionAssets::Chunk& chunk : SessionAssets::Chunks(SessionAssets::Kind::CharacterFile, bytes)) {
+		Command cmd(CommandVerb::CharacterAsset);
+		cmd.ints = { chunk.kind, chunk.offset, chunk.total, chunk.clip };
+		cmd.text = chunk.bytes;
+		upload.push_back(std::move(cmd));
+	}
+	uint64_t hashes[2] = {};
+	for (int replica = 0; replica < 2; ++replica) {
+		Server server;
+		StartLobby(server);
+		NewCampaign(server, false);
+		// before the file: refused; another seat cannot use seat 1's
+		EXPECT_TRUE(Refused(server, 1, d));
+		for (size_t i = 0; i < upload.size(); ++i) {
+			ASSERT_EQ(Send(server, 1, { upload[i] }).accepted, 1u) << i;
+			server.SimTick();
+			ASSERT_FALSE(HasEvent(server, 1, Valhalla::EventType::CommandRejected)) << i;
+		}
+		EXPECT_TRUE(Refused(server, 2, d));
+		// a description that is not the file's: refused
+		SessionCharGen::Description wrong = d;
+		wrong.alignment = wrong.alignment == 0x11 ? 0x22 : 0x11;
+		EXPECT_TRUE(Refused(server, 1, wrong));
+		ASSERT_EQ(Send(server, 1, { Character(d) }).accepted, 1u);
+		server.SimTick();
+		ASSERT_FALSE(HasEvent(server, 1, Valhalla::EventType::CommandRejected));
+		ASSERT_EQ(server.PendingCharacters(), 1u);
+		const SessionCharGen::Roll host = RollFor(server, 0, "HUMAN", "FIGHTER");
+		ASSERT_EQ(Send(server, 0, { Character(Describe("HUMAN", "FIGHTER", 0x11, host, false, "Host")) }).accepted, 1u);
+		server.SimTick();
+		ASSERT_EQ(Send(server, 0, { Command(CommandVerb::StartGame) }).accepted, 1u);
+		server.SimTick();
+		ASSERT_EQ(server.Phase(), SessionPhase::Playing);
+		const Actor* pc = server.GetGame()->FindPC(2);
+		ASSERT_NE(pc, nullptr);
+		EXPECT_EQ(pc->GetBase(IE_RACE), madeRace);
+		EXPECT_EQ(pc->GetBase(IE_STR), ieDword(roll.scores[0]));
+		EXPECT_EQ(pc->GetBase(IE_LEVEL), 1u); // a new character with the file's identity
+		EXPECT_EQ(pc->GetBase(IE_XP), 89000u);
+		hashes[replica] = server.StateHash();
+	}
+	EXPECT_EQ(hashes[0], hashes[1]);
+
+	// fuzzed files the importer might see: checked first, read or refused, never a crash
+	std::mt19937 rng(17);
+	for (int i = 0; i < 2000; ++i) {
+		std::vector<uint8_t> bad = bytes;
+		const int edits = 1 + int(rng() % 4);
+		for (int e = 0; e < edits; ++e) {
+			bad[rng() % bad.size()] = uint8_t(rng());
+		}
+		if (rng() % 4 == 0) bad.resize(rng() % bad.size());
+		if (!SessionAssets::CheckCharacterFile(bad.data(), bad.size(), nullptr)) continue;
+		SessionCharGen::Description out;
+		SessionCharGen::ReadCharacterFile(SessionAssets::CharacterFileName(bad), out, nullptr, &bad);
+	}
+}
+
 namespace {
 
 	Command PeerCommand(CommandVerb verb, ieDword id, int32_t a = 0, int32_t b = 0, int32_t c = 0, int32_t d = 0)

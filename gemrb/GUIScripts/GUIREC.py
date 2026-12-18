@@ -26,6 +26,7 @@ ColorTable = None
 ColorIndex = None
 ScriptTextArea = None
 SelectedTextArea = None
+LastOverview = None
 LastPC = None
 
 ###################################################
@@ -80,10 +81,12 @@ def InitRecordsWindow (Window):
 	return
 
 def UpdateActorDescription (Window):
+	global LastOverview
 	pc = GemRB.GameGetSelectedPCSingle ()
 	GUICommon.UpdateMageSchool (pc)
 	Text = Window.GetControl (45)
-	Text.SetText (GetStatOverview (pc))
+	LastOverview = GetStatOverview (pc)
+	Text.SetText (LastOverview)
 
 def UpdateRecordsWindow (Window):
 	global alignment_help, LastPC
@@ -209,6 +212,10 @@ def UpdateRecordsWindow (Window):
 
 	if LastPC != pc:
 		LastPC = pc
+		UpdateActorDescription (Window)
+	elif GetStatOverview (pc) != LastOverview:
+		# the same character changed while the window is up: a session's level-up (the server's
+		# numbers arrive a moment after the window closed) or anything else the game changed
 		UpdateActorDescription (Window)
 
 	#TODO: making window visible/shaded depending on the pc's state

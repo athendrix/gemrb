@@ -341,7 +341,13 @@ def NextPress():
 	elif step == 6:
 		GemRB.SetNextScript ("GUICG15")
 	elif step == 7:
-		GemRB.SetNextScript ("GUICG13")
+		# a session's import whose file names portraits the game doesn't have (a player's own
+		# .chr): choose one first, then the colours
+		if GemRB.GetVar ("ImportedChar") and not GemRB.GetToken ("SmallPortrait") and not GemRB.GetVar ("ImportPortraitChosen"):
+			GemRB.SetVar ("ImportPortraitChosen", 1)
+			GemRB.SetNextScript ("GUIPortraitCommon")
+		else:
+			GemRB.SetNextScript ("GUICG13")
 	elif step == 8:
 		GemRB.SetNextScript ("GUICG5")
 	elif step == 9:

@@ -13,6 +13,9 @@
 //   with the first render); renders see --display, which can change (--resize-at);
 // - the seat's pointer is scripted in safe-area units (--pointer), as the host measures it on the
 //   presented frame (Valhalla's touch::map_point);
+// - --live SOCKET instead of --views: a live session (gemrb-valhalla-smoke --play N --live SOCKET),
+//   in lockstep: a record (view and events) for every update, the update's command back to the
+//   server, so several of these, one per seat, play one session together;
 // - it reports what a test checks: the presented frame's size, where the GUI sees the mouse, the
 //   open windows' frames against the screen, the game's viewport over time.
 
@@ -35,15 +38,19 @@
 #include "Video/Video.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <clocale>
 #include <cmath>
+#include <csignal>
 #include <cstdio>
 #include <cstring>
 #include <deque>
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <unistd.h>
 #include <vector>
 
@@ -86,8 +93,21 @@ struct ResizeAt {
 	Size size;
 };
 
+// --pick-file KIND:PATH: the player's answer to the next request of that kind (PATH "-": cancelled)
+struct PickAnswer {
+	std::string kind;
+	std::string path;
+};
+
 struct Host {
 	std::string rom;
+	int32_t tickHz = 15; // the manifest's requirements.tick_hz
+	Size lastRenderDisplay; // display_changed: the display at the previous render
+	std::deque<PickAnswer> picks;
+	int32_t fileHandle = 0; // the open request (one at a time)
+	int32_t fileStatus = -1;
+	std::string fileName;
+	std::vector<uint8_t> fileBytes;
 	std::vector<Record> records;
 	size_t current = 0; // the record whose view is the latest
 	std::deque<std::vector<uint8_t>> events;
@@ -99,6 +119,8 @@ struct Host {
 	int32_t seat = 0; // the session seat this client plays (--seat)
 	PointerAt pointer;
 	unsigned long commands = 0;
+	int liveFd = -1; // --live: the session server's socket
+	std::vector<uint8_t> command; // the update's command_send (latest wins), for --live
 };
 
 Host host;
@@ -152,6 +174,61 @@ bool ParseSize(const std::string& s, Size& out)
 	int h = 0;
 	if (sscanf(s.c_str(), "%dx%d", &w, &h) != 2 || w <= 0 || h <= 0 || w > 8192 || h > 8192) return false;
 	out = Size(w, h);
+	return true;
+}
+
+bool LiveIO(bool reading, void* data, size_t n)
+{
+	uint8_t* at = static_cast<uint8_t*>(data);
+	while (n) {
+		const ssize_t done = reading ? read(host.liveFd, at, n) : write(host.liveFd, at, n);
+		if (done < 0 && errno == EINTR) continue;
+		if (done <= 0) return false;
+		at += done;
+		n -= size_t(done);
+	}
+	return true;
+}
+
+bool LiveU32(uint32_t& v)
+{
+	uint8_t b[4];
+	if (!LiveIO(true, b, 4)) return false;
+	v = uint32_t(b[0]) | uint32_t(b[1]) << 8 | uint32_t(b[2]) << 16 | uint32_t(b[3]) << 24;
+	return true;
+}
+
+bool LiveSend32(uint32_t v)
+{
+	uint8_t b[4] = { uint8_t(v), uint8_t(v >> 8), uint8_t(v >> 16), uint8_t(v >> 24) };
+	return LiveIO(false, b, 4);
+}
+
+bool LiveConnect(const std::string& path)
+{
+	sockaddr_un addr {};
+	if (path.size() >= sizeof(addr.sun_path)) return false;
+	addr.sun_family = AF_UNIX;
+	memcpy(addr.sun_path, path.c_str(), path.size() + 1);
+	host.liveFd = socket(AF_UNIX, SOCK_STREAM, 0);
+	if (host.liveFd < 0 || connect(host.liveFd, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) != 0) return false;
+	return LiveSend32(uint32_t(host.seat));
+}
+
+// the next record from the server (false: it ended the session)
+bool LiveRecord(Record& record)
+{
+	uint32_t size = 0;
+	uint32_t count = 0;
+	if (!LiveU32(record.tick) || !LiveU32(size) || size > Valhalla::MaxViewSize) return false;
+	record.view.resize(size);
+	if (!LiveIO(true, record.view.data(), size) || !LiveU32(count) || count > 4096) return false;
+	record.events.resize(count);
+	for (auto& event : record.events) {
+		if (!LiveU32(size) || size > Valhalla::MaxEventSize) return false;
+		event.resize(size);
+		if (!LiveIO(true, event.data(), size)) return false;
+	}
 	return true;
 }
 
@@ -234,9 +311,11 @@ extern "C"
 	{
 		return host.seat;
 	}
-	void vh_command_send(const void*, size_t)
+	void vh_command_send(const void* data, size_t length)
 	{
 		++host.commands;
+		const uint8_t* bytes = static_cast<const uint8_t*>(data);
+		host.command.assign(bytes, bytes + std::min<size_t>(length, 1024));
 	}
 	int32_t vh_view_read(void* dst, size_t cap)
 	{
@@ -301,6 +380,82 @@ extern "C"
 	{
 		return int32_t(frames);
 	}
+	int32_t vh_tick_hz(void)
+	{
+		return host.tickHz;
+	}
+	int32_t vh_display_changed(void)
+	{
+		const bool changed = !host.lastRenderDisplay.IsInvalid() && host.lastRenderDisplay != host.display;
+		host.lastRenderDisplay = host.display;
+		return changed ? 1 : 0;
+	}
+	int32_t vh_render_time_raw(void* out16)
+	{
+		const uint64_t ns = uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+		uint8_t* out = static_cast<uint8_t*>(out16);
+		memset(out, 0, 16);
+		for (int i = 0; i < 8; ++i) {
+			out[i] = uint8_t(ns >> (8 * i));
+		}
+		Put16(out + 8, 60000 & 0xFFFF); // refresh_mhz, 60 Hz
+		out[10] = uint8_t(60000 >> 16);
+		return 0;
+	}
+	// players' own files (SPEC §20.11): answered at once from --pick-file
+	int32_t vh_file_request_n(const char* kind, size_t length)
+	{
+		const std::string k(kind, length);
+		if (k != "character" && k != "portrait" && k != "voice") return -1;
+		if (host.fileHandle && host.fileStatus == 0) return -2;
+		host.fileHandle += 1;
+		host.fileStatus = 2; // cancelled, unless a --pick-file answers
+		host.fileBytes.clear();
+		host.fileName.clear();
+		for (auto it = host.picks.begin(); it != host.picks.end(); ++it) {
+			if (it->kind != k) continue;
+			if (it->path != "-") {
+				std::ifstream in(it->path, std::ios::binary);
+				host.fileBytes.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+				const size_t slash = it->path.rfind('/');
+				host.fileName = slash == std::string::npos ? it->path : it->path.substr(slash + 1);
+				host.fileStatus = host.fileBytes.empty() ? 5 : 1;
+			}
+			host.picks.erase(it);
+			break;
+		}
+		fprintf(stderr, "[host] file request %s: %s\n", k.c_str(), host.fileStatus == 1 ? host.fileName.c_str() : "cancelled");
+		return host.fileHandle;
+	}
+	int32_t vh_file_status(int32_t handle)
+	{
+		return handle == host.fileHandle ? host.fileStatus : -1;
+	}
+	int32_t vh_file_size(int32_t handle)
+	{
+		return handle == host.fileHandle && host.fileStatus == 1 ? int32_t(host.fileBytes.size()) : -1;
+	}
+	int32_t vh_file_name(int32_t handle, void* dst, size_t cap)
+	{
+		if (handle != host.fileHandle || host.fileStatus != 1) return -1;
+		memcpy(dst, host.fileName.data(), std::min(cap, host.fileName.size()));
+		return int32_t(host.fileName.size());
+	}
+	int32_t vh_file_read(int32_t handle, int64_t offset, void* dst, size_t cap)
+	{
+		if (handle != host.fileHandle || host.fileStatus != 1 || offset < 0) return -1;
+		const size_t at = std::min(size_t(offset), host.fileBytes.size());
+		const size_t n = std::min(cap, host.fileBytes.size() - at);
+		memcpy(dst, host.fileBytes.data() + at, n);
+		return int32_t(n);
+	}
+	int32_t vh_file_close(int32_t handle)
+	{
+		if (handle != host.fileHandle) return -1;
+		host.fileStatus = -1;
+		host.fileBytes.clear();
+		return 0;
+	}
 }
 
 int main(int argc, char* argv[])
@@ -319,6 +474,7 @@ int main(int argc, char* argv[])
 	unsigned long updates = 0;
 	bool reportWindows = false;
 	bool bench = false;
+	std::string liveSocket;
 	for (int i = 1; i < argc; ++i) {
 		const std::string arg = argv[i];
 		const bool hasValue = i + 1 < argc;
@@ -327,6 +483,8 @@ int main(int argc, char* argv[])
 			host.rom = argv[++i];
 		} else if (arg == "--views" && hasValue) {
 			viewsFile = argv[++i];
+		} else if (arg == "--live" && hasValue) {
+			liveSocket = argv[++i];
 		} else if (arg == "--display" && hasValue) {
 			ok = ParseSize(argv[++i], display);
 		} else if (arg == "--resize-at" && hasValue) {
@@ -370,6 +528,12 @@ int main(int argc, char* argv[])
 			bench = true;
 		} else if (arg == "--shot" && hasValue) {
 			shot = argv[++i];
+		} else if (arg == "--pick-file" && hasValue) {
+			// KIND:PATH: what the player picks at the next request of that kind ("-": cancels)
+			const std::string v = argv[++i];
+			const size_t colon = v.find(':');
+			ok = colon != std::string::npos;
+			if (ok) host.picks.push_back({ v.substr(0, colon), v.substr(colon + 1) });
 		} else if (arg == "--seat" && hasValue) {
 			host.seat = int32_t(std::strtol(argv[++i], nullptr, 10));
 			ok = host.seat >= 0 && host.seat < 16;
@@ -377,24 +541,31 @@ int main(int argc, char* argv[])
 			ok = false;
 		}
 		if (!ok) {
-			fprintf(stderr, "usage: gemrb-valhalla-client-host --rom DIR --views FILE [--display WxH] [--resize-at R:WxH]\n"
+			fprintf(stderr, "usage: gemrb-valhalla-client-host --rom DIR (--views FILE | --live SOCKET) [--display WxH] [--resize-at R:WxH]\n"
 					"  [--pointer U:X,Y[,BUTTONS]]... [--viewport-at U]... [--renders-per-update N] [--updates N]\n"
 					"  [--python U:CODE]... [--shot-at U:FILE.ppm]... [--report-party]\n"
-					"  [--report-windows] [--bench] [--shot FILE.ppm] [--seat N]\n");
+					"  [--report-windows] [--bench] [--shot FILE.ppm] [--seat N] [--pick-file KIND:PATH]...\n");
 			return 2;
 		}
 	}
-	if (host.rom.empty() || viewsFile.empty() || rendersPerUpdate < 1 || rendersPerUpdate > 100) return 2;
-	if (!ReadDump(viewsFile, host.records) || host.records.empty()) {
+	const bool live = !liveSocket.empty();
+	if (host.rom.empty() || viewsFile.empty() == !live || rendersPerUpdate < 1 || rendersPerUpdate > 100) return 2;
+	if (!live && (!ReadDump(viewsFile, host.records) || host.records.empty())) {
 		fprintf(stderr, "gemrb-valhalla-client-host: cannot read %s\n", viewsFile.c_str());
 		return 1;
 	}
-	if (!updates) updates = host.records.size();
+	if (!updates) updates = live ? ~0ul : host.records.size();
 
 	// init sees logical_size (Valhalla's hosts set the window's size before the first render)
 	std::vector<char> manifest;
 	ReadAsset("manifest.toml", 13, manifest);
-	const Valhalla::DisplaySpec spec = Valhalla::ParseManifestDisplay(std::string(manifest.begin(), manifest.end()));
+	const std::string manifestText(manifest.begin(), manifest.end());
+	const Valhalla::DisplaySpec spec = Valhalla::ParseManifestDisplay(manifestText);
+	const size_t hzAt = manifestText.find("\ntick_hz");
+	if (hzAt != std::string::npos) {
+		const size_t eq = manifestText.find('=', hzAt);
+		if (eq != std::string::npos) host.tickHz = std::max(1, std::min(1000, int(std::strtol(manifestText.c_str() + eq + 1, nullptr, 10))));
+	}
 	host.display = spec.logical;
 	valhalla_init();
 	if (!core) {
@@ -402,12 +573,29 @@ int main(int argc, char* argv[])
 		return 1;
 	}
 	host.display = display;
+	// a live session: join once the engine is up (the server waits for this seat's commands)
+	if (live) signal(SIGPIPE, SIG_IGN);
+	if (live && !LiveConnect(liveSocket)) {
+		fprintf(stderr, "gemrb-valhalla-client-host: cannot connect to %s\n", liveSocket.c_str());
+		return 1;
+	}
 
 	unsigned long renders = 0;
 	std::vector<double> renderMs;
 	int status = 0;
 	for (unsigned long u = 1; u <= updates; ++u) {
-		if (u - 1 < host.records.size()) {
+		if (live) {
+			Record record;
+			if (!LiveRecord(record)) {
+				fprintf(stderr, "gemrb-valhalla-client-host: the session ended after %lu updates\n", u - 1);
+				break;
+			}
+			host.records.assign(1, std::move(record));
+			host.current = 0;
+			for (const auto& event : host.records[0].events) {
+				host.events.push_back(event);
+			}
+		} else if (u - 1 < host.records.size()) {
 			host.current = u - 1;
 			for (const auto& event : host.records[host.current].events) {
 				host.events.push_back(event);
@@ -426,6 +614,14 @@ int main(int argc, char* argv[])
 				fprintf(stderr, "gemrb-valhalla-client-host: update %lu: the GUIScript failed: %s\n", u, p.code.c_str());
 				status = 4;
 			}
+		}
+		if (live) {
+			// the update's command (none: an empty frame), as Valhalla sends one per player and tick
+			if (!LiveSend32(uint32_t(host.command.size())) || !LiveIO(false, host.command.data(), host.command.size())) {
+				fprintf(stderr, "gemrb-valhalla-client-host: the session server is gone\n");
+				break;
+			}
+			host.command.clear();
 		}
 		for (unsigned long r = 0; r < rendersPerUpdate; ++r) {
 			for (const ResizeAt& resize : resizes) {

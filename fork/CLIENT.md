@@ -75,7 +75,10 @@ per player and tick (default 64), one `command_send` per tick, latest wins. `req
 `wallclock`) advance only per tick (§10.3, §19.2), so a client cannot measure time inside a tick.
 
 Consequences:
-- **Tick rate**: the manifest uses `tick_hz = 15`, the simulation's rate (server `ValhallaTicksPerSimTick = 1`).
+- **Tick rate**: the manifest uses `tick_hz = 15`, the simulation's rate; client and server read it with the
+  `tick_hz` import (the server then runs one host tick per simulation tick; cfg keys `ValhallaTickHz` and
+  `ValhallaTicksPerSimTick` override). Renders use the host's `render_time` (the time a frame is presented) for the
+  share of a tick when it is there, and `display_changed` tells the client to follow a resized display.
   `valhalla_update` runs once per tick; `valhalla_render` runs at the display's rate in between. Since clocks do
   not advance inside a tick, the client keeps its own **presentation clock**: whole ticks, plus the share of a
   tick a render is at (renders since the last update over a running mean of renders per update, 4 on a 60 Hz

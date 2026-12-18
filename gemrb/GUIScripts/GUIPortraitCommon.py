@@ -175,6 +175,13 @@ def RandomPortrait():
 		LastPortrait = GemRB.Roll(1, PortraitsTable.GetRowCount() - FemaleCount, LastPortraitOffset)
 
 # Function for getting the gender.
+def NextChargenStep():
+	"""Where bg2 and iwd2 chargen go after the portrait: the race, or for a session's import whose
+	file names portraits the game doesn't have, back to the appearance step it came from."""
+	if GameCheck.UsesBG2GUI() and GemRB.GetVar("ImportedChar"):
+		return "CharGen7"
+	return "CharGen2"
+
 def GetGender():
 	Pc = GemRB.GameGetSelectedPCSingle() if InGUIRECMode else GemRB.GetVar("Slot")
 	return GemRB.GetPlayerStat(Pc, IE_SEX)
@@ -254,7 +261,7 @@ def SaveCustomPortrait():
 		GemRB.SetToken("LargePortrait", PortraitLarge)
 		GemRB.SetToken("SmallPortrait", PortraitSmall)
 		if GameCheck.IsIWD2() or GameCheck.UsesBG2GUI():
-			GemRB.SetNextScript("CharGen2")
+			GemRB.SetNextScript(NextChargenStep())
 		return PortraitLarge
 
 # This is for abort
@@ -279,7 +286,7 @@ def PortraitApplySelection():
 	GemRB.SetToken("LargePortrait", PortraitName + PortraitSuffix["large"])
 
 	if not InGUIRECMode and (GameCheck.IsIWD2() or GameCheck.UsesBG2GUI()):
-		GemRB.SetNextScript ("CharGen2") #Before race
+		GemRB.SetNextScript (NextChargenStep()) #Before race
 	if InGUIRECMode:
 		Pc = GemRB.GameGetSelectedPCSingle()
 		GemRB.FillPlayerInfo(Pc, PortraitName + PortraitSuffix["large"], PortraitName + PortraitSuffix["small"])
@@ -337,6 +344,31 @@ def PortraitCommonCustom(Size ='small'):
 	Preview.SetPicture(Portrait, EmptyPortraitData)
 
 def PortraitCustomPress():
+	# a session's character creation: a picture of the player's own first (Valhalla's file prompt);
+	# cancelling it shows the game's own custom portraits
+	if not InGUIRECMode:
+		import ValhallaStart
+		if ValhallaStart.InSessionCharGen () and ValhallaStart.PickFile ("portrait", OwnPortraitPicked):
+			return
+	PortraitCustomList ()
+
+def OwnPortraitPicked (Answer):
+	global AppearanceWindow
+	if Answer["State"] != "picked":
+		if Answer["State"] == "failed":
+			import ValhallaStart
+			GemRB.Log (LOG_ERROR, "GUIPortraitCommon", ValhallaStart.PickNote (Answer, "The picture"))
+		if AppearanceWindow:
+			PortraitCustomList ()
+		return
+	if AppearanceWindow:
+		AppearanceWindow.Close ()
+	GemRB.SetToken ("LargePortrait", Answer["Large"])
+	GemRB.SetToken ("SmallPortrait", Answer["Small"])
+	if GameCheck.IsIWD2() or GameCheck.UsesBG2GUI():
+		GemRB.SetNextScript (NextChargenStep())
+
+def PortraitCustomList():
 	global PortraitsTable, LastPortrait
 	global PortraitList1, PortraitList2
 	global RowCount1, RowCount2
@@ -411,6 +443,9 @@ def PortraitBackPress():
 	if GameCheck.IsIWD1():
 		return
 	NextScript = "GUICG1"
+	if GameCheck.UsesBG2GUI() and GemRB.GetVar("ImportedChar"):
+		GemRB.SetNextScript("CharGen7")
+		return
 	if GameCheck.IsIWD2():
 		NextScript = "CharGen"
 	GemRB.SetNextScript (NextScript)

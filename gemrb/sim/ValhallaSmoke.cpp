@@ -18,6 +18,7 @@
 #include "StateHash.h"
 #include "ValhallaExports.h"
 
+#include <array>
 #include <clocale>
 #include <cstdio>
 #include <cstdlib>
@@ -28,6 +29,16 @@
 #include <string>
 #include <vector>
 
+#if !defined(__wasm__) && !defined(_WIN32)
+	#define SMOKE_LIVE 1
+	#include <cerrno>
+	#include <csignal>
+	#include <poll.h>
+	#include <sys/socket.h>
+	#include <sys/un.h>
+	#include <unistd.h>
+#endif
+
 using namespace GemRB;
 
 namespace {
@@ -35,6 +46,11 @@ namespace {
 struct FakeHost {
 	int32_t seats = 2;
 	uint32_t active = ~0u; // player_active, per seat (--join, --leave)
+	std::array<int32_t, 32> generation = []() {
+		std::array<int32_t, 32> joins {};
+		joins.fill(1); // every seat joined once at the start
+		return joins;
+	}(); // player_generation: joins per seat
 	size_t viewMax = 65536;
 	std::string config; // server/gemrb.cfg
 	std::vector<std::vector<uint8_t>> input; // per seat, this host tick
@@ -96,6 +112,16 @@ extern "C"
 	int32_t vh_player_active(int32_t player)
 	{
 		return player >= 0 && player < host.seats && player < 32 && ((host.active >> player) & 1);
+	}
+
+	int32_t vh_player_generation(int32_t player)
+	{
+		return player >= 0 && player < host.seats && player < 32 ? host.generation[size_t(player)] : 0;
+	}
+
+	int32_t vh_tick_hz(void)
+	{
+		return 60; // the scenarios set ValhallaTicksPerSimTick themselves
 	}
 
 	int32_t vh_command(int32_t player, void* dst, size_t cap)
@@ -165,6 +191,10 @@ void Usage()
 		   "  --join T:SEAT, --leave T:SEAT  with --play: player_active(SEAT) from tick T (all join at 0)\n"
 		   "  --session T:SEAT:VERB[:ARG]  with --play: SEAT sends a session command at tick T (fork/VALHALLA.md,\n"
 		   "                       \"A new game\"): newgame:0|1, start, load:FOLDER, roll:RACE,CLASS[,KIT], create:DESCRIPTION\n"
+		   "  --live SOCKET        with --play: live clients (gemrb-valhalla-client-host --live SOCKET --seat N)\n"
+		   "                       connect to this Unix socket; a seat is active while its client is connected,\n"
+		   "                       and every host tick waits for each client's command (lockstep). The run waits\n"
+		   "                       for seat 0's client and ends when it leaves (or after N ticks)\n"
 		   "Exit status 0: every checkpoint matches the golden hashes and the views and events are valid.\n");
 }
 
@@ -259,6 +289,171 @@ bool CheckOutputs(Game* game, size_t& rejections, bool lobby = false)
 
 }
 
+#ifdef SMOKE_LIVE
+namespace {
+
+// --live: clients of the session over a Unix socket, in lockstep with the host ticks. A client
+// sends its seat (u32), then for every record it gets (gemrb-server's GVD1 record: tick, view,
+// that seat's events) exactly one command frame (u32 length, the bytes; empty: nothing).
+struct LivePeer {
+	int fd = -1;
+	bool primed = false; // got a record, so a command is due
+};
+
+bool LiveRead(int fd, void* dst, size_t n)
+{
+	uint8_t* at = static_cast<uint8_t*>(dst);
+	while (n) {
+		const ssize_t got = read(fd, at, n);
+		if (got < 0 && errno == EINTR) continue;
+		if (got <= 0) return false;
+		at += got;
+		n -= size_t(got);
+	}
+	return true;
+}
+
+bool LiveWrite(int fd, const void* src, size_t n)
+{
+	const uint8_t* at = static_cast<const uint8_t*>(src);
+	while (n) {
+		const ssize_t put = write(fd, at, n);
+		if (put < 0 && errno == EINTR) continue;
+		if (put <= 0) return false;
+		at += put;
+		n -= size_t(put);
+	}
+	return true;
+}
+
+uint32_t LE32(const uint8_t* b)
+{
+	return uint32_t(b[0]) | uint32_t(b[1]) << 8 | uint32_t(b[2]) << 16 | uint32_t(b[3]) << 24;
+}
+
+void Put32(std::vector<uint8_t>& out, uint32_t v)
+{
+	for (int i = 0; i < 4; ++i) {
+		out.push_back(uint8_t(v >> (8 * i)));
+	}
+}
+
+struct Live {
+	int listener = -1;
+	std::vector<LivePeer> peers;
+	bool hadHost = false;
+
+	bool Open(const std::string& path, int seats)
+	{
+		signal(SIGPIPE, SIG_IGN);
+		sockaddr_un addr {};
+		if (path.size() >= sizeof(addr.sun_path)) return false;
+		addr.sun_family = AF_UNIX;
+		std::memcpy(addr.sun_path, path.c_str(), path.size() + 1);
+		unlink(path.c_str());
+		listener = socket(AF_UNIX, SOCK_STREAM, 0);
+		if (listener < 0 || bind(listener, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) != 0 || listen(listener, 8) != 0) return false;
+		peers.assign(size_t(seats), {});
+		host.active = 0;
+		return true;
+	}
+
+	void Drop(int seat)
+	{
+		LivePeer& peer = peers[size_t(seat)];
+		if (peer.fd < 0) return;
+		close(peer.fd);
+		peer = {};
+		host.active &= ~(1u << seat);
+		fmt::print("live: seat {} left at host tick {}\n", seat, host.hostTick);
+	}
+
+	// new clients: at once if any, waiting when nobody is connected
+	void Accept()
+	{
+		for (;;) {
+			bool anyone = false;
+			for (const LivePeer& peer : peers) {
+				anyone = anyone || peer.fd >= 0;
+			}
+			pollfd p { listener, POLLIN, 0 };
+			if (poll(&p, 1, anyone || hadHost ? 0 : -1) <= 0 || !(p.revents & POLLIN)) return;
+			const int fd = accept(listener, nullptr, nullptr);
+			if (fd < 0) continue;
+			uint8_t b[4];
+			const uint32_t seat = LiveRead(fd, b, 4) ? LE32(b) : ~0u;
+			if (seat >= peers.size() || peers[seat].fd >= 0) {
+				fmt::print(stderr, "live: refused a client for seat {}\n", int32_t(seat));
+				close(fd);
+				continue;
+			}
+			peers[seat].fd = fd;
+			peers[seat].primed = false;
+			host.active |= 1u << seat;
+			++host.generation[seat];
+			hadHost = hadHost || seat == 0;
+			fmt::print("live: seat {} joined at host tick {}\n", seat, host.hostTick);
+		}
+	}
+
+	// every primed client's command for this host tick
+	void Commands()
+	{
+		for (size_t seat = 0; seat < peers.size(); ++seat) {
+			LivePeer& peer = peers[seat];
+			if (peer.fd < 0 || !peer.primed) continue;
+			uint8_t b[4];
+			if (!LiveRead(peer.fd, b, 4)) {
+				Drop(int(seat));
+				continue;
+			}
+			const uint32_t n = LE32(b);
+			std::vector<uint8_t> cmd(std::min<uint32_t>(n, 1u << 16));
+			if (n > (1u << 16) || !LiveRead(peer.fd, cmd.data(), cmd.size())) {
+				Drop(int(seat));
+				continue;
+			}
+			if (!cmd.empty()) host.input[seat] = std::move(cmd);
+		}
+	}
+
+	void Publish(uint32_t tick)
+	{
+		for (size_t seat = 0; seat < peers.size(); ++seat) {
+			LivePeer& peer = peers[seat];
+			if (peer.fd < 0) continue;
+			std::vector<uint8_t> record;
+			Put32(record, tick);
+			const std::vector<uint8_t>& view = host.viewTicks[seat] == host.hostTick ? host.views[seat] : std::vector<uint8_t>();
+			Put32(record, uint32_t(view.size()));
+			record.insert(record.end(), view.begin(), view.end());
+			uint32_t mine = 0;
+			for (const auto& event : host.events) {
+				if (event.first < 0 || event.first == int32_t(seat)) ++mine;
+			}
+			Put32(record, mine);
+			for (const auto& event : host.events) {
+				if (event.first >= 0 && event.first != int32_t(seat)) continue;
+				Put32(record, uint32_t(event.second.size()));
+				record.insert(record.end(), event.second.begin(), event.second.end());
+			}
+			if (!LiveWrite(peer.fd, record.data(), record.size())) {
+				Drop(int(seat));
+				continue;
+			}
+			peer.primed = true;
+		}
+	}
+
+	bool HostLeft() const
+	{
+		return hadHost && peers[0].fd < 0;
+	}
+};
+
+}
+#endif
+
 // --play: the configured game, left to run; what a session's first minutes do without players
 struct PlayCommand {
 	unsigned int tick = 0;
@@ -280,7 +475,7 @@ struct PlaySeat {
 };
 
 static int Play(unsigned int ticks, int seats, const std::string& dumpFile, int dumpSeat, const std::vector<PlayCommand>& execs,
-		const std::vector<PlaySeat>& changes, const std::vector<PlaySession>& sessions)
+		const std::vector<PlaySeat>& changes, const std::vector<PlaySession>& sessions, const std::string& liveSocket)
 {
 	// --dump-views: seat 0's view and events after every tick, gemrb-server's format (GVD1), for
 	// the client's own drivers (gemrb-valhalla-client-host, gemrb-valhalla-client-smoke)
@@ -295,6 +490,18 @@ static int Play(unsigned int ticks, int seats, const std::string& dumpFile, int 
 	};
 	host.seats = seats;
 	host.config += fmt::format("ValhallaTicksPerSimTick=1\n");
+#ifdef SMOKE_LIVE
+	Live live;
+	if (!liveSocket.empty() && !live.Open(liveSocket, seats)) {
+		fmt::print(stderr, "live: cannot listen on {}\n", liveSocket);
+		return 1;
+	}
+#else
+	if (!liveSocket.empty()) {
+		fmt::print(stderr, "live: not in this build\n");
+		return 1;
+	}
+#endif
 	host.input.assign(size_t(host.seats), {});
 	host.views.assign(size_t(host.seats), {});
 	host.viewTicks.assign(size_t(host.seats), ~0ULL);
@@ -320,6 +527,13 @@ static int Play(unsigned int ticks, int seats, const std::string& dumpFile, int 
 		}
 		host.events.clear();
 		host.eventCalls = 0;
+#ifdef SMOKE_LIVE
+		if (live.listener >= 0) {
+			live.Accept();
+			if (live.HostLeft()) break;
+			live.Commands();
+		}
+#endif
 		game = server->GetGame();
 		std::vector<Command> cmds;
 		for (const PlayCommand& exec : execs) {
@@ -340,10 +554,11 @@ static int Play(unsigned int ticks, int seats, const std::string& dumpFile, int 
 			if (session.tick == tick && session.seat < host.seats) perSeat[session.seat].push_back(session.cmd);
 		}
 		for (const auto& entry : perSeat) {
-			host.input[size_t(entry.first)] = Serialize(entry.second);
+			if (host.input[size_t(entry.first)].empty()) host.input[size_t(entry.first)] = Serialize(entry.second);
 		}
 		for (const PlaySeat& change : changes) {
 			if (change.tick != tick || change.seat < 0 || change.seat >= 32) continue;
+			if (change.active && !((host.active >> change.seat) & 1)) ++host.generation[change.seat];
 			host.active = change.active ? host.active | (1u << change.seat) : host.active & ~(1u << change.seat);
 		}
 		valhalla_server_tick();
@@ -364,13 +579,18 @@ static int Play(unsigned int ticks, int seats, const std::string& dumpFile, int 
 				dump.write(reinterpret_cast<const char*>(event.second.data()), std::streamsize(event.second.size()));
 			}
 		}
+#ifdef SMOKE_LIVE
+		if (live.listener >= 0) live.Publish(uint32_t(server->SimTicks()));
+#endif
 		++host.hostTick;
 		if (tick % 25 == 0 || tick == ticks) fmt::print("play tick {:5} 0x{:016X}\n", tick, server->StateHash());
 	}
 	for (const std::string& trap : host.traps) {
 		fmt::print(stderr, "Valhalla would trap: {}\n", trap);
 	}
-	ok = ok && host.traps.empty() && rejections == 0;
+	// live clients' commands may be refused (a player's click the rules don't allow): reported, not a failure
+	if (!liveSocket.empty()) fmt::print("live: {} commands refused\n", rejections);
+	ok = ok && host.traps.empty() && (rejections == 0 || !liveSocket.empty());
 	fmt::print("play: {} host ticks; last view {} bytes; output digest 0x{:016X}\n", host.hostTick, host.views[0].size(), host.digest);
 #ifdef __wasm__
 	fmt::print("wasm linear memory: {:.1f} MiB\n", double(__builtin_wasm_memory_size(0)) * 65536 / (1024 * 1024));
@@ -392,6 +612,7 @@ int main(int argc, char* argv[])
 	std::vector<PlaySession> sessions;
 	std::vector<PlaySeat> changes;
 	long dumpSeat = 0;
+	std::string liveSocket;
 	for (int i = 1; i < argc; ++i) {
 		const std::string arg = argv[i];
 		if ((arg == "-s" || arg == "--set") && i + 1 < argc) {
@@ -408,6 +629,8 @@ int main(int argc, char* argv[])
 			seats = std::strtol(argv[++i], nullptr, 10);
 		} else if (arg == "--dump-views" && i + 1 < argc) {
 			dumpFile = argv[++i];
+		} else if (arg == "--live" && i + 1 < argc) {
+			liveSocket = argv[++i];
 		} else if (arg == "--dump-seat" && i + 1 < argc) {
 			dumpSeat = std::strtol(argv[++i], nullptr, 10);
 		} else if ((arg == "--join" || arg == "--leave") && i + 1 < argc) {
@@ -501,7 +724,7 @@ int main(int argc, char* argv[])
 			Usage();
 			return 2;
 		}
-		return Play(unsigned(play), int(seats), dumpFile, int(dumpSeat), execs, changes, sessions);
+		return Play(unsigned(play), int(seats), dumpFile, int(dumpSeat), execs, changes, sessions, liveSocket);
 	}
 	if (scenario != "party" && scenario != "combat") {
 		Usage();

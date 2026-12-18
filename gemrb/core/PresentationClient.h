@@ -79,6 +79,28 @@ public:
 	 * screen or character creation stays up; releasing it loads a game that came meanwhile.
 	 */
 	virtual void HoldJoin(bool /*hold*/) {}
+
+	/** A file the player picked on their own machine (Valhalla's players' own files, SPEC §20.11). */
+	struct PickedFile {
+		enum class State { None,
+				   Waiting,
+				   Picked,
+				   Cancelled,
+				   Failed };
+		State state = State::None;
+		std::string kind; // the manifest's kind asked for
+		std::string name; // the file's base name, for this player's screen only
+		std::vector<uint8_t> bytes; // Picked: the whole file (at most the kind's max_kb)
+		std::string why; // Failed: why
+	};
+	/**
+	 * Asks the host to let the player pick a file of a kind of the ROM's manifest
+	 * ([[session.player_files]]: character, portrait, voice); false where the host has no such
+	 * files (then the ROM's own characters/, portraits/ and sounds/ folders are all there is).
+	 */
+	virtual bool RequestPlayerFile(const std::string& /*kind*/) { return false; }
+	/** The last request's state; once Picked, Cancelled or Failed it is reported once, then None. */
+	virtual PickedFile TakePlayerFile() { return PickedFile(); }
 };
 
 }

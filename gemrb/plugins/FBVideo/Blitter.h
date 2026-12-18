@@ -533,8 +533,18 @@ inline void Fill(const Surface& s, const Region& r, uint32_t value)
 {
 	const Region c = r.Intersect(Region(0, 0, s.w, s.h));
 	if (c.size.IsInvalid()) return;
+	// four pixels a store: GCC at -O2 leaves std::fill_n a pixel at a time (the opaque fog of war
+	// fills much of the screen each frame)
+	const U32x4 v4 = U32x4 { value, value, value, value };
 	for (int y = c.y; y < c.y + c.h; ++y) {
-		std::fill_n(s.pixels + size_t(y) * size_t(s.pitch) + size_t(c.x), c.w, value);
+		uint32_t* row = s.pixels + size_t(y) * size_t(s.pitch) + size_t(c.x);
+		int x = 0;
+		for (; x + 4 <= c.w; x += 4) {
+			Store4(row + x, v4);
+		}
+		for (; x < c.w; ++x) {
+			row[x] = value;
+		}
 	}
 }
 

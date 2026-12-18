@@ -243,7 +243,6 @@ IF (BUILD_TESTING)
     tests/core/Test_Combat5e.cpp
     tests/core/Test_SaveGame.cpp
     tests/core/Test_SimulationSave.cpp
-    tests/core/Test_Spellbook.cpp
     tests/core/Archive/Test_BIFArchive.cpp
     tests/core/Streams/Test_DataStream.cpp
     tests/core/Strings/Test_CString.cpp

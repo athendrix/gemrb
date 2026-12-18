@@ -48,6 +48,33 @@ placement = "auto"
 command_max = 1024
 view_max = 65536
 
+# a player's own files (Valhalla SPEC §20.11): character creation asks for them with the host's
+# file prompt (Import: a .chr exported from another game; Custom portrait: a picture; the voice
+# list: a voice set as one .zip). The client reads the picked file, checks it and sends it to the
+# server with the character, in CharacterAsset commands (core/SessionAssets.h), which the server
+# checks again; it never offers the file itself (file_offer), so max_per_session is only the
+# manifest's minimum.
+[[session.player_files]]
+kind = "character"
+label = "Import a character (.chr)"
+extensions = ["chr"]
+max_kb = 64
+max_per_session = 1
+
+[[session.player_files]]
+kind = "portrait"
+label = "A picture for your portrait (.bmp, .png)"
+extensions = ["bmp", "png"]
+max_kb = 2048
+max_per_session = 1
+
+[[session.player_files]]
+kind = "voice"
+label = "Your voice set (a .zip of its .wav files)"
+extensions = ["zip"]
+max_kb = 4096
+max_per_session = 1
+
 # client.wasm streams GemRB's mixer onto these, in this order (ValhallaClientExports.cpp)
 [[audio.tracks]]
 id = "sfx"

@@ -9,6 +9,7 @@ import CharGenCommon
 #import from a character sheet
 ImportWindow = 0
 TextAreaControl = 0
+OwnFile = "Your own file (.chr)..."
 
 def OnLoad():
 	global ImportWindow, TextAreaControl
@@ -22,8 +23,9 @@ def OnLoad():
 	TextAreaControl = ImportWindow.GetControl(2)
 	import ValhallaStart
 	if ValhallaStart.InSessionCharGen ():
-		# a session: the game's characters folder only, which the server reads too
-		TextAreaControl.SetOptions (GemRB.SessionCharacterFiles ())
+		# a session: a file of the player's own (Valhalla's file prompt), sent to the server with
+		# the character, or one of the game's characters folder, which the server reads too
+		TextAreaControl.SetOptions ([OwnFile] + list (GemRB.SessionCharacterFiles ()))
 	else:
 		TextAreaControl.ListResources(CHR_EXPORTS)
  
@@ -52,6 +54,9 @@ def DonePress():
 	Slot = GemRB.GetVar("Slot")
 	import ValhallaStart
 	if ValhallaStart.InSessionCharGen ():
+		if FileName == OwnFile:
+			PickOwnFile (Slot)
+			return
 		SessionImport (FileName, Slot)
 		return
 	GemRB.CreatePlayer(FileName, Slot| 0x8000, 1, 11) # 11 = force bg2
@@ -90,7 +95,27 @@ def SessionImport (FileName, Slot):
 	GemRB.SetToken ("SmallPortrait", Found["SmallPortrait"])
 	GemRB.SetToken ("LargePortrait", Found["LargePortrait"])
 	GemRB.SetVar ("ImportedChar", 1)
+	GemRB.SetVar ("ImportPortraitChosen", 0) # CharGenCommon.NextPress: no portrait yet, choose one
 	if ImportWindow:
 		ImportWindow.Close ()
 	# where chargen goes after the abilities (GUICG4.NextPress)
 	GemRB.SetNextScript ("CharGen6")
+
+# Valhalla asks the player for a character file of their own; the import goes on with its name
+def PickOwnFile (Slot):
+	import ValhallaStart
+	Text = ImportWindow.GetControl (4)
+	def Picked (Answer):
+		if not ImportWindow:
+			return
+		if Answer["State"] == "picked":
+			SessionImport (Answer["Character"], Slot)
+		elif Answer["State"] == "failed":
+			Text.SetText (ValhallaStart.PickNote (Answer, "The file"))
+		else:
+			Text.SetText (10963)
+	if ValhallaStart.PickFile ("character", Picked):
+		Text.SetText (ValhallaStart.PickingText ("your character file (.chr)"))
+	else:
+		Text.SetText ("This game cannot open files of your own. The host can add characters to the game's characters folder.")
+
