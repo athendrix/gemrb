@@ -650,6 +650,8 @@ namespace {
 		h.Add16(game.WhichFormation);
 		h.Add16(game.WeatherBits);
 		AddName(h, game.CurrentArea);
+		// the campaign of campaign.2da (EET), only when there is one, so other games' hashes stay
+		if (!game.CurrentCampaign.IsEmpty()) AddName(h, game.CurrentCampaign);
 		const int partySize = game.GetPartySize(false);
 		h.AddSigned(partySize);
 		for (int i = 0; i < partySize; ++i) {

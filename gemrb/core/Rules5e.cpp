@@ -180,6 +180,84 @@ static void LoadPoolRules(FifthEditionRules& rules)
 	}
 }
 
+// 5epicks.2da (rows: choice groups; CLASS, KIT, then the count at each class level) and 5echoice.2da (rows: the
+// options; GROUP, HOW, LEVEL, ONKILL): class features chosen on the level-up screen
+static void LoadChoiceRules(FifthEditionRules& rules)
+{
+	AutoTable picks = gamedata->LoadTable("5epicks", true);
+	AutoTable choices = gamedata->LoadTable("5echoice", true);
+	if (!picks || !choices) return;
+	int classSymbols = core->LoadSymbol("class");
+	auto classIDs = classSymbols >= 0 ? core->GetSymbol(classSymbols) : nullptr;
+	auto upper = [](std::string value) {
+		std::transform(value.begin(), value.end(), value.begin(), [](unsigned char c) { return char(toupper(c)); });
+		return value;
+	};
+	const auto classColumn = picks->GetColumnIndex("CLASS");
+	const auto kitColumn = picks->GetColumnIndex("KIT");
+	for (TableMgr::index_t row = 0; row < picks->GetRowCount(); ++row) {
+		const std::string name = upper(picks->GetRowName(row));
+		const std::string className = classColumn == TableMgr::npos ? "" : upper(picks->QueryField(row, classColumn));
+		const int classID = IsNumber(className) ? atoi(className.c_str()) : (classIDs ? classIDs->GetValue(className) : -1);
+		if (name.empty() || classID <= 0 || rules.GetChoiceGroup(name)) {
+			Log(WARNING, "Rules5e", "Bad choice group '{}' (class '{}') in 5epicks.2da", name, className);
+			continue;
+		}
+		FifthEditionRules::ChoiceGroup group;
+		group.name = name;
+		group.classID = ieDword(classID);
+		const std::string kit = kitColumn == TableMgr::npos ? "*" : upper(picks->QueryField(row, kitColumn));
+		group.kit = kit == "*" || kit == "0" ? "" : kit;
+		for (int level = 1; level <= 100; ++level) {
+			const auto column = picks->GetColumnIndex(fmt::format("{}", level));
+			if (column == TableMgr::npos) break;
+			const std::string count = picks->QueryField(row, column);
+			group.picks.push_back(IsNumber(count) ? Clamp(atoi(count.c_str()), 0, 100) : 0);
+		}
+		rules.choiceGroups.push_back(group);
+	}
+	const auto groupColumn = choices->GetColumnIndex("GROUP");
+	const auto howColumn = choices->GetColumnIndex("HOW");
+	const auto levelColumn = choices->GetColumnIndex("LEVEL");
+	const auto killColumn = choices->GetColumnIndex("ONKILL");
+	auto field = [&choices, &upper](TableMgr::index_t row, TableMgr::index_t col) -> std::string {
+		return col == TableMgr::npos ? "*" : upper(choices->QueryField(row, col));
+	};
+	for (TableMgr::index_t row = 0; row < choices->GetRowCount(); ++row) {
+		const std::string& name = choices->GetRowName(row);
+		const std::string group = field(row, groupColumn);
+		if (name.empty() || name.size() > 8 || !rules.GetChoiceGroup(group) || rules.GetChoice(ResRef(name))) {
+			Log(WARNING, "Rules5e", "Bad option '{}' (group '{}') in 5echoice.2da", name, group);
+			continue;
+		}
+		FifthEditionRules::ChoiceOption option;
+		option.option = ResRef(name);
+		option.group = group;
+		option.innate = field(row, howColumn) == "INNATE";
+		const std::string level = field(row, levelColumn);
+		option.level = IsNumber(level) ? Clamp(atoi(level.c_str()), 1, 100) : 1;
+		const std::string kill = field(row, killColumn);
+		if (kill != "*" && !kill.empty() && kill.size() <= 8) option.onKill = ResRef(kill);
+		rules.choiceOptions.push_back(option);
+	}
+}
+
+const FifthEditionRules::ChoiceOption* FifthEditionRules::GetChoice(const ResRef& option) const
+{
+	for (const auto& choice : choiceOptions) {
+		if (choice.option == option) return &choice;
+	}
+	return nullptr;
+}
+
+const FifthEditionRules::ChoiceGroup* FifthEditionRules::GetChoiceGroup(const std::string& group) const
+{
+	for (const auto& entry : choiceGroups) {
+		if (entry.name == group) return &entry;
+	}
+	return nullptr;
+}
+
 const FifthEditionRules::KitRules* FifthEditionRules::GetKit(ieDword kitIndex) const
 {
 	const auto it = kits.find(kitIndex);
@@ -462,6 +540,7 @@ FifthEditionRules FifthEditionRules::Load()
 
 	LoadKitRules(rules);
 	LoadPoolRules(rules);
+	LoadChoiceRules(rules);
 	LoadSpellRules(rules);
 
 	AutoTable dcTable = gamedata->LoadTable("5esavedc", true);

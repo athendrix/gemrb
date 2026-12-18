@@ -398,6 +398,7 @@ public:
 	SaveGameAREExtractor saveGameAREExtractor;
 	size_t SlotTypes = 0; // this is the same as the inventory size
 	ResRef GlobalScript = "BALDUR";
+	ResRef selectedCampaign; // SelectCampaign
 	ResRef WorldMapName[2] = { "WORLDMAP", "" };
 	Holder<PlaybackHandle> strrefHandle = nullptr;
 
@@ -571,6 +572,17 @@ public:
 	CacheDir& GetCache() const { return *cache; }
 	/** reloads the world map from a resource file */
 	void UpdateWorldMap(const ResRef& wmResRef);
+	/**
+	 * Selects a campaign of campaign.2da (Campaign.h, fork/BG1-EET.md): its tables replace the
+	 * default ones; for a new game (the next TryLoadGame without a save, which records it in the
+	 * Game) also its world script and world map. An empty name, or one the game lacks, selects none
+	 * (false for the latter). Loading a save selects the save's own campaign.
+	 */
+	bool SelectCampaign(const ResRef& name, bool newGame);
+	const ResRef& SelectedCampaign() const { return selectedCampaign; }
+	/** The MoveToCampaign action: the running game continues in another campaign (its tables, world
+	 * map and world script); false if the game has no such campaign. */
+	bool MoveToCampaign(const ResRef& name);
 	/** fix changes in global script/worldmap*/
 	void UpdateMasterScript();
 

@@ -19,6 +19,7 @@
 #include "../../core/CommandVerbs.h"
 #include "../../core/Determinism.h"
 #include "../../core/Game.h"
+#include "../../core/GameData.h"
 #include "../../core/Interface.h"
 #include "../../core/Inventory.h"
 #include "../../core/Map.h"
@@ -30,12 +31,14 @@
 #include "../../core/StateHash.h"
 #include "../../core/Streams/FileStream.h"
 #include "../../core/System/VFS.h"
+#include "../../core/TableMgr.h"
 #include "../../sim/ValhallaServer.h"
 
 #include <algorithm>
 #include <cstdlib>
 #include <gtest/gtest.h>
 #include <random>
+#include <set>
 #include <string>
 #include <unistd.h>
 #include <vector>
@@ -123,7 +126,9 @@ TEST(SessionCommands, HostOnlyVerbsAndBounds)
 	cmd = NewGame(true);
 	cmd.seat = Game::HostSeat;
 	EXPECT_TRUE(CheckSessionCommand(cmd));
-	cmd.ints[0] = 2; // no such campaign
+	cmd.ints[0] = 2; // Baldur's Gate: the server checks that the game has it
+	EXPECT_TRUE(CheckSessionCommand(cmd));
+	cmd.ints[0] = 3; // no such campaign
 	EXPECT_FALSE(CheckSessionCommand(cmd));
 	cmd = NewGame(false);
 	cmd.seat = Game::HostSeat;
@@ -475,19 +480,24 @@ public:
 		return result;
 	}
 
-	static bool RunAlone()
+	static bool RunAlone(const char* suite)
 	{
 		const std::string filter = GTEST_FLAG_GET(filter);
-		return filter.find("SessionRealData") != std::string::npos;
+		return filter.find(suite) != std::string::npos;
 	}
 
 	static void SetUpTestSuite()
 	{
-		const char* game = std::getenv("GEMRB_TEST_BG2EE");
-		if (!game || !*game || !FileExists(PathJoin(path_t(game), "chitin.key")) || !RunAlone()) return;
+		StartEngine(std::getenv("GEMRB_TEST_BG2EE"), "bg2ee", "SessionRealData");
+	}
+
+	/** Starts the engine on the game folder (of this game type) when the filter runs only the suite. */
+	static void StartEngine(const char* game, const char* gameType, const char* suite)
+	{
+		if (!game || !*game || !FileExists(PathJoin(path_t(game), "chitin.key")) || !RunAlone(suite)) return;
 		setlocale(LC_ALL, "C.utf8");
 		InterfaceConfig settings = LoadFromCFG("../../tester.cfg");
-		settings.Set("GameType", "bg2ee");
+		settings.Set("GameType", gameType);
 		settings.Set("GamePath", game);
 		settings.Set("GameLanguagePath", "lang/en_US");
 		SaveRoot() = PathJoin(path_t(testing::TempDir()), fmt::format("gemrb-session-newgame-{}", getpid()));
@@ -968,6 +978,40 @@ TEST_F(SessionRealDataTest, ThroneOfBhaalStartsWithItsExperienceAndGear)
 	EXPECT_EQ(game->GetCurrentArea()->GetScriptRef(), ResRef("AR4000")); // the pocket plane
 }
 
+TEST_F(SessionRealDataTest, UnmoddedEEKitsMatchTheirOwnKitIDs)
+{
+	// an EE kit stat holds KITIDS: matched exactly, a Kensai is no Berserker (usability bit 1), a Sun Soul
+	// monk no Dark Moon one (both usability 0x4000), in the unmodded game
+	Server server;
+	StartLobby(server, 1);
+	NewCampaign(server, false);
+	const SessionCharGen::Roll roll = RollFor(server, 0, "HUMAN", "FIGHTER");
+	ASSERT_EQ(Send(server, 0, { Character(Describe("HUMAN", "FIGHTER", 0x11, roll, false, "Kit Reader")) }).accepted, 1u);
+	server.SimTick();
+	Actor* pc = server.GetGame()->FindPC(1);
+	ASSERT_NE(pc, nullptr);
+	AutoTable kitlist = gamedata->LoadTable("kitlist");
+	ASSERT_TRUE(kitlist);
+	int checked = 0;
+	std::set<ieDword> seen;
+	const TableMgr::index_t idsColumn = kitlist->GetColumnIndex("KITIDS");
+	ASSERT_TRUE(idsColumn != TableMgr::npos);
+	for (TableMgr::index_t index = 0; index < kitlist->GetRowCount(); ++index) {
+		// the EE kits (Sun Soul, Dark Moon, Dragon Disciple...): usability 0x4000 and their own KITIDS
+		const ieDword usability = strtounsigned<ieDword>(kitlist->QueryField(index, kitlist->GetColumnIndex("UNUSABLE")).c_str(), nullptr, 16);
+		const ieDword kitId = strtounsigned<ieDword>(kitlist->QueryField(index, idsColumn).c_str(), nullptr, 0);
+		if ((kitId & 0xffffc000) != 0x4000 || usability == 0xffffffff) continue; // KITIDS form; not the creature kits
+		if (!seen.insert(kitId).second) continue; // LATHANDER_X shares Lathander's ID: the first row
+		const ieDword cls = ieDword(kitlist->QueryFieldSigned<int>(index, kitlist->GetColumnIndex("CLASS")));
+		pc->SetBase(IE_CLASS, cls);
+		pc->SetBase(IE_KIT, kitId);
+		pc->RefreshEffects();
+		EXPECT_EQ(pc->ClassKitIndex(), index) << kitlist->QueryField(index, kitlist->GetColumnIndex("ROWNAME"));
+		++checked;
+	}
+	EXPECT_GE(checked, 20);
+}
+
 TEST_F(SessionRealDataTest, ALateSeatCreatesItsCharacterInTheRunningGame)
 {
 	Server server;
@@ -1398,5 +1442,114 @@ TEST_F(SessionRealDataTest, LevelUpsAreComputedFromTheChoices)
 		hashes[replica] = server.StateHash();
 	}
 	EXPECT_EQ(hashes[0], hashes[1]);
+}
+
+// --- Baldur's Gate (BG1) in the fork ---------------------------------------------------------------
+// GEMRB_TEST_BG1: a BG:EE folder (GameType bgee: the game is BG1 itself), or an EET install (a BG2:EE
+// folder with the EET mod: the campaign BG1 of its campaign.2da). Run on their own:
+// --gtest_filter='Bg1RealData*' (fork/BG1-EET.md).
+
+class Bg1RealDataTest : public SessionRealDataTest {
+public:
+	static bool& Eet()
+	{
+		static bool eet = false;
+		return eet;
+	}
+
+	static void SetUpTestSuite()
+	{
+		const char* game = std::getenv("GEMRB_TEST_BG1");
+		Eet() = game && *game && FileExists(PathJoin(path_t(game), "EET", "EET.tp2"));
+		StartEngine(game, Eet() ? "bg2ee" : "bgee", "Bg1RealData");
+	}
+
+	void SetUp() override
+	{
+		if (!Engine()) {
+			GTEST_SKIP() << "set GEMRB_TEST_BG1 to a BG:EE folder or an EET install and run these tests on their own "
+					"(--gtest_filter='Bg1RealData*')";
+		}
+	}
+
+	static Command NewBg1Game()
+	{
+		Command cmd(CommandVerb::NewGame);
+		cmd.ints[0] = 2; // Baldur's Gate
+		return cmd;
+	}
+
+	static ResRef Candlekeep()
+	{
+		return ResRef(Eet() ? "BG2600" : "AR2600"); // EET renames BG1's areas
+	}
+};
+
+TEST_F(Bg1RealDataTest, ANewGameStartsInCandlekeep)
+{
+	uint64_t hashes[2] = {};
+	for (int replica = 0; replica < 2; ++replica) {
+		Server server;
+		StartLobby(server, 2);
+		ASSERT_EQ(Send(server, 0, { NewBg1Game() }).accepted, 1u);
+		server.SimTick();
+		ASSERT_EQ(server.Phase(), SessionPhase::CharGen);
+		EXPECT_EQ(server.Campaign(), Valhalla::SessionCampaign::BaldursGate);
+		if (Eet()) {
+			EXPECT_EQ(core->SelectedCampaign(), ResRef("BG1"));
+		}
+
+		const SessionCharGen::Roll roll0 = RollFor(server, 0, "HUMAN", "MAGE");
+		ASSERT_EQ(Send(server, 0, { Character(Describe("HUMAN", "MAGE", 0x22, roll0, false, "Gorion's Ward")) }).accepted, 1u);
+		server.SimTick();
+		const SessionCharGen::Roll roll1 = RollFor(server, 1, "DWARF", "FIGHTER");
+		ASSERT_EQ(Send(server, 1, { Character(Describe("DWARF", "FIGHTER", 0x12, roll1, false, "Kagain's Cousin")) }).accepted, 1u);
+		server.SimTick();
+		ASSERT_EQ(server.GetGame()->GetPartySize(false), 2);
+
+		ASSERT_EQ(Send(server, 0, { Command(CommandVerb::StartGame) }).accepted, 1u);
+		server.SimTick();
+		ASSERT_EQ(server.Phase(), SessionPhase::Playing);
+		Game* game = server.GetGame();
+		ASSERT_NE(game->GetCurrentArea(), nullptr);
+		EXPECT_EQ(game->GetCurrentArea()->GetScriptRef(), Candlekeep());
+		if (Eet()) {
+			EXPECT_EQ(game->CurrentCampaign, ResRef("BG1"));
+		}
+		EXPECT_EQ(server.SavesDone(), 1u);
+		// BG1 starts at level 1 with no experience (BG2's 89000 is SoA's)
+		for (unsigned int slot : { 1u, 2u }) {
+			const Actor* pc = game->FindPC(slot);
+			ASSERT_NE(pc, nullptr);
+			EXPECT_EQ(pc->GetBase(IE_XP), 0u);
+			EXPECT_EQ(pc->GetBase(IE_LEVEL), 1u);
+			EXPECT_EQ(pc->GetCurrentArea(), game->GetCurrentArea());
+		}
+		// the prologue's scripts run: a few game minutes in Candlekeep, the same every time
+		for (int i = 0; i < 900; ++i) {
+			server.SimTick();
+		}
+		ASSERT_EQ(server.Phase(), SessionPhase::Playing);
+		EXPECT_EQ(server.GetGame()->GetCurrentArea()->GetScriptRef(), Candlekeep());
+		hashes[replica] = server.StateHash();
+	}
+	EXPECT_EQ(hashes[0], hashes[1]);
+}
+
+TEST_F(Bg1RealDataTest, ThroneOfBhaalIsNotBaldursGate)
+{
+	Server server;
+	StartLobby(server, 1);
+	// BG:EE has no Throne of Bhaal; an EET install has, but not as the BG1 campaign
+	Command tob(CommandVerb::NewGame);
+	tob.ints[0] = 1;
+	ASSERT_EQ(Send(server, 0, { tob }).accepted, 1u);
+	server.SimTick();
+	if (Eet()) {
+		EXPECT_EQ(server.Campaign(), Valhalla::SessionCampaign::ThroneOfBhaal);
+	} else {
+		EXPECT_EQ(server.Phase(), SessionPhase::Lobby);
+		EXPECT_TRUE(HasEvent(server, 0, Valhalla::EventType::CommandRejected));
+	}
 }
 }

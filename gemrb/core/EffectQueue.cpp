@@ -710,7 +710,10 @@ static inline bool CheckLevel(const Actor* target, Effect* fx)
 	//adjusts Parameter1 (like a damage causing effect)
 	if (Opcodes[fx->Opcode].Flags & EFFECT_DICED) {
 		//add the caster level to the dice count
-		if (fx->IsVariable) {
+		// not for damage, whose special field holds its flags (DamageFlags: the EEs' save for half, 0x100,
+		// made a level 10 Fireball roll 20d6)
+		static EffectRef damageRef = { "Damage", -1 };
+		if (fx->IsVariable && int(fx->Opcode) != EffectQueue::ResolveEffect(damageRef)) {
 			fx->DiceThrown += fx->CasterLevel;
 		}
 		fx->Parameter1 = DICE_ROLL((signed) fx->Parameter1);

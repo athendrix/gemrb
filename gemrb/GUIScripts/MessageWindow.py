@@ -81,6 +81,9 @@ def OnLoad():
 	if GemRB.GetGameOptions5e (1) is not None:
 		import Reactions5e
 		Reactions5e.Start ()
+		# class feature choices of a level-up: invocations, metamagic, a patron (FeatureChoice5e.py)
+		import FeatureChoice5e
+		FeatureChoice5e.Start ()
 
 # also used by keybindings
 def ToggleMenuWindow():

@@ -123,9 +123,12 @@ void GameData::ForgetStaleMisses()
 }
 
 /** Loads a 2DA Table, returns -1 on error or the Table Index on success */
-AutoTable GameData::LoadTable(const ResRef& tableRef, bool silent)
+AutoTable GameData::LoadTable(const ResRef& requested, bool silent)
 {
 	ForgetStaleMisses();
+	// a campaign's own table in place of the default one (EET's BG1: BGSTARTA for STARTARE)
+	const auto alias = tableAliases.find(requested);
+	const ResRef& tableRef = alias == tableAliases.end() ? requested : alias->second;
 	const auto cached = tables.find(tableRef);
 	if (cached != tables.end()) {
 		if (!cached->second && !silent) {

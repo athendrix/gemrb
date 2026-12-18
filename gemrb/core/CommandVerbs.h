@@ -162,7 +162,7 @@ namespace CommandDetail {
 	int PredictPrepareSpontaneousCast(const Game& game, const Command& cmd);
 	bool ApplyConsolidateLoot(Game& game, const Command& cmd);
 
-	// CommandCombat5e.cpp (core/Combat5e.h): Reaction5e .. GameOption5e
+	// CommandCombat5e.cpp (core/Combat5e.h): Reaction5e .. ChooseFeature5e
 	bool CheckPeerCombat5e(const Game& game, const Command& cmd, std::string* reason);
 	int ApplyCombat5e(Game& game, const Command& cmd, bool& applied);
 	int PredictCombat5e(const Game& game, const Command& cmd);

@@ -90,6 +90,26 @@ struct GEM_EXPORT FifthEditionRules {
 		bool shortRest = false; // REST: SHORT (short and long) or LONG
 	};
 
+	/**
+	 * A choice of a class feature (5echoice.2da: rows are the options' resrefs), made on the level-up screen:
+	 * Eldritch Invocations, Metamagic options, the Warlock's patron. The group's 5epicks.2da row says how many
+	 * the character may have at each class level.
+	 */
+	struct ChoiceOption {
+		ResRef option;
+		std::string group; // GROUP: a 5epicks.2da row
+		int level = 1; // LEVEL: the class level the option needs
+		bool innate = false; // HOW: INNATE learns the innate ability; APPLY applies the spell to the character
+		ResRef onKill; // ONKILL: a spell applied to the character when it kills a hostile creature (from level 3)
+	};
+	/** A group of choices (5epicks.2da: rows are group names): how many by class level. */
+	struct ChoiceGroup {
+		std::string name;
+		ieDword classID = 0; // CLASS
+		std::string kit; // KIT: as PoolRules::kit
+		std::vector<int> picks; // columns 1..: the number of options at that class level (the last one goes on)
+	};
+
 	/** Why a per-class level-up is (not) possible (CheckClassLevelUp). */
 	enum class ClassLevelUp {
 		Ok,
@@ -253,6 +273,10 @@ struct GEM_EXPORT FifthEditionRules {
 	};
 	std::map<ieDword, KitRules> kits; // by kitlist.2da row index
 	std::vector<PoolRules> pools;
+	std::vector<ChoiceGroup> choiceGroups;
+	std::vector<ChoiceOption> choiceOptions;
+	const ChoiceOption* GetChoice(const ResRef& option) const;
+	const ChoiceGroup* GetChoiceGroup(const std::string& group) const;
 	std::map<std::string, int> namedStates; // the STATE_ rows of 5erules.2da (names without the prefix)
 	int spellAdvantageState = -1; // SPELL_ADV_ATTACK: the actor's spell attack rolls have advantage
 	int spellDCBonusState = -1; // SPELL_DC_BONUS: the actor's spell save DCs are one higher

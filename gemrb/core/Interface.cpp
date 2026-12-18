@@ -15,6 +15,7 @@
 #include "ArchiveImporter.h"
 #include "CacheDir.h"
 #include "Calendar.h"
+#include "Campaign.h"
 #include "Command.h"
 #include "DataFileMgr.h"
 #include "Debug.h"
@@ -2798,6 +2799,12 @@ bool Interface::TryLoadGame(Holder<SaveGame> sg, GAMVersion verOverride)
 
 	newGame = gamMgr->LoadGame(std::make_unique<Game>(), verOverride);
 	if (!newGame) goto cleanup;
+	// the campaign (campaign.2da): a new game's is the one selected for it, a save's is its own
+	if (sg) {
+		SelectCampaign(newGame->CurrentCampaign, false);
+	} else if (!selectedCampaign.IsEmpty()) {
+		newGame->CurrentCampaign = selectedCampaign;
+	}
 	// the simulation state the GAM cannot hold (deterministic mode only)
 	SimulationSave::Apply(sg ? sg->GetPath() : path_t(), *newGame);
 	UpdateActorConfig(); // so things that require Game can properly rerun
@@ -2838,6 +2845,41 @@ cleanup:
 	delete savStr;
 	delete gamStr;
 	return false;
+}
+
+bool Interface::SelectCampaign(const ResRef& name, bool newGame)
+{
+	Campaign::Row row;
+	if (name.IsEmpty() || !Campaign::Find(name, row)) {
+		selectedCampaign.Reset();
+		gamedata->SetTableAliases({});
+		return name.IsEmpty();
+	}
+	selectedCampaign = row.name;
+	ResRefMap<ResRef> aliases;
+	for (const auto& table : row.tables) {
+		aliases[table.first] = table.second;
+	}
+	gamedata->SetTableAliases(std::move(aliases));
+	if (newGame) {
+		if (!row.worldScript.IsEmpty()) GlobalScript = row.worldScript;
+		if (!row.worldMap.IsEmpty()) WorldMapName[0] = row.worldMap;
+	}
+	return true;
+}
+
+bool Interface::MoveToCampaign(const ResRef& name)
+{
+	Campaign::Row row;
+	if (!game || !Campaign::Find(name, row)) return false;
+	SelectCampaign(row.name, false);
+	game->CurrentCampaign = row.name;
+	if (!row.worldMap.IsEmpty() && row.worldMap != WorldMapName[0]) UpdateWorldMap(row.worldMap);
+	if (!row.worldScript.IsEmpty() && row.worldScript != GlobalScript) {
+		GlobalScript = row.worldScript;
+		game->SetScript(GlobalScript, 0);
+	}
+	return true;
 }
 
 /* replace the current world map but sync areas available in old and new */
