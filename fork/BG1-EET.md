@@ -107,6 +107,7 @@ Candlekeep (`gemrb-sim --campaign BG1 --save`): server tick 0.58 ms, server memo
 
 ## Tests and evidence
 
+- **The kit's .hall, EET + 5e** (2026-12-18): `make-bg2ee-hall.sh` with the packed converter on an EET + 5e install (13 components) made `eet-new.hall` (4 836 917 840 bytes, new game, six seats) in about 3 minutes; `valhalla check` (1200 frames): server replay PASS, server rollback PASS.
 - **Live, two players, 5e** (`gemrb/client/session-eet5e.sh SMOKE CLIENT_HOST MANIFEST GEMRBPATH PLUGINSPATH
   EET5E WORKDIR`, on the EET install with the bg5e mod): a session server and two clients in lockstep. The host
   picks the 5e options (standard array) and Baldur's Gate; each seat makes a 5e character (background, the host's
