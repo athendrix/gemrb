@@ -195,9 +195,20 @@ def Continue (Folder):
 	Refresh ()
 
 def NewGame (ToB):
+	# a 5e game: the host chooses its options first (GameOptions5e.py), sent with the command
+	import GameOptions5e
+	if GameOptions5e.Available ():
+		GameOptions5e.Open (lambda values: StartNewGame (ToB, GameOptions5e.Encode (values)))
+		return
+	StartNewGame (ToB, "")
+
+def StartNewGame (ToB, Options):
 	global Requested
 	Requested = True
-	GemRB.SessionNewGame (ToB)
+	if Options:
+		GemRB.SessionNewGame (ToB, Options)
+	else:
+		GemRB.SessionNewGame (ToB)
 	Refresh ()
 
 def PartyText (Info):

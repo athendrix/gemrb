@@ -77,6 +77,11 @@ def OnLoad():
 
 	UpdateControlStatus(True)
 
+	# 5e reactions set to Ask wait for their player's answer (Reactions5e.py)
+	if GemRB.GetGameOptions5e (1) is not None:
+		import Reactions5e
+		Reactions5e.Start ()
+
 # also used by keybindings
 def ToggleMenuWindow():
 	ToggleWindowMinimize (GemRB.GetView ("OPTWIN"), GS_OPTIONPANE)

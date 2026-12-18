@@ -16,6 +16,10 @@ def OnLoad():
 
 	GUICommonWindows.PortraitWindow = None
 
+	# the 5e options chosen for this new game (GameOptions5e.py, single player)
+	import GameOptions5e
+	GameOptions5e.ApplyPending ()
+
 	MyChar = GemRB.GetVar ("Slot")
 	GemRB.CreatePlayer ("charbase", MyChar | 0x8000, 0, 11 ) # 11 = force bg2
 	GemRB.SetVar ("ImportedChar", 0)

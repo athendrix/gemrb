@@ -122,6 +122,14 @@ def LoadSingle():
 	return
 
 def NewSingle():
+	# a 5e game: the host options first (GameOptions5e.py), applied once the game exists
+	import GameOptions5e
+	if GameOptions5e.Available ():
+		GameOptions5e.Open (lambda values: (GameOptions5e.SetPending (values), StartNewSingle ()))
+		return
+	StartNewSingle ()
+
+def StartNewSingle():
 	if GemRB.GetVar ("oldgame") == 0:
 		GemRB.SetVar ("PlayMode", 2)
 	else:

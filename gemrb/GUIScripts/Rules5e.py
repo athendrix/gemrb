@@ -15,9 +15,18 @@ def Switch (name):
 
 	return SwitchValue (name, 0)
 
-def SwitchValue (name, default):
-	"""The value of a 5erules.2da switch, or default when the table or its row is missing."""
+# the switches a host chooses per game (rules-spec 7b, GameOptions5e.py): the game's own values
+HostOptionNames = ("ONE_SLOTTED_SPELL", "OPPORTUNITY_ATTACKS", "TURN_BASED", "CHARACTER_LEVEL_CAP", \
+	"XP_PER_LEVEL_ABOVE_20", "MULTICLASS_XP_PERCENT", "ABILITY_SCORES", "LEVELUP_HP")
 
+def SwitchValue (name, default):
+	"""The value of a 5erules.2da switch, or default when the table or its row is missing.
+	A host option is the running game's value (GemRB.GetGameOptions5e)."""
+
+	if name in HostOptionNames:
+		options = GemRB.GetGameOptions5e ()
+		if options is not None and name in options:
+			return options[name]
 	table = GemRB.LoadTable ("5erules", True, True)
 	if not table or table.GetRowIndex (name) is None:
 		return default
