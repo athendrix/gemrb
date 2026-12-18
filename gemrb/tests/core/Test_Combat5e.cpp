@@ -861,6 +861,252 @@ TEST_F(Combat5eTest, FeatureChoicesAtLevelUp)
 	pc->SetBase(IE_CLASS, oldClass);
 	pc->classLevels5e.Set(19, 0);
 }
+
+// --- the 2024 classes (core/Features5e.h: pools' 2024 forms, grants, Rage, Sneak Attack, smites, saves) ---
+
+TEST_F(Combat5eTest, PoolForms2024)
+{
+	FifthEditionRules& rules = SwitchOn();
+	pc->classLevels5e.Set(2, 3); // a fighter (barbarian) 3
+	pc->SetBase(IE_CHR, 16);
+	pc->RefreshEffects();
+	FifthEditionRules::PoolRules rage;
+	rage.name = "RAGE";
+	rage.classID = 2;
+	rage.byLevel = { 2, 2, 3, 3, 3, 4 };
+	rage.shortOne = true;
+	rules.pools.push_back(rage);
+	FifthEditionRules::PoolRules inspire;
+	inspire.name = "INSPIRE";
+	inspire.classID = 2;
+	inspire.abilityStat = IE_CHR;
+	inspire.shortRest = true;
+	inspire.shortFrom = 5;
+	rules.pools.push_back(inspire);
+	FifthEditionRules::PoolRules hands;
+	hands.name = "LAYHAND";
+	hands.classID = 2;
+	hands.perLevelTimes = 5;
+	rules.pools.push_back(hands);
+	FifthEditionRules::PoolRules superior;
+	superior.name = "SUPERIOR";
+	superior.classID = 2;
+	superior.fixed = 4;
+	superior.perLevel = false;
+	superior.needs = "tstbtm";
+	rules.pools.push_back(superior);
+
+	EXPECT_EQ(Features5e::PoolMax(*pc, rage.name), 3) << "by class level";
+	pc->classLevels5e.Set(2, 9);
+	EXPECT_EQ(Features5e::PoolMax(*pc, rage.name), 4) << "the last count goes on";
+	EXPECT_EQ(Features5e::PoolMax(*pc, inspire.name), 3) << "the CHA modifier";
+	EXPECT_EQ(Features5e::PoolMax(*pc, hands.name), 45) << "5 x the level";
+	EXPECT_EQ(Features5e::PoolMax(*pc, superior.name), 0) << "only with the subclass";
+
+	// REST ONE: a short rest gives one back; SHORT:5 refills from class level 5
+	pc->combat5e.poolsUsed[rage.name] = 3;
+	pc->combat5e.poolsUsed[inspire.name] = 2;
+	Features5e::ShortRest(*pc);
+	EXPECT_EQ(Features5e::PoolLeft(*pc, rage.name), 2);
+	EXPECT_EQ(Features5e::PoolLeft(*pc, inspire.name), 3);
+	pc->classLevels5e.Set(2, 4);
+	pc->combat5e.poolsUsed[inspire.name] = 2;
+	Features5e::ShortRest(*pc);
+	EXPECT_EQ(Features5e::PoolLeft(*pc, inspire.name), 1) << "a long rest's before level 5";
+
+	// a COST in a pool the tables don't have is no cost (5espells.2da without component 90)
+	const ResRef shape = "tstshap";
+	rules.spells[shape].costPool = "NOPOOL";
+	rules.spells[shape].cost = 1;
+	EXPECT_TRUE(Features5e::CanPay(*pc, shape));
+	// Lay on Hands: HEAL POOL needs a point left
+	const ResRef layOn = "tstlay";
+	rules.spells[layOn].costPool = hands.name;
+	rules.spells[layOn].poolHeal = true;
+	pc->combat5e.poolsUsed[hands.name] = 19; // 4 x 5 = 20 points
+	EXPECT_TRUE(Features5e::CanPay(*pc, layOn));
+	pc->combat5e.poolsUsed[hands.name] = 20;
+	EXPECT_FALSE(Features5e::CanPay(*pc, layOn));
+	pc->combat5e = ActorCombat5e();
+	pc->classLevels5e.Set(2, 0);
+}
+
+TEST_F(Combat5eTest, GrantsAndKitSubclasses)
+{
+	FifthEditionRules& rules = SwitchOn();
+	pc->classLevels5e.Set(4, 2); // a rogue 2
+	FifthEditionRules::Grant grant;
+	grant.spell = "tstarch";
+	grant.classID = 4;
+	grant.level = 3;
+	rules.grants.push_back(grant);
+	EXPECT_FALSE(Features5e::GrantDue(*pc, grant.spell)) << "level 3";
+	pc->classLevels5e.Set(4, 3);
+	EXPECT_TRUE(Features5e::GrantDue(*pc, grant.spell));
+	rules.grants.back().kit = "SWASHBUCKLER";
+	EXPECT_FALSE(Features5e::GrantDue(*pc, grant.spell)) << "only for that kit";
+	rules.grants.back().kit = "!SWASHBUCKLER|ASSASIN";
+	EXPECT_TRUE(Features5e::GrantDue(*pc, grant.spell)) << "any kit but those";
+	rules.grants.back().needs = "tstnone";
+	EXPECT_FALSE(Features5e::GrantDue(*pc, grant.spell)) << "only with the option it needs";
+	rules.grants.back().needs = ResRef();
+
+	// a subclass the kit gives counts as chosen: the level-up screen asks for none
+	FifthEditionRules::ChoiceGroup archetype;
+	archetype.name = "ROGUEARC";
+	archetype.classID = 4;
+	archetype.picks = { 0, 0, 1 };
+	rules.choiceGroups.push_back(archetype);
+	FifthEditionRules::ChoiceOption option;
+	option.option = grant.spell;
+	option.group = archetype.name;
+	option.level = 3;
+	rules.choiceOptions.push_back(option);
+	FifthEditionRules::ChoiceOption other = option;
+	other.option = "tstthf";
+	rules.choiceOptions.push_back(other);
+	EXPECT_TRUE(Features5e::FeatureChoices(*pc).empty()) << "the kit's subclass";
+	rules.grants.clear();
+	ASSERT_EQ(Features5e::FeatureChoices(*pc).size(), 1u);
+	EXPECT_EQ(Features5e::FeatureChoices(*pc)[0].options.size(), 2u);
+	pc->classLevels5e.Set(4, 0);
+}
+
+TEST_F(Combat5eTest, RageSneakAttackAndSmite)
+{
+	FifthEditionRules& rules = SwitchOn();
+	WeaponInfo finesse;
+	finesse.wflags = WEAPON_MELEE | WEAPON_FINESSE;
+	WeaponInfo heavy;
+	heavy.wflags = WEAPON_MELEE;
+	const uint8_t first = Features5e::FirstAttackOfRound;
+	EXPECT_EQ(Features5e::ClassHit(*pc, *enemy, finesse, 5, first, 1, false), 5) << "no class columns, nothing more";
+
+	// Rage: +2 melee damage while raging (+3 at 9, +4 at 16)
+	rules.classes[2].rageLevel = 1;
+	rules.namedStates["RAGE"] = 177;
+	pc->classLevels5e.Set(2, 9);
+	EXPECT_EQ(Features5e::RageDamage(*pc), 0) << "not raging";
+	pc->SetSpellState(177);
+	EXPECT_EQ(Features5e::RageDamage(*pc), 3);
+	EXPECT_EQ(Features5e::ClassHit(*pc, *enemy, heavy, 5, 0, 0, false), 8);
+	pc->classLevels5e.Set(2, 0);
+	EXPECT_EQ(Features5e::RageDamage(*pc), 0);
+
+	// Sneak Attack: ceil(level / 2) d6 with a finesse weapon and advantage, once a round (doubled on a critical)
+	rules.classes[4].sneakLevel = 1;
+	pc->classLevels5e.Set(4, 5);
+	EXPECT_EQ(Features5e::SneakAttackDice(*pc), 3);
+	for (int i = 0; i < 20; ++i) {
+		const int hit = Features5e::ClassHit(*pc, *enemy, finesse, 5, first, 1, false);
+		EXPECT_GE(hit, 5 + 3);
+		EXPECT_LE(hit, 5 + 18);
+	}
+	EXPECT_EQ(Features5e::ClassHit(*pc, *enemy, finesse, 5, 0, 1, false), 5) << "once a round";
+	EXPECT_EQ(Features5e::ClassHit(*pc, *enemy, heavy, 5, first, 1, false), 5) << "not with a heavy weapon";
+	EXPECT_EQ(Features5e::ClassHit(*pc, *enemy, finesse, 5, first, 0, false), 5) << "no advantage, no ally next to it";
+	EXPECT_EQ(Features5e::ClassHit(*pc, *enemy, finesse, 5, first, -1, false), 5) << "never with disadvantage";
+	int most = 0;
+	for (int i = 0; i < 200; ++i) most = std::max(most, Features5e::ClassHit(*pc, *enemy, finesse, 0 + 1, first, 1, true));
+	EXPECT_GT(most, 1 + 18) << "a critical doubles the dice";
+
+	// Divine Smite: the next hit after the spell, its effects gone with it
+	pc->classLevels5e.Set(4, 0);
+	const ResRef smite = "tstsmit";
+	rules.spells[smite].nextHitDice = 2;
+	rules.spells[smite].nextHitSides = 8;
+	static EffectRef damageRef = { "Damage", -1 }; // any effect of the spell: the demo has no State:Set
+	std::unique_ptr<Effect> fx = EffectQueue::CreateEffect(damageRef, 0, 0, FX_DURATION_INSTANT_LIMITED);
+	ASSERT_NE(fx, nullptr);
+	fx->Duration = game->GameTime + 1000;
+	fx->SourceRef = smite;
+	pc->fxqueue.AddEffect(std::move(fx));
+	const int smitten = Features5e::ClassHit(*pc, *enemy, heavy, 5, 0, 0, false);
+	EXPECT_GE(smitten, 5 + 2);
+	EXPECT_LE(smitten, 5 + 16);
+	EXPECT_EQ(pc->fxqueue.HasSource(smite), nullptr) << "spent";
+	EXPECT_EQ(Features5e::ClassHit(*pc, *enemy, heavy, 5, 0, 0, false), 5);
+
+	rules.classes.clear();
+	rules.namedStates.clear();
+	pc->RefreshEffects();
+}
+
+TEST_F(Combat5eTest, UncannyDodgeEvasionIndomitableInspirationAura)
+{
+	FifthEditionRules& rules = SwitchOn();
+	// Uncanny Dodge: the reaction halves a hit, once a round
+	rules.classes[4].uncannyLevel = 5;
+	rules.classes[4].evasionLevel = 7;
+	pc->classLevels5e.Set(4, 4);
+	EXPECT_EQ(Features5e::UncannyDodge(*pc, 20), 0) << "level 5";
+	pc->classLevels5e.Set(4, 7);
+	EXPECT_EQ(Features5e::UncannyDodge(*pc, 20), 10);
+	EXPECT_EQ(Features5e::UncannyDodge(*pc, 20), 0) << "the reaction is spent";
+	NextRound();
+	Combat5e::SetSetting(*pc, Features5e::UncannyDodgeKey, ActorCombat5e::Setting::Never);
+	EXPECT_EQ(Features5e::UncannyDodge(*pc, 20), 0);
+
+	// Evasion: DEX (breath) saves for half: none on a save, half on a failure
+	EXPECT_EQ(Features5e::EvasionDamage(*pc, 2, true, 20), 0);
+	EXPECT_EQ(Features5e::EvasionDamage(*pc, 2, false, 20), 10);
+	EXPECT_EQ(Features5e::EvasionDamage(*pc, 1, true, 20), -1) << "not a DEX save";
+	EXPECT_EQ(Features5e::EvasionDamage(*enemy, 2, true, 20), -1) << "not a rogue";
+
+	// Indomitable: a pool point rerolls a failed save with the class level added
+	FifthEditionRules::PoolRules indomitable;
+	indomitable.name = "INDOMIT";
+	indomitable.classID = 2;
+	indomitable.fromLevel = 9;
+	indomitable.fixed = 1;
+	indomitable.perLevel = false;
+	rules.pools.push_back(indomitable);
+	rules.classes[2].rerollPool = indomitable.name;
+	pc->classLevels5e.Set(2, 9);
+	int bonus = 0;
+	EXPECT_TRUE(Features5e::RerollSave(*pc, bonus));
+	EXPECT_EQ(bonus, 9);
+	EXPECT_FALSE(Features5e::RerollSave(*pc, bonus)) << "once per long rest";
+
+	// Bardic Inspiration: the bard's die (d10 at level 10), spent by the roll it is added to
+	rules.classes[5].inspireLevel = 1;
+	rules.namedStates["INSPIRED"] = 192;
+	enemy->classLevels5e.Set(5, 10);
+	EXPECT_EQ(Features5e::InspirationDie(*pc, false), 0) << "not inspired";
+	static EffectRef stateRef = { "State:Set", -1 };
+	std::unique_ptr<Effect> fx = EffectQueue::CreateEffect(stateRef, 0, 192, FX_DURATION_INSTANT_LIMITED);
+	// (the demo data has no State:Set: the real-data tests cover it there)
+	if (fx) {
+		fx->Duration = game->GameTime + 1000;
+		fx->SourceRef = "tstinsp";
+		fx->CasterID = enemy->GetGlobalID();
+		fx->IsVariable = 1;
+		pc->fxqueue.AddEffect(std::move(fx));
+		pc->SetSpellState(192);
+		EXPECT_EQ(Features5e::InspirationDie(*pc, false), 10);
+		const int roll = Features5e::InspirationDie(*pc, true);
+		EXPECT_GE(roll, 1);
+		EXPECT_LE(roll, 10);
+		EXPECT_EQ(pc->fxqueue.HasSource(ResRef("tstinsp")), nullptr) << "spent";
+	}
+
+	// Aura of Protection: the paladin's CHA modifier on its and its allies' saves (not its enemies')
+	rules.namedStates["AURA_PROTECTION"] = 191;
+	pc->SetBase(IE_CHR, 16);
+	pc->RefreshEffects();
+	EXPECT_EQ(Features5e::SaveBonus(*pc), 0);
+	pc->SetSpellState(191);
+	EXPECT_EQ(Features5e::SaveBonus(*pc), 3);
+	EXPECT_EQ(Features5e::SaveBonus(*enemy), 0) << "an enemy next to the paladin";
+
+	pc->combat5e = ActorCombat5e();
+	pc->classLevels5e.Set(2, 0);
+	pc->classLevels5e.Set(4, 0);
+	enemy->classLevels5e.Set(5, 0);
+	rules.classes.clear();
+	rules.namedStates.clear();
+	pc->RefreshEffects();
+}
 }
 
 #endif

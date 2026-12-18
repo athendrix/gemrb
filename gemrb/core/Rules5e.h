@@ -67,6 +67,13 @@ struct GEM_EXPORT FifthEditionRules {
 		ieDword unarmoredStat = 0; // UNARMORED: unarmoured AC is 10 + DEX + this ability's modifier (IE_WIS, ...); 0 none
 		int martialArtsLevel = 0; // MARTIAL: from this class level an unarmed strike as the bonus action; 0 none
 		int deflectLevel = 0; // DEFLECT: from this class level the Deflect Attacks reaction; 0 none
+		// the 2024 classes (core/Features5e.h): from these class levels; 0 none
+		int sneakLevel = 0; // SNEAK: Sneak Attack, ceil(level / 2) d6 once a round
+		int uncannyLevel = 0; // UNCANNY: Uncanny Dodge, a reaction that halves a weapon hit
+		int evasionLevel = 0; // EVASION: Evasion, DEX (breath) saves for half take none, or half on a failure
+		int rageLevel = 0; // RAGE: the class whose level gives Rage's damage (+2, +3 at 9, +4 at 16)
+		int inspireLevel = 0; // INSPIRE: the class whose level gives Bardic Inspiration's die (d6, d8 at 5, d10 at 10, d12 at 15)
+		ResRef rerollPool; // REROLL: a pool spent to reroll a failed save, + the class level (Indomitable)
 	};
 
 	/** A kit's 5e data, from 5ekit.2da (rows: kitlist.2da ROWNAMEs): what it changes of its class's. */
@@ -77,6 +84,8 @@ struct GEM_EXPORT FifthEditionRules {
 		bool pact = false; // CASTER PACT: Pact Magic, the slots come back on a short rest (all at the highest level)
 		ieDword unarmoredStat = 0; // UNARMORED, as the class column; 0 keeps the class's
 		ResRef onKill; // ONKILL: a spell applied to the character when it kills a hostile creature
+		int unarmoredLevel = 3; // UNARMOREDLV: the kit level its UNARMORED starts at (a subclass's: 3)
+		int pactLevels = 5; // with CASTER PACT: the slot levels that are Pact Magic (2024: 1-5); above them Mystic Arcanum
 	};
 
 	/** A resource pool (5epools.2da: Focus, Sorcery Points): its size by class level, refreshed by a rest. */
@@ -88,6 +97,30 @@ struct GEM_EXPORT FifthEditionRules {
 		int fixed = 0; // MAX: a number, or LEVEL (perLevel): the class level
 		bool perLevel = true;
 		bool shortRest = false; // REST: SHORT (short and long) or LONG
+		// the 2024 classes' forms of MAX and REST
+		int perLevelTimes = 1; // MAX LEVEL*N: N times the class level (Lay on Hands)
+		ieDword abilityStat = 0; // MAX CHA (STR ... CHA): the ability's modifier, at least 1 (Bardic Inspiration)
+		std::vector<int> byLevel; // MAX a,b,c,...: by class level (1, 2, ...), the last one goes on (Rage)
+		bool shortOne = false; // REST ONE: a short rest gives one back, a long rest all (Second Wind, Channel Divinity)
+		int shortFrom = 0; // REST SHORT:N: short rests refill it from class level N, long rests before (Bardic Inspiration)
+		ResRef needs; // NEEDS: only with this option (a subclass's spell, 5echoice.2da) on the character
+		// RECOVER: WIZARD or PRIEST, a short rest spends a point to bring back spent slots of that book, up to half the
+		// class level in slot levels (Arcane Recovery, Natural Recovery); -1 none, 0 priest, 1 wizard
+		int recoverBook = -1;
+		/** Whether a short rest at this class level refills it. */
+		bool ShortRestAt(int level) const { return shortRest && level >= shortFrom; }
+	};
+	/**
+	 * A class feature given at a class level (5egrant.2da, rows: the spell applied to the character): the engine applies
+	 * it once when the character reaches the level (and has the NEEDS option), so a party member always has the features
+	 * of its levels. The spell leaves an effect on the character (a marker state), by which it counts as given.
+	 */
+	struct Grant {
+		ResRef spell;
+		ieDword classID = 0; // CLASS
+		std::string kit; // KIT: as PoolRules::kit
+		int level = 1; // LEVEL: the class level
+		ResRef needs; // NEEDS: an option (5echoice.2da) the character must have; empty for none
 	};
 
 	/**
@@ -329,12 +362,16 @@ struct GEM_EXPORT FifthEditionRules {
 		ResRef costPool; // COST: POOL:N spends N of a pool, SLOT:N a ready spell slot of level N
 		int cost = 0;
 		int costSlot = 0;
+		bool costPriestSlot = false; // COST PSLOT:N: the slot is a priest one (a paladin's Divine Smite)
 		ResRef gainPool; // GAIN: POOL:N gives N back to a pool, SLOT:N a spent spell slot of level N
 		int gain = 0;
 		int gainSlot = 0;
 		uint8_t metamagic = 0; // METAMAGIC: Q, T, E or C: the caster's next slotted spell (Metamagic bits)
 		bool shortRest = false; // REST: SHORT, applying the spell is a short rest for the creature
 		bool atWill = false; // REST: WILL, an innate ability that is ready again after each use (Eldritch Blast)
+		int nextHitDice = 0; // NEXTHIT: XdY more damage on the caster's next weapon hit while it carries the spell's effects (Divine Smite)
+		int nextHitSides = 0;
+		bool poolHeal = false; // HEAL: POOL, the spell's healing is what the target is missing, paid from the COST pool (Lay on Hands)
 	};
 	/** METAMAGIC bits: Quickened (a bonus action), Twinned (a second target), Empowered (better damage dice), Careful (allies save). */
 	enum Metamagic : uint8_t {
@@ -345,6 +382,7 @@ struct GEM_EXPORT FifthEditionRules {
 	};
 	std::map<ieDword, KitRules> kits; // by kitlist.2da row index
 	std::vector<PoolRules> pools;
+	std::vector<Grant> grants;
 	std::vector<ChoiceGroup> choiceGroups;
 	std::vector<ChoiceOption> choiceOptions;
 	const ChoiceOption* GetChoice(const ResRef& option) const;

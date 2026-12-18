@@ -165,6 +165,8 @@ namespace Combat5e {
 		const FifthEditionRules& rules = Rules();
 		const auto* spellRules = rules.GetSpell(spell);
 		EffectQueue& effects = projectile.GetEffects();
+		// subclass features on any slotted spell: Disciple of Life, Empowered Evocation, Sculpt Spells
+		Features5e::ModifyAnySpell(caster, spell, projectile, effects);
 		if (!spellRules) {
 			// metamagic works on any slotted spell
 			if (caster.combat5e.metamagic) Features5e::ModifySpellEffects(caster, spell, projectile, effects, target, target != 0);
@@ -688,6 +690,8 @@ namespace Combat5e {
 		// once a round, at its start
 		if (game->GameTime % std::max(1u, core->Time.round_size) != 0) return;
 		if (!actor.combat5e.concentration.IsEmpty()) ExpireConcentration(actor);
+		// class features of the party's levels (5egrant.2da)
+		if (actor.InParty) Features5e::GrantFeatures(actor);
 	}
 }
 

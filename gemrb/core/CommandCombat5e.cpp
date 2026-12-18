@@ -37,7 +37,7 @@ namespace {
 	{
 		if (text.empty() || text.size() > 8) return false;
 		key = ResRef(text.c_str());
-		if (key == Combat5e::OpportunityAttack || key == Features5e::DeflectAttacks) return true;
+		if (key == Combat5e::OpportunityAttack || key == Features5e::DeflectAttacks || key == Features5e::UncannyDodgeKey) return true;
 		if (!CommandDetail::PlainResRef(key)) return false;
 		const auto* rules = FifthEditionRules::Active().GetSpell(key);
 		return rules && rules->action == FifthEditionRules::SpellRules::Action::Reaction;
