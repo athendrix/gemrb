@@ -7,7 +7,9 @@
 # A session without a save to join starts here instead of the game's Start.py. The server says
 # what the session does in its Session events (GemRB.GetSessionInfo):
 #   lobby (1)      - the host continues the newest save, loads another one, or starts a new
-#                    Shadows of Amn or Throne of Bhaal game; the other seats wait for the host
+#                    game of one of the install's campaigns (Shadows of Amn, Throne of Bhaal; on
+#                    EET also Baldur's Gate and Siege of Dragonspear; BG:EE: Baldur's Gate and,
+#                    with the DLC merged, Siege of Dragonspear); the other seats wait for the host
 #   chargen (2)    - every seat creates its character with the game's own character generation
 #                    (CharGen.py on a scratch game of this client; CharGenEnd.py sends it to the
 #                    server, which checks it and makes it); the host starts the game once its
@@ -26,6 +28,13 @@ LoadIndex = 0
 LastSerial = -1
 Requested = False
 Starting = None # the rejections seen when the host pressed Start the game
+Choosing = False # the host's lobby shows the campaigns (more than two: a page of their own)
+
+# the session's campaigns: GemRB.SessionNewGame's number, the Session event's (Info["Campaign"]),
+# campaign.2da's row and the title
+SoA, ToB, BG1, SoD = 0, 1, 2, 3
+CampaignRows = { SoA: "SOA", ToB: "TOB", BG1: "BG1", SoD: "SOD" }
+CampaignTitles = { SoA: "Shadows of Amn", ToB: "Throne of Bhaal", BG1: "Baldur's Gate", SoD: "Siege of Dragonspear" }
 
 PollInterval = 250
 
@@ -35,6 +44,25 @@ def Token (Name):
 def HasTOB ():
 	from ie_restype import RES_WMP
 	return GemRB.HasResource ("worldm25", RES_WMP)
+
+def CampaignRowNames ():
+	return [str (Name).upper () for Name in GemRB.GetCampaigns ()]
+
+def Campaigns ():
+	"""The new games this install offers, in story order (the server checks them again)."""
+	Rows = CampaignRowNames ()
+	if GemRB.GameType in ("bgee", "bg1"):
+		# Baldur's Gate itself; Siege of Dragonspear once its DLC is merged
+		return [BG1] + ([SoD] if "SOD" in Rows else [])
+	Found = []
+	if "BG1" in Rows:
+		Found.append (BG1)
+	if "SOD" in Rows:
+		Found.append (SoD)
+	Found.append (SoA)
+	if HasTOB ():
+		Found.append (ToB)
+	return Found
 
 def OnLoad ():
 	global StartWindow, StatusLabel, Requested, Starting
@@ -167,7 +195,7 @@ def Refresh ():
 	LastSerial = Info["Serial"]
 
 def Lobby (Info):
-	global LoadIndex
+	global LoadIndex, Choosing
 	Saves = Info["Saves"]
 	if not Info["Host"]:
 		SetStatus ("Waiting for the host to choose a game...\nYou create your character as soon as the host starts a new one.", Info)
@@ -175,9 +203,22 @@ def Lobby (Info):
 	if Requested:
 		SetStatus ("Waiting for the server...", Info)
 		return
-	SetButton (0, "Shadows of Amn", lambda: NewGame (0))
-	if HasTOB ():
-		SetButton (1, "Throne of Bhaal", lambda: NewGame (1))
+	Offered = Campaigns ()
+	Names = " or ".join (CampaignTitles[C].upper () for C in Offered)
+	if len (Offered) > 2 and Choosing:
+		# a page of the campaigns (an EET install has four)
+		for Index, C in zip ((0, 1, 2, 4), Offered):
+			SetButton (Index, CampaignTitles[C], NewGamePress (C))
+		SetButton (5, "Back", StopChoosing)
+		SetStatus ("You are the host. Next: press %s for a new game.\nEveryone creates their own character, then you start the game." % Names, Info)
+		return
+	Choosing = False
+	if len (Offered) > 2:
+		SetButton (0, "New game", ChooseCampaign)
+		Names = "NEW GAME"
+	else:
+		for Index, C in enumerate (Offered):
+			SetButton (Index, CampaignTitles[C], NewGamePress (C))
 	if Saves:
 		SetButton (2, "Continue: " + Saves[0], lambda: Continue (Saves[0]))
 		if len (Saves) > 1:
@@ -185,9 +226,23 @@ def Lobby (Info):
 			SetButton (4, "Load: " + Saves[LoadIndex], lambda: Continue (Saves[LoadIndex]))
 			if len (Saves) > 2:
 				SetButton (5, "Next save", NextSave)
-		SetStatus ("You are the host. Next: press SHADOWS OF AMN or THRONE OF BHAAL for a new game, or continue the saved one.\nIn a new game everyone creates their own character.", Info)
+		SetStatus ("You are the host. Next: press %s for a new game, or continue the saved one.\nIn a new game everyone creates their own character." % Names, Info)
 	else:
-		SetStatus ("You are the host. Next: press SHADOWS OF AMN or THRONE OF BHAAL to start a new game.\nEveryone creates their own character, then you start the game.", Info)
+		SetStatus ("You are the host. Next: press %s to start a new game.\nEveryone creates their own character, then you start the game." % Names, Info)
+
+def NewGamePress (Campaign):
+	# a closure without default arguments: GemRB passes a callback as many arguments as it takes
+	return lambda: NewGame (Campaign)
+
+def ChooseCampaign ():
+	global Choosing
+	Choosing = True
+	Refresh ()
+
+def StopChoosing ():
+	global Choosing
+	Choosing = False
+	Refresh ()
 
 def NextSave ():
 	global LoadIndex
@@ -202,21 +257,23 @@ def Continue (Folder):
 	GemRB.SessionHold (0)
 	Refresh ()
 
-def NewGame (ToB):
+def NewGame (Campaign):
+	global Choosing
+	Choosing = False
 	# a 5e game: the host chooses its options first (GameOptions5e.py), sent with the command
 	import GameOptions5e
 	if GameOptions5e.Available ():
-		GameOptions5e.Open (lambda values: StartNewGame (ToB, GameOptions5e.Encode (values)))
+		GameOptions5e.Open (lambda values: StartNewGame (Campaign, GameOptions5e.Encode (values)))
 		return
-	StartNewGame (ToB, "")
+	StartNewGame (Campaign, "")
 
-def StartNewGame (ToB, Options):
+def StartNewGame (Campaign, Options):
 	global Requested
 	Requested = True
 	if Options:
-		GemRB.SessionNewGame (ToB, Options)
+		GemRB.SessionNewGame (Campaign, Options)
 	else:
-		GemRB.SessionNewGame (ToB)
+		GemRB.SessionNewGame (Campaign)
 	Refresh ()
 
 def PartyText (Info):
@@ -308,6 +365,13 @@ def CreateCharacter ():
 			GemRB.SetMasterScript ("BALDUR", "WORLDMAP")
 			GemRB.SetVar ("oldgame", 1)
 			GemRB.SetVar ("PlayMode", 0)
+	# the campaign's own tables for character creation (EET's BG1: BGCLATXT, BGRACTXT...): the
+	# Session event's campaign (1 SoA, 2 ToB, 3 Baldur's Gate, 4 Siege of Dragonspear)
+	Row = CampaignRows.get (Info["Campaign"] - 1, "")
+	if Row in CampaignRowNames ():
+		GemRB.SelectCampaign (Row)
+	elif CampaignRowNames ():
+		GemRB.SelectCampaign ("")
 	GemRB.SetToken ("SaveDir", "save")
 	GemRB.SetVar ("Slot", 1)
 	GemRB.SetVar ("ValhallaCharGen", 1)

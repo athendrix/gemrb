@@ -429,14 +429,14 @@ choices, the characters and the start are session commands that the server runs 
 
   | verb | who | arguments | what the server does |
   |---|---|---|---|
-  | 49 `NewGame` | host | `ints[0]` 0 Shadows of Amn, 1 Throne of Bhaal, 2 Baldur's Gate (a BG:EE game, or an EET install's campaign `BG1`; refused when the game has neither) | lobby only. The campaign of `campaign.2da` when the game has one ([BG1-EET.md](BG1-EET.md)): its tables, world script and world map. bg2's `Start2.py`: the master script (BALDUR,WORLDMAP or, if WORLDM25 exists, BALDUR25,WORLDM25), `PlayMode`, `oldgame`; `TryLoadGame(nullptr)` (the new game of the game's `START*` settings), deterministic with the session's seed. Phase *chargen* |
+  | 49 `NewGame` | host | `ints[0]` 0 Shadows of Amn, 1 Throne of Bhaal, 2 Baldur's Gate (a BG:EE game, or an EET install's campaign `BG1`; refused when the game has neither), 3 Siege of Dragonspear (the campaign `SOD`: EET, or BG:EE with the DLC merged; the `Session` event's campaign 4) | lobby only. The campaign of `campaign.2da` when the game has one ([BG1-EET.md](BG1-EET.md)): its tables, world script and world map. bg2's `Start2.py`: the master script (BALDUR,WORLDMAP or, if WORLDM25 exists, BALDUR25,WORLDM25), `PlayMode`, `oldgame`; `TryLoadGame(nullptr)` (the new game of the game's `START*` settings), deterministic with the session's seed. Phase *chargen* |
   | 50 `CreateCharacter` | any seat | `text`: a character description (≤ 960 bytes) | checks it (below), makes the character in the first free party slot and gives it to the seat; the host's first one is the protagonist (Player1). In *chargen* a guest's character waits until the host's exists; in *playing* it joins at once beside the protagonist if the party has room (`MaxPartySize`, 6) |
   | 51 `RollAbilities` | any seat | `text` "RACE,CLASS", `ints[0]` the kit row | `GUICG4.RollPress` with the simulation's dice (`core->Roll`; never the all-18 cheat): an `AbilityRoll` event to that seat; the server keeps the seat's last 32 rolls, and a character's abilities must redistribute one of them |
   | 52 `StartGame` | host | — | *chargen* only, once the protagonist exists: `EnterGame`, the start of a new game (`SessionCharGen::EnterNewGame`: the start area of the campaign, the ToB upgrades and items, weapons equipped, sorcerers' spells charged), unpaused; a first save "Session Start" so that a joining seat gets the game over the save channel |
 
   At most 4 saves and loads per tick and 2 chargen requests per seat and tick run, in arrival order; more are a
   `CommandRejected` (too many), so no seat can crowd out the others.
-- **Events.** `Session` (35, to a seat, sent when it joins and whenever the session changes): u8 phase, u8 campaign (0 none, 1 SoA, 2 ToB, 3 Baldur's Gate),
+- **Events.** `Session` (35, to a seat, sent when it joins and whenever the session changes): u8 phase, u8 campaign (0 none, 1 SoA, 2 ToB, 3 Baldur's Gate, 4 Siege of Dragonspear),
   u8 host seat, u8 party size, u8 party max, u16 the seats owning a character, u16 the seats whose character waits,
   u32 serial, u8 count and that many save folder names (at most 8, newest first, only outside *playing*).
   `AbilityRoll` (36, to the seat that asked): u32 serial, 6 × u8 scores, u8 exceptional strength, u16 total. A

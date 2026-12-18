@@ -52,6 +52,14 @@ namespace Valhalla {
 			return core->config.GameType == "bgee" || core->config.GameType == "bg1";
 		}
 
+		/** What character creation needs of the session's campaign: SoD starts as BG1 does, from its
+		 * STARTARE table's START_XP (SODSTRTA: 64000), without the SoA expansion step. */
+		SessionCharGen::Campaign CharGenCampaign(SessionCampaign campaign)
+		{
+			return { campaign == SessionCampaign::ThroneOfBhaal,
+				 campaign == SessionCampaign::BaldursGate || campaign == SessionCampaign::SiegeOfDragonspear };
+		}
+
 		std::unique_ptr<Interface>& Engine()
 		{
 			static std::unique_ptr<Interface> engine;
@@ -405,6 +413,7 @@ namespace Valhalla {
 			const bool hasToB = gamedata->Exists(ResRef("worldm25"), IE_WMP_CLASS_ID, true);
 			campaign = hasToB && game->Expansion >= 5 ? SessionCampaign::ThroneOfBhaal : SessionCampaign::ShadowsOfAmn;
 			if (IsBaldursGateGame() || game->CurrentCampaign == ResRef("BG1")) campaign = SessionCampaign::BaldursGate;
+			if (game->CurrentCampaign == ResRef("SOD")) campaign = SessionCampaign::SiegeOfDragonspear;
 		}
 		ResetSession();
 
@@ -664,10 +673,17 @@ namespace Valhalla {
 		}
 		accepted.clear();
 
+		// a script's MoveToExpansion or MoveToCampaign("ToB") asks the GUI for Game.GameExpansion:
+		// the server has none, it runs the same steps itself
+		core->ResetEventFlag(EF_EXPANSION);
 		if (config.autoUnpause) {
 			SimHarness::Tick(game);
 		} else {
 			game->SimulationTick();
+		}
+		if (core->EventFlag & EF_EXPANSION) {
+			core->ResetEventFlag(EF_EXPANSION);
+			if (SessionCharGen::GameExpansion(*game)) notes.push_back(fmt::format("the game moved to expansion {} at tick {}", game->Expansion, simTicks));
 		}
 		++simTicks;
 
@@ -1321,16 +1337,19 @@ namespace Valhalla {
 	{
 		if (phase != SessionPhase::Lobby) return Fail(why, "a new game starts from the session's lobby");
 		const bool tob = cmd.ints[0] == 1;
+		const bool sod = cmd.ints[0] == 3;
 		// Baldur's Gate: a BG:EE game is its own; an EET install has it as the campaign BG1
 		const bool bg1Game = IsBaldursGateGame();
-		const bool bg1 = cmd.ints[0] == 2 || bg1Game;
+		const bool bg1 = cmd.ints[0] == 2 || (bg1Game && !sod);
 		const bool hasToB = HasThroneOfBhaal();
 		if (tob && !hasToB) return Fail(why, "this game has no Throne of Bhaal");
 		if (cmd.ints[0] == 2 && !bg1Game && !Campaign::Has(ResRef("BG1"))) return Fail(why, "this game has no Baldur's Gate campaign");
+		// Siege of Dragonspear: the campaign SOD (EET, or BG:EE with the DLC merged)
+		if (sod && !Campaign::Has(ResRef("SOD"))) return Fail(why, "this game has no Siege of Dragonspear campaign");
 		if (bg1Game && cmd.ints[0] == 1) return Fail(why, "this game has no Throne of Bhaal");
 		// bg2's Start.py: the campaign's master script, Start2.NewSingle's play mode
 		if (hasToB && !ApplyMasterScript(tob ? "BALDUR25,WORLDM25" : "BALDUR,WORLDMAP", why)) return false;
-		// the campaign of campaign.2da (EET: BG1, SOA, TOB): its tables, world script and world map;
+		// the campaign of campaign.2da (EET: BG1, SOD, SOA, TOB): its tables, world script and world map;
 		// none in the vanilla games (an empty table)
 		ResRef campaignName = "SOA";
 		SessionCampaign chosen = SessionCampaign::ShadowsOfAmn;
@@ -1339,6 +1358,10 @@ namespace Valhalla {
 			campaignName = "TOB";
 			chosen = SessionCampaign::ThroneOfBhaal;
 			title = "Throne of Bhaal";
+		} else if (sod) {
+			campaignName = "SOD";
+			chosen = SessionCampaign::SiegeOfDragonspear;
+			title = "Siege of Dragonspear";
 		} else if (bg1) {
 			campaignName = "BG1";
 			chosen = SessionCampaign::BaldursGate;
@@ -1382,7 +1405,7 @@ namespace Valhalla {
 		// GemRB.EnterGame, then what EF_EXPANSION and CharGenEnd.RunGame's postSetup do
 		if (!core->EnterGame()) return Fail(why, "cannot enter the new game (its starting area cannot be loaded)");
 		core->StartGameControl();
-		const SessionCharGen::Campaign c { campaign == SessionCampaign::ThroneOfBhaal, campaign == SessionCampaign::BaldursGate };
+		const SessionCharGen::Campaign c = CharGenCampaign(campaign);
 		SessionCharGen::EnterNewGame(*game, c);
 		game->SetPaused(false);
 		core->SetPause(PauseState::Off, PF_QUIET | PF_FORCED);
@@ -1463,7 +1486,7 @@ namespace Valhalla {
 			}
 			return false;
 		};
-		const SessionCharGen::Campaign c { campaign == SessionCampaign::ThroneOfBhaal, campaign == SessionCampaign::BaldursGate };
+		const SessionCharGen::Campaign c = CharGenCampaign(campaign);
 		// an import of a file the seat picked reads the one it sent (SessionAssets::Kind::CharacterFile)
 		const auto* sentFiles = seat < uploads.size() ? &uploads[seat].characters : nullptr;
 		if (!SessionCharGen::Validate(description, c, rolls[seat], why, sentFiles)) return undo();
@@ -1604,7 +1627,7 @@ namespace Valhalla {
 			++slot;
 		}
 		if (slot > max) return Fail(why, "the party is full");
-		const SessionCharGen::Campaign c { campaign == SessionCampaign::ThroneOfBhaal, campaign == SessionCampaign::BaldursGate };
+		const SessionCharGen::Campaign c = CharGenCampaign(campaign);
 		Actor* pc = SessionCharGen::Create(*game, description, slot, c, why);
 		if (!pc) return false;
 		if (phase == SessionPhase::Playing) {

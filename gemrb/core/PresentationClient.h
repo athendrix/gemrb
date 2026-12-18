@@ -30,7 +30,7 @@ struct Command;
 struct SessionInfo {
 	bool known = false; // a Session event came
 	uint8_t phase = 0; // Valhalla::SessionPhase: 0 playing, 1 lobby, 2 character creation
-	uint8_t campaign = 0; // Valhalla::SessionCampaign: 0 none, 1 Shadows of Amn, 2 Throne of Bhaal
+	uint8_t campaign = 0; // Valhalla::SessionCampaign: 0 none, 1 Shadows of Amn, 2 Throne of Bhaal, 3 Baldur's Gate, 4 Siege of Dragonspear
 	uint8_t hostSeat = 0;
 	uint8_t partySize = 0;
 	uint8_t partyMax = 0;

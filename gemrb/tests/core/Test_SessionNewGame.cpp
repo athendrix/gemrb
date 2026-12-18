@@ -15,11 +15,13 @@
 
 #include "../../core/ActorMgr.h"
 #include "../../core/CacheDir.h"
+#include "../../core/Campaign.h"
 #include "../../core/Command.h"
 #include "../../core/CommandVerbs.h"
 #include "../../core/Determinism.h"
 #include "../../core/Game.h"
 #include "../../core/GameData.h"
+#include "../../core/GameScript/GameScript.h"
 #include "../../core/Interface.h"
 #include "../../core/Inventory.h"
 #include "../../core/Map.h"
@@ -32,6 +34,7 @@
 #include "../../core/Streams/FileStream.h"
 #include "../../core/System/VFS.h"
 #include "../../core/TableMgr.h"
+#include "../../core/WorldMap.h"
 #include "../../sim/ValhallaServer.h"
 
 #include <algorithm>
@@ -128,7 +131,9 @@ TEST(SessionCommands, HostOnlyVerbsAndBounds)
 	EXPECT_TRUE(CheckSessionCommand(cmd));
 	cmd.ints[0] = 2; // Baldur's Gate: the server checks that the game has it
 	EXPECT_TRUE(CheckSessionCommand(cmd));
-	cmd.ints[0] = 3; // no such campaign
+	cmd.ints[0] = 3; // Siege of Dragonspear: the server checks that the game has it
+	EXPECT_TRUE(CheckSessionCommand(cmd));
+	cmd.ints[0] = 4; // no such campaign
 	EXPECT_FALSE(CheckSessionCommand(cmd));
 	cmd = NewGame(false);
 	cmd.seat = Game::HostSeat;
@@ -1483,6 +1488,47 @@ public:
 	{
 		return ResRef(Eet() ? "BG2600" : "AR2600"); // EET renames BG1's areas
 	}
+
+	/** A two-seat new game of the campaign (NewGame's number), started; the server's game. */
+	static Game* StartCampaign(Server& server, int number, Valhalla::SessionCampaign expected, const ResRef& row)
+	{
+		StartLobby(server, 2);
+		Command cmd(CommandVerb::NewGame);
+		cmd.ints[0] = number;
+		EXPECT_EQ(Send(server, 0, { cmd }).accepted, 1u);
+		server.SimTick();
+		EXPECT_EQ(server.Phase(), SessionPhase::CharGen);
+		EXPECT_EQ(server.Campaign(), expected);
+		EXPECT_EQ(core->SelectedCampaign(), row);
+		const SessionCharGen::Roll roll0 = RollFor(server, 0, "HUMAN", "MAGE");
+		EXPECT_EQ(Send(server, 0, { Character(Describe("HUMAN", "MAGE", 0x22, roll0, false, "Gorion's Ward")) }).accepted, 1u);
+		server.SimTick();
+		const SessionCharGen::Roll roll1 = RollFor(server, 1, "DWARF", "FIGHTER");
+		EXPECT_EQ(Send(server, 1, { Character(Describe("DWARF", "FIGHTER", 0x12, roll1, false, "Kagain's Cousin")) }).accepted, 1u);
+		server.SimTick();
+		EXPECT_EQ(Send(server, 0, { Command(CommandVerb::StartGame) }).accepted, 1u);
+		server.SimTick();
+		EXPECT_EQ(server.Phase(), SessionPhase::Playing);
+		Game* game = server.GetGame();
+		if (!game || !game->GetCurrentArea()) return nullptr;
+		EXPECT_EQ(game->CurrentCampaign, row);
+		EXPECT_EQ(server.SavesDone(), 1u);
+		return game;
+	}
+
+	/** Ticks the game as its players would: the host closes each text screen (the chapter texts). */
+	static void Run(Server& server, int ticks)
+	{
+		for (int i = 0; i < ticks; ++i) {
+			const uint32_t screen = server.GetGame()->OpenTextScreen();
+			if (screen) {
+				Command close(CommandVerb::DismissTextScreen);
+				close.ints[0] = int32_t(screen);
+				EXPECT_EQ(Send(server, 0, { close }).accepted, 1u);
+			}
+			server.SimTick();
+		}
+	}
 };
 
 TEST_F(Bg1RealDataTest, ANewGameStartsInCandlekeep)
@@ -1536,6 +1582,34 @@ TEST_F(Bg1RealDataTest, ANewGameStartsInCandlekeep)
 	EXPECT_EQ(hashes[0], hashes[1]);
 }
 
+TEST_F(Bg1RealDataTest, SiegeOfDragonspearWhereTheGameHasIt)
+{
+	if (!Campaign::Has(ResRef("SOD"))) {
+		// BG:EE without the DLC (or not merged): no such campaign
+		Server server;
+		StartLobby(server, 1);
+		Command sod(CommandVerb::NewGame);
+		sod.ints[0] = 3;
+		ASSERT_EQ(Send(server, 0, { sod }).accepted, 1u);
+		server.SimTick();
+		EXPECT_EQ(server.Phase(), SessionPhase::Lobby);
+		EXPECT_TRUE(HasEvent(server, 0, Valhalla::EventType::CommandRejected));
+		return;
+	}
+	// BG:EE with Siege of Dragonspear merged (its campaign.2da has only SoD's row), or EET
+	uint64_t hashes[2] = {};
+	for (int replica = 0; replica < 2; ++replica) {
+		Server server;
+		Game* game = StartCampaign(server, 3, Valhalla::SessionCampaign::SiegeOfDragonspear, ResRef("SOD"));
+		ASSERT_NE(game, nullptr);
+		EXPECT_EQ(game->GetCurrentArea()->GetScriptRef(), ResRef("BD0120"));
+		EXPECT_EQ(game->FindPC(1)->GetBase(IE_XP), 64000u);
+		Run(server, 300);
+		hashes[replica] = server.StateHash();
+	}
+	EXPECT_EQ(hashes[0], hashes[1]);
+}
+
 TEST_F(Bg1RealDataTest, ThroneOfBhaalIsNotBaldursGate)
 {
 	Server server;
@@ -1551,5 +1625,125 @@ TEST_F(Bg1RealDataTest, ThroneOfBhaalIsNotBaldursGate)
 		EXPECT_EQ(server.Phase(), SessionPhase::Lobby);
 		EXPECT_TRUE(HasEvent(server, 0, Valhalla::EventType::CommandRejected));
 	}
+}
+
+// --- The whole saga on EET (fork/BG1-EET.md) ---------------------------------------------------------
+// GEMRB_TEST_EET: an EET install (BG2:EE with EET and EET_end on it). Run on their own:
+// --gtest_filter='EetRealData*'. Baldur's Gate starts in Candlekeep at level 1, Siege of Dragonspear in
+// Korlasz' tomb with its 64000 experience, and the campaign transitions (MoveToCampaign: BG1, which
+// holds SoD, to SoA, then ToB) switch the tables, world script and world map as EET's scripts do;
+// every run gives the same hashes.
+
+class EetRealDataTest : public Bg1RealDataTest {
+public:
+	static void SetUpTestSuite()
+	{
+		const char* game = std::getenv("GEMRB_TEST_EET");
+		if (!game || !*game || !FileExists(PathJoin(path_t(game), "EET", "EET.tp2"))) return;
+		Eet() = true;
+		StartEngine(game, "bg2ee", "EetRealData");
+	}
+
+	void SetUp() override
+	{
+		if (!Engine()) {
+			GTEST_SKIP() << "set GEMRB_TEST_EET to an EET install and run these tests on their own "
+					"(--gtest_filter='EetRealData*')";
+		}
+	}
+
+	/** EET's campaign change as its scripts make it (K#TELBGT): the action, here run by the area. */
+	static void MoveTo(Server& server, const char* campaign)
+	{
+		Map* area = server.GetGame()->GetCurrentArea();
+		ASSERT_NE(area, nullptr);
+		area->AddActionInFront(GenerateAction(fmt::format("MoveToCampaign(\"{}\")", campaign)));
+		Run(server, 15);
+	}
+};
+
+TEST_F(EetRealDataTest, BaldursGateStartsInCandlekeepAtLevelOne)
+{
+	uint64_t hashes[2] = {};
+	for (int replica = 0; replica < 2; ++replica) {
+		Server server;
+		Game* game = StartCampaign(server, 2, Valhalla::SessionCampaign::BaldursGate, ResRef("BG1"));
+		ASSERT_NE(game, nullptr);
+		EXPECT_EQ(game->GetCurrentArea()->GetScriptRef(), ResRef("BG2600"));
+		EXPECT_EQ(core->GlobalScript, ResRef("BALDUR"));
+		for (unsigned int slot : { 1u, 2u }) {
+			const Actor* pc = game->FindPC(slot);
+			ASSERT_NE(pc, nullptr);
+			EXPECT_EQ(pc->GetBase(IE_XP), 0u);
+			EXPECT_EQ(pc->GetBase(IE_LEVEL), 1u);
+		}
+		// the world map is EET's: BG1's areas are on it
+		ASSERT_NE(core->GetWorldMap(), nullptr);
+		EXPECT_NE(core->GetWorldMap()->GetArea(ResRef("BG2600")), nullptr);
+		const ieDword before = game->GameTime;
+		Run(server, 900);
+		ASSERT_EQ(server.Phase(), SessionPhase::Playing);
+		EXPECT_EQ(server.GetGame()->GetCurrentArea()->GetScriptRef(), ResRef("BG2600"));
+		EXPECT_GT(game->GameTime, before + 600); // the prologue's text screen closed, the game runs
+		EXPECT_FALSE(game->IsPaused());
+		hashes[replica] = server.StateHash();
+	}
+	EXPECT_EQ(hashes[0], hashes[1]);
+}
+
+TEST_F(EetRealDataTest, SiegeOfDragonspearStartsInKorlaszTomb)
+{
+	uint64_t hashes[2] = {};
+	for (int replica = 0; replica < 2; ++replica) {
+		Server server;
+		Game* game = StartCampaign(server, 3, Valhalla::SessionCampaign::SiegeOfDragonspear, ResRef("SOD"));
+		ASSERT_NE(game, nullptr);
+		EXPECT_EQ(game->GetCurrentArea()->GetScriptRef(), ResRef("BD0120"));
+		EXPECT_EQ(core->GlobalScript, ResRef("BDBALDUR"));
+		for (unsigned int slot : { 1u, 2u }) {
+			const Actor* pc = game->FindPC(slot);
+			ASSERT_NE(pc, nullptr);
+			// SODSTRTA's START_XP; the levels come one at a time in the game (the LevelUp verb)
+			EXPECT_EQ(pc->GetBase(IE_XP), 64000u);
+		}
+		const ieDword before = game->GameTime;
+		Run(server, 900);
+		EXPECT_GT(game->GameTime, before); // the opening runs (until its dialogue waits for the players)
+		ASSERT_EQ(server.Phase(), SessionPhase::Playing);
+		hashes[replica] = server.StateHash();
+	}
+	EXPECT_EQ(hashes[0], hashes[1]);
+}
+
+TEST_F(EetRealDataTest, CampaignsFollowOneAnother)
+{
+	uint64_t hashes[2] = {};
+	for (int replica = 0; replica < 2; ++replica) {
+		Server server;
+		Game* game = StartCampaign(server, 2, Valhalla::SessionCampaign::BaldursGate, ResRef("BG1"));
+		ASSERT_NE(game, nullptr);
+		Run(server, 30);
+		const uint64_t bg1 = server.StateHash();
+		// EET's BG1 campaign holds Siege of Dragonspear too; its end (K#TELBGT) moves to Shadows of Amn
+		MoveTo(server, "SoA");
+		EXPECT_EQ(game->CurrentCampaign, ResRef("SOA"));
+		EXPECT_EQ(core->SelectedCampaign(), ResRef("SOA"));
+		EXPECT_EQ(core->GlobalScript, ResRef("BALDUR"));
+		EXPECT_EQ(core->WorldMapName[0], ResRef("WORLDMAP"));
+		// SoA's tables are the defaults again (BG1's BGSTARTA no more)
+		AutoTable start = gamedata->LoadTable("startare");
+		ASSERT_TRUE(start);
+		EXPECT_EQ(start->QueryField("START_AREA", "VALUE"), "AR0602");
+		EXPECT_NE(server.StateHash(), bg1); // the campaign is game state
+		// SoA ends in Throne of Bhaal (EET's MoveToCampaign("ToB") for MoveToExpansion())
+		MoveTo(server, "ToB");
+		EXPECT_EQ(game->CurrentCampaign, ResRef("TOB"));
+		EXPECT_EQ(core->GlobalScript, ResRef("BALDUR25"));
+		EXPECT_GE(game->Expansion, 5u);
+		Run(server, 60);
+		ASSERT_EQ(server.Phase(), SessionPhase::Playing);
+		hashes[replica] = server.StateHash();
+	}
+	EXPECT_EQ(hashes[0], hashes[1]);
 }
 }

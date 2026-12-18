@@ -106,7 +106,7 @@ namespace SessionCharGen {
 	/** The campaign a new game is for: Throne of Bhaal (oldgame 0) or Shadows of Amn. */
 	struct Campaign {
 		bool tob = false;
-		bool bg1 = false; // Baldur's Gate: EET's BG1 campaign or a BG:EE game (fork/BG1-EET.md)
+		bool bg1 = false; // Baldur's Gate or Siege of Dragonspear: EET's BG1/SOD campaign or a BG:EE game (fork/BG1-EET.md)
 	};
 
 	/**
@@ -142,6 +142,18 @@ namespace SessionCharGen {
 	 * then each character's weapon equipped and a sorcerer's spells charged.
 	 */
 	GEM_EXPORT void EnterNewGame(Game& game, const Campaign& campaign);
+
+	/**
+	 * bg2's Game.GameExpansion for a running game (the session's server runs no GUI to answer
+	 * EF_EXPANSION): Shadows of Amn's upgrade (expansion 4, xnewarea), or Throne of Bhaal's after
+	 * MoveToExpansion or EET's MoveToCampaign("ToB"): expansion 5, the world script (and map, unless
+	 * a campaign of campaign.2da has set its own), the dream globals, the joinable NPCs' ToB scripts
+	 * and dialogues (pdialog.2da; Yoshimo and Imoen leave, Edwin and Anomen are fixed) and each
+	 * protagonist's ToB start (Amulet of the Seldarine, STARTXP2 at least with XPGIVEN and the bag
+	 * of goodies, the innates). Dual-classed characters get no experience for their old class (the
+	 * GUI adds the old class's level). Returns whether the expansion changed.
+	 */
+	GEM_EXPORT bool GameExpansion(Game& game);
 
 	/** GemRB.AddNewArea: the world map areas and links of a table (bg2's xnewarea.2da). */
 	/**

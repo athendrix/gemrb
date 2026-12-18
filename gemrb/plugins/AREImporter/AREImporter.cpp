@@ -889,7 +889,10 @@ void AREImporter::GetDoor(DataStream* str, int idx, Map* map, PluginHolder<TileM
 	// Reading Open Polygon
 	std::shared_ptr<Gem_Polygon> open = nullptr;
 	str->Seek(VerticesOffset + openFirstVertex * 4, GEM_STREAM_START);
-	if (openVerticesCount) {
+	if (openVerticesCount > 0 && openVerticesCount < 3) {
+		// SoD's BD0120 (EET) has such doors: a polygon needs three points; the door keeps its other one
+		Log(WARNING, "AREImporter", "Door {}: ignoring its open polygon of {} vertices", shortName, openVerticesCount);
+	} else if (openVerticesCount) {
 		std::vector<Point> points(openVerticesCount);
 		for (int x = 0; x < openVerticesCount; x++) {
 			str->ReadPoint(points[x]);
@@ -900,7 +903,10 @@ void AREImporter::GetDoor(DataStream* str, int idx, Map* map, PluginHolder<TileM
 	// Reading Closed Polygon
 	std::shared_ptr<Gem_Polygon> closed = nullptr;
 	str->Seek(VerticesOffset + closedFirstVertex * 4, GEM_STREAM_START);
-	if (closedVerticesCount) {
+	if (closedVerticesCount > 0 && closedVerticesCount < 3) {
+		// SoD's BD0120 (EET) has such doors: a polygon needs three points; the door keeps its other one
+		Log(WARNING, "AREImporter", "Door {}: ignoring its closed polygon of {} vertices", shortName, closedVerticesCount);
+	} else if (closedVerticesCount) {
 		std::vector<Point> points(closedVerticesCount);
 		for (int x = 0; x < closedVerticesCount; x++) {
 			str->ReadPoint(points[x]);

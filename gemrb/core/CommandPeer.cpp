@@ -615,9 +615,10 @@ bool CheckSessionCommand(const Command& cmd, std::string* reason)
 			}
 			return true;
 		case CommandVerb::NewGame:
-			// it ends the game for every seat, as the host's start menu does; 0 SoA, 1 ToB, 2 Baldur's Gate
+			// it ends the game for every seat, as the host's start menu does; 0 SoA, 1 ToB, 2 Baldur's Gate,
+			// 3 Siege of Dragonspear
 			if (!host) return Refuse(reason, "host only");
-			if (!noObjects || cmd.ints[0] < 0 || cmd.ints[0] > 2 || cmd.ints[1] || cmd.ints[2] || cmd.ints[3]) {
+			if (!noObjects || cmd.ints[0] < 0 || cmd.ints[0] > 3 || cmd.ints[1] || cmd.ints[2] || cmd.ints[3]) {
 				return Refuse(reason, "new game campaign");
 			}
 			// the 5e host options (FifthEditionRules::HostOptions::Encode)

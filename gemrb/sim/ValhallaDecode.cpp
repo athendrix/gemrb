@@ -396,7 +396,7 @@ namespace Valhalla {
 					uint8_t count = 0;
 					if (!r.U8(phase) || !r.U8(campaign) || !r.U8(event.hostSeat) || !r.U8(event.partySize) || !r.U8(event.partyMax)) return false;
 					if (!r.U16(event.owners) || !r.U16(event.pendingSeats) || !r.U32(event.serial) || !r.U8(count)) return false;
-					if (phase > uint8_t(SessionPhase::CharGen) || campaign > uint8_t(SessionCampaign::BaldursGate) || count > MaxSessionSaves) return false;
+					if (phase > uint8_t(SessionPhase::CharGen) || campaign > uint8_t(SessionCampaign::SiegeOfDragonspear) || count > MaxSessionSaves) return false;
 					event.phase = SessionPhase(phase);
 					event.campaign = SessionCampaign(campaign);
 					for (uint8_t i = 0; i < count; ++i) {

@@ -2802,6 +2802,12 @@ bool Interface::TryLoadGame(Holder<SaveGame> sg, GAMVersion verOverride)
 	// the campaign (campaign.2da): a new game's is the one selected for it, a save's is its own
 	if (sg) {
 		SelectCampaign(newGame->CurrentCampaign, false);
+		// the campaign's world script runs the saved game (EET's SoD: BDBALDUR), as MoveToCampaign set it
+		Campaign::Row row;
+		if (!selectedCampaign.IsEmpty() && Campaign::Find(selectedCampaign, row) && !row.worldScript.IsEmpty() && row.worldScript != GlobalScript) {
+			GlobalScript = row.worldScript;
+			newGame->SetScript(GlobalScript, 0);
+		}
 	} else if (!selectedCampaign.IsEmpty()) {
 		newGame->CurrentCampaign = selectedCampaign;
 	}

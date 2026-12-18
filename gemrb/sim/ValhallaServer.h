@@ -157,7 +157,8 @@ namespace Valhalla {
 		None = 0, // a save's game (or none yet)
 		ShadowsOfAmn = 1,
 		ThroneOfBhaal = 2,
-		BaldursGate = 3 // BG1: EET's BG1 campaign (campaign.2da), or a BG:EE game's own
+		BaldursGate = 3, // BG1: EET's BG1 campaign (campaign.2da), or a BG:EE game's own
+		SiegeOfDragonspear = 4 // SoD: the campaign SOD of campaign.2da (EET, or BG:EE with the DLC merged)
 	};
 	/** Newest saves the Session event lists (its names fit an event). */
 	constexpr size_t MaxSessionSaves = 8;

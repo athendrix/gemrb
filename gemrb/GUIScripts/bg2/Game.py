@@ -147,7 +147,9 @@ def GameExpansion():
 		return
 
 	#upgrade to ToB only
-	GemRB.SetMasterScript("BALDUR25","WORLDM25")
+	# (EET's MoveToCampaign("ToB") has set the campaign's script and world map, which holds ToB's areas)
+	if not GemRB.GetCampaign ():
+		GemRB.SetMasterScript("BALDUR25","WORLDM25")
 	GemRB.SetGlobal("INTOB","GLOBAL",1)
 	GemRB.SetGlobal("HADELLESIMEDREAM1","GLOBAL", 1)
 	GemRB.SetGlobal("HADELLESIMEDREAM2","GLOBAL", 1)

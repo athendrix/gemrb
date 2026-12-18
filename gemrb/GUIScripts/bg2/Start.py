@@ -8,10 +8,36 @@ import GameCheck
 
 skipVideos = False
 
+# EET's campaigns (campaign.2da, fork/BG1-EET.md): Baldur's Gate and Siege of Dragonspear start
+# with BG1's master script and their rows' tables, world script, world map and intro
+def RunStartCampaign(campaign, movie):
+	global skipVideos
+
+	GemRB.SetMasterScript("BALDUR", "WORLDMAP")
+	GemRB.SetVar("oldgame", 1)
+	GemRB.SelectCampaign(campaign)
+	skipIntro = GemRB.GetVar ("SeenIntroVideos")
+	if not skipVideos and skipIntro & 8 == 0:
+		GemRB.PlayMovie (movie, 1)
+		skipIntro |= 8
+	GemRB.SetVar ("SeenIntroVideos", skipIntro)
+	GemRB.LoadMusicPL ("Theme.mus", 1)
+	GemRB.SetNextScript("Start2")
+
+def CampaignPress(campaign, movie):
+	# no default arguments: GemRB passes a callback as many arguments as it takes
+	return lambda: RunStartCampaign(campaign, movie)
+
+def Campaigns():
+	return [str(name).upper() for name in GemRB.GetCampaigns()]
+
 def RunStart2(isTOB):
 	global skipVideos
 
 	skipIntro = GemRB.GetVar ("SeenIntroVideos")
+	# EET: SoA and ToB are campaigns of campaign.2da too (their rows replace no tables)
+	if "SOA" in Campaigns():
+		GemRB.SelectCampaign("TOB" if isTOB else "SOA")
 	if isTOB:
 		GemRB.SetMasterScript("BALDUR25", "WORLDM25")
 		GemRB.SetVar("oldgame", 0)
@@ -59,7 +85,18 @@ def RunStartEE():
 
 	bp2Button = StartWindow.GetControl (3)
 
-	for btn in [soaButton, tobButton, bp2Button]:
+	buttons = [soaButton, tobButton, bp2Button]
+	# EET: Baldur's Gate and Siege of Dragonspear too, as text buttons under the logos
+	campaigns = Campaigns()
+	extra = [("BG1", "Baldur's Gate", "BGINTRO"), ("SOD", "Siege of Dragonspear", "SODCIN01")]
+	for index, (row, title, movie) in enumerate([e for e in extra if e[0] in campaigns]):
+		button = StartWindow.CreateButton (20 + index, 99 + index * 282, 560, 260, 44)
+		button.SetSprites ("GUIOSTUM", 0, 0, 1, 2, 3)
+		button.SetText (title)
+		button.OnPress (CampaignPress(row, movie))
+		buttons.append (button)
+
+	for btn in buttons:
 		btn.OnMouseEnter (lambda btn: btn.SetState (IE_GUI_BUTTON_FAKEPRESSED))
 		btn.OnMouseLeave (lambda btn: btn.SetState (IE_GUI_BUTTON_ENABLED))
 
