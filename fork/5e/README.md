@@ -325,6 +325,15 @@ character that may take levels in other classes.
 - With `SPONTANEOUS_SCROLLS`, arcane spontaneous casters can read scrolls. The usual checks stay
   (spell known, intelligence on harder difficulties, the INT limit of spells per level).
 
+### Spells chosen by level (all games)
+
+Character creation and level-up offer only the spell levels the character can cast: those its slot table
+(`MXSPLxxx`, the table the spell window is given) has slots of at its level. Learning tables such as
+`SPLWIZKN.2DA` give the same counts at every level, so a level-1 mage used to choose 2nd- to 9th-level spells as
+well; now it chooses 1st-level ones, and a memorising mage chooses a new spell level's spells at the level-up
+that brings its first slots (`LevelUp.py`; BG2 and the EEs). The session server's chargen check
+(`SessionCharGen`, `Picks`) applies the same rule. Every game, modded or not; IWD2 is unchanged.
+
 ### Specialist wizards (`NO_SPECIALIST_SLOT`, `NO_OPPOSITION`)
 
 The bonus slot is a GUI rule (`LevelUp.py`, `Spellbook.SetupSpellLevels`), so the switch drops

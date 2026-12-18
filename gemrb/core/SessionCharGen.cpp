@@ -188,8 +188,9 @@ namespace SessionCharGen {
 			if (!memo || !memo.Int(std::to_string(level), "1")) return picks;
 			Table learn(SpellLearningTable(table, className));
 			for (int i = 0; i < 9; ++i) {
-				const long previous = learn.Int("0", std::to_string(i + 1));
-				long points = learn.Int(std::to_string(level), std::to_string(i + 1)) - previous;
+				// LUSpellSelection.Castable: only the spell levels the slot table gives at this level
+				if (memo.Int(std::to_string(level), std::to_string(i + 1)) <= 0) continue;
+				long points = learn.Int(std::to_string(level), std::to_string(i + 1));
 				if (points <= 0) continue;
 				// GetBonusSlots: specialists learn one more of each level
 				if (kitMask != 0x4000) points += 1;
