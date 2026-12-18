@@ -142,9 +142,45 @@ In rough order of need:
 3. `SAVE_DIR` per campaign and the "Active Campaign" ini setting: not done (one save folder).
 4. `SetCutSceneBreakable` and other EE-only actions EET's scripts use, as a longer headless run reports them.
 5. Black Pits (`BP1`, `BP2`) and the tutorial: not offered.
-6. The 5e mod on EET: below.
+6. The 5e mod on EET: installs and runs (below); not played by hand.
 
-## The 5e mod on EET (analysis, 2026-12-18)
+## The 5e mod on EET (installed, 2026-12-18)
+
+The mod (`baldurs-gate-5e`, from commit 0af4025) installs on EET: all twelve components (5, 0, 10–100) without
+warnings, in about three minutes. What changed in the mod (its `docs/engine/gemrb-target.md`, "How the mod edits the
+game"):
+
+- The generator reads an **export of the EET install** (`Bg5e.Generator export`, taken before the mod goes in) and
+  converts its own files by rule; it writes **in-place patches** instead of whole files: table cells by row and column
+  name, guarded byte patches for creatures, items and spells. EET's changes stay (its `HPCLASS` row `FERALAN`,
+  EET_end's dialogue renames in the creatures).
+- Coverage on EET: 7592 creatures as monsters (3129 of the 3471 BG2:EE lacks, 1437 of them SoD's), 235 companion
+  files (BG1's and SoD's companions are companions, not monsters), 498 weapons and armour (101 EET-only), 58 spell
+  files (the 35 conversions and their copies; BG1's and SoD's casters use the same spell files).
+- The global blocks go into `BALDUR` (BG1, SoA), `BDBALDUR` (SoD) and `BALDUR25` (ToB).
+
+**Reinstall:** `gamedata/ml/reinstall-eet.sh` (next to `reinstall.sh`, outside the repositories): exports
+`gamedata/eet` to `gamedata/eet-export` if needed, copies EET to `gamedata/eet-5e` (archives, movies and music
+hard-linked: WeiDU never writes them), generates into the copy's `bg5e/generated` and installs.
+
+**Tests:** `Eet5eRealDataTest.*` (`GEMRB_TEST_EET5E=<EET with bg5e>`, `--gtest_filter='Eet5eRealData*'`):
+
+- `BaldursGateStartsAtLevelOneUnderThe5eRules`: a two-seat BG1 game in Candlekeep (`BG2600`, `BALDUR`) with the 5e
+  switches on; the human mage and dwarf fighter at level 1 with XP 0, base HP 6 and 10 (the 5e die), maximum HP die
+  + CON modifier, THAC0 18, 5e save modifiers (ability + proficiency where the class has it); 900 ticks later the
+  short rest block has run (`B5SRGIV`, `B5SREST` known); both runs give the same hash.
+- `BaldursGateAndSiegeOfDragonspearContentIs5e`: BG1's gnoll and Tazok and SoD's Korlasz and Caelar have the
+  numbers of the mod's `monsters-5e.csv` (HP, AC, THAC0, five saves); Khalid (BG1 companion) has 5e HP 13 and THAC0
+  18; SoD's `BDSW2H02` deals 2d6; Fireball (`SPWI304`) is 8d6 with a breath (DEX) save in every ability; `HPCLASS`
+  keeps EET's `FERALAN` row.
+- `SiegeOfDragonspearRunsTheModsBlocks`: a SoD game (`BD0120`, `BDBALDUR`) runs the mod's blocks.
+- `CampaignsFollowOneAnotherUnderTheMod`: BG1 → SoA (`AR0602` start again) → ToB (`BALDUR25`, expansion 5), where
+  the mod's block runs again; the 5e rules stay on; the same hash twice.
+
+An `.hall` built from the modded install with `make-bg2ee-hall.sh` (4.8 GB; 20 373 game files) passes `valhalla
+check` (server replay and rollback) in the lobby.
+
+### Before (analysis of the mod as it was)
 
 On a scratch copy of the EET install (archives hard-linked), with the mod as it is
 (`--force-install-list 5 0 10 20 30 40 50 60 70 90 100`, data generated `--engine gemrb` from BG2:EE):

@@ -24,12 +24,16 @@
 #include "../../core/GameScript/GameScript.h"
 #include "../../core/Interface.h"
 #include "../../core/Inventory.h"
+#include "../../core/Item.h"
 #include "../../core/Map.h"
+#include "../../core/Rules5e.h"
 #include "../../core/SaveGameIterator.h"
 #include "../../core/Scriptable/Actor.h"
 #include "../../core/SessionAssets.h"
 #include "../../core/SessionCharGen.h"
 #include "../../core/SessionLevelUp.h"
+#include "../../core/Spell.h"
+#include "../../core/Spellbook.h"
 #include "../../core/StateHash.h"
 #include "../../core/Streams/FileStream.h"
 #include "../../core/System/VFS.h"
@@ -38,6 +42,7 @@
 #include "../../sim/ValhallaServer.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdlib>
 #include <gtest/gtest.h>
 #include <random>
@@ -1742,6 +1747,188 @@ TEST_F(EetRealDataTest, CampaignsFollowOneAnother)
 		EXPECT_GE(game->Expansion, 5u);
 		Run(server, 60);
 		ASSERT_EQ(server.Phase(), SessionPhase::Playing);
+		hashes[replica] = server.StateHash();
+	}
+	EXPECT_EQ(hashes[0], hashes[1]);
+}
+// --- The whole saga under the 5e mod (EET + bg5e) --------------------------------------------------------
+// GEMRB_TEST_EET5E: an EET install with the bg5e mod's GemRB target installed, generated from EET's own files
+// (gamedata/ml/reinstall-eet.sh). Run on their own: --gtest_filter='Eet5eRealData*'. A Baldur's Gate game starts in
+// Candlekeep at level 1 with 5e hit points and saves; BG1's and SoD's creatures, items and spells carry the mod's
+// numbers (monsters-5e.csv, the patches of generated/); the mod's global blocks run in every campaign's world
+// script (BALDUR, BDBALDUR, BALDUR25) and the campaign transitions still work.
+
+class Eet5eRealDataTest : public EetRealDataTest {
+public:
+	static void SetUpTestSuite()
+	{
+		const char* game = std::getenv("GEMRB_TEST_EET5E");
+		if (!game || !*game || !FileExists(PathJoin(path_t(game), "EET", "EET.tp2")) ||
+		    !FileExists(PathJoin(path_t(game), "override", "5erules.2da"))) {
+			return;
+		}
+		Eet() = true;
+		StartEngine(game, "bg2ee", "Eet5eRealData");
+	}
+
+	void SetUp() override
+	{
+		if (!Engine()) {
+			GTEST_SKIP() << "set GEMRB_TEST_EET5E to an EET install with the bg5e mod (GemRB target) and run these tests "
+					"on their own (--gtest_filter='Eet5eRealData*')";
+		}
+	}
+
+	/** A creature file as the game loads it (override first): HP, engine AC, THAC0, saves death/wands/poly/breath/spell. */
+	using Numbers = std::array<int, 8>;
+
+	static Numbers Creature(const char* resref)
+	{
+		Numbers n {};
+		Actor* actor = gamedata->GetCreature(ResRef(resref));
+		EXPECT_NE(actor, nullptr) << resref;
+		if (!actor) return n;
+		n = { { int(actor->GetBase(IE_MAXHITPOINTS)), int(actor->GetBase(IE_ARMORCLASS)), int(actor->GetBase(IE_TOHIT)),
+			int(actor->GetBase(IE_SAVEVSDEATH)), int(actor->GetBase(IE_SAVEVSWANDS)), int(actor->GetBase(IE_SAVEVSPOLY)),
+			int(actor->GetBase(IE_SAVEVSBREATH)), int(actor->GetBase(IE_SAVEVSSPELL)) } };
+		delete actor;
+		return n;
+	}
+
+	/** The global script's short rest block ran (shortrest.baf, component 20). */
+	static void ExpectModBlocksRan(Game* game)
+	{
+		EXPECT_EQ(game->GetGlobal("B5SRGIV", 0), 1u);
+		const Actor* protagonist = game->FindPC(1);
+		ASSERT_NE(protagonist, nullptr);
+		EXPECT_TRUE(protagonist->spellbook.KnowSpell(ResRef("B5SREST")));
+	}
+};
+
+TEST_F(Eet5eRealDataTest, BaldursGateStartsAtLevelOneUnderThe5eRules)
+{
+	uint64_t hashes[2] = {};
+	for (int replica = 0; replica < 2; ++replica) {
+		Server server;
+		Game* game = StartCampaign(server, 2, Valhalla::SessionCampaign::BaldursGate, ResRef("BG1"));
+		ASSERT_NE(game, nullptr);
+		EXPECT_EQ(game->GetCurrentArea()->GetScriptRef(), ResRef("BG2600"));
+		EXPECT_EQ(core->GlobalScript, ResRef("BALDUR"));
+		// component 5's switches
+		const FifthEditionRules& rules = FifthEditionRules::Active();
+		EXPECT_TRUE(rules.saves);
+		EXPECT_EQ(rules.characterLevelCap, 20);
+		// the human mage and the dwarf fighter: level 1, the 5e hit die's maximum plus the CON modifier
+		const int dice[2] = { 6, 10 };
+		for (unsigned int slot : { 1u, 2u }) {
+			const Actor* pc = game->FindPC(slot);
+			ASSERT_NE(pc, nullptr);
+			EXPECT_EQ(pc->GetBase(IE_XP), 0u);
+			EXPECT_EQ(pc->GetBase(IE_LEVEL), 1u);
+			const int con = FifthEditionRules::AbilityModifier(int(pc->GetBase(IE_CON)));
+			// the creature keeps the die (HPWIZ/HPWAR's 6d1, 10d1); the engine adds the CON bonus (HPCONBON: the modifier)
+			EXPECT_EQ(int(pc->GetBase(IE_MAXHITPOINTS)), dice[slot - 1]) << "slot " << slot;
+			EXPECT_EQ(int(pc->GetStat(IE_MAXHITPOINTS)), std::max(1, dice[slot - 1] + con)) << "slot " << slot;
+			// 5e saves: the ability modifier, plus the proficiency bonus (+2) where the class has it (5eclass.2da)
+			const int wisdom = FifthEditionRules::AbilityModifier(int(pc->GetStat(IE_WIS)));
+			const int constitution = FifthEditionRules::AbilityModifier(int(pc->GetStat(IE_CON)));
+			EXPECT_EQ(rules.SaveModifier(*pc, 0), wisdom + (slot == 1 ? 2 : 0)) << "slot " << slot << ": spell (WIS)";
+			EXPECT_EQ(rules.SaveModifier(*pc, 2), constitution + (slot == 2 ? 2 : 0)) << "slot " << slot << ": death (CON)";
+		}
+		// THAC0 from the proficiency bonus (THAC0.2DA): 20 - 2 at level 1, whatever the class
+		EXPECT_EQ(int(game->FindPC(1)->GetBase(IE_TOHIT)), 18);
+		EXPECT_EQ(int(game->FindPC(2)->GetBase(IE_TOHIT)), 18);
+		Run(server, 900);
+		ASSERT_EQ(server.Phase(), SessionPhase::Playing);
+		EXPECT_EQ(server.GetGame()->GetCurrentArea()->GetScriptRef(), ResRef("BG2600"));
+		ExpectModBlocksRan(game);
+		hashes[replica] = server.StateHash();
+	}
+	EXPECT_EQ(hashes[0], hashes[1]);
+}
+
+TEST_F(Eet5eRealDataTest, BaldursGateAndSiegeOfDragonspearContentIs5e)
+{
+	// monsters (component 80; the numbers are monsters-5e.csv's): BG1's gnoll (CR 1/4) and Tazok (CR 11), SoD's
+	// Korlasz (CR 6) and Caelar Argent (CR 13); HP, engine AC, THAC0, saves death/wands/poly/breath/spell
+	EXPECT_EQ(Creature("GNOLL"), (Numbers { { 15, 5, 16, 13, 15, 13, 15, 15 } }));
+	EXPECT_EQ(Creature("TAZOK"), (Numbers { { 206, 5, 17, 6, 15, 5, 10, 15 } }));
+	EXPECT_EQ(Creature("BDKORLAS"), (Numbers { { 46, 7, 14, 11, 8, 14, 11, 11 } }));
+	EXPECT_EQ(Creature("BDCAELAR"), (Numbers { { 182, 4, 16, 6, 10, 5, 11, 13 } }));
+	// a BG1 companion (component 30), not a monster: Khalid at level 1, d10 + CON 16's +3, THAC0 18, the flat saves
+	const Numbers khalid = Creature("KHALID");
+	EXPECT_EQ(khalid[0], 13);
+	EXPECT_EQ(khalid[2], 18);
+	EXPECT_EQ(khalid[7], 14);
+	// items (component 40): SoD's two-handed sword deals a greatsword's 2d6, SoD's leather armour has no 2e
+	// modifier against piercing
+	const Item* sword = gamedata->GetItem(ResRef("BDSW2H02"), true);
+	ASSERT_NE(sword, nullptr);
+	const ITMExtHeader* melee = sword->GetWeaponHeader(false);
+	ASSERT_NE(melee, nullptr);
+	EXPECT_EQ(int(melee->DiceThrown), 2);
+	EXPECT_EQ(int(melee->DiceSides), 6);
+	gamedata->FreeItem(sword, ResRef("BDSW2H02"), false);
+	// spells (component 100): Fireball, which BG1's and SoD's casters cast too, is 8d6 at every caster level,
+	// a DEX (breath) save for half
+	const Spell* fireball = gamedata->GetSpell(ResRef("SPWI304"), true);
+	ASSERT_NE(fireball, nullptr);
+	int damage = 0;
+	for (const SPLExtHeader& header : fireball->ext_headers) {
+		for (const Effect& fx : header.features) {
+			if (fx.Opcode != 12) continue; // damage
+			EXPECT_EQ(fx.DiceThrown, 8);
+			EXPECT_EQ(fx.DiceSides, 6);
+			EXPECT_EQ(fx.SavingThrowType & 0x1F, 2u);
+			++damage;
+		}
+	}
+	EXPECT_EQ(damage, int(fireball->ext_headers.size()));
+	gamedata->FreeSpell(fireball, ResRef("SPWI304"), false);
+	// the tables keep EET's own rows (HPCLASS's FERALAN, which BG2:EE lacks) besides the mod's changes
+	AutoTable hpclass = gamedata->LoadTable("hpclass");
+	ASSERT_TRUE(hpclass);
+	EXPECT_EQ(hpclass->QueryField("FERALAN", "TABLE"), "HPWAR");
+	EXPECT_EQ(hpclass->QueryField("DWARVEN_DEFENDER", "TABLE"), "HPWAR");
+}
+
+TEST_F(Eet5eRealDataTest, SiegeOfDragonspearRunsTheModsBlocks)
+{
+	Server server;
+	Game* game = StartCampaign(server, 3, Valhalla::SessionCampaign::SiegeOfDragonspear, ResRef("SOD"));
+	ASSERT_NE(game, nullptr);
+	EXPECT_EQ(game->GetCurrentArea()->GetScriptRef(), ResRef("BD0120"));
+	EXPECT_EQ(core->GlobalScript, ResRef("BDBALDUR"));
+	Run(server, 900);
+	ASSERT_EQ(server.Phase(), SessionPhase::Playing);
+	ExpectModBlocksRan(game);
+}
+
+TEST_F(Eet5eRealDataTest, CampaignsFollowOneAnotherUnderTheMod)
+{
+	uint64_t hashes[2] = {};
+	for (int replica = 0; replica < 2; ++replica) {
+		Server server;
+		Game* game = StartCampaign(server, 2, Valhalla::SessionCampaign::BaldursGate, ResRef("BG1"));
+		ASSERT_NE(game, nullptr);
+		Run(server, 30);
+		MoveTo(server, "SoA");
+		EXPECT_EQ(game->CurrentCampaign, ResRef("SOA"));
+		EXPECT_EQ(core->GlobalScript, ResRef("BALDUR"));
+		AutoTable start = gamedata->LoadTable("startare");
+		ASSERT_TRUE(start);
+		EXPECT_EQ(start->QueryField("START_AREA", "VALUE"), "AR0602");
+		MoveTo(server, "ToB");
+		EXPECT_EQ(game->CurrentCampaign, ResRef("TOB"));
+		EXPECT_EQ(core->GlobalScript, ResRef("BALDUR25"));
+		EXPECT_GE(game->Expansion, 5u);
+		// ToB's world script has the mod's blocks too: the short rest block runs again once its flag is cleared
+		game->locals[ieVariable("B5SRGIV")] = 0;
+		Run(server, 60);
+		ASSERT_EQ(server.Phase(), SessionPhase::Playing);
+		ExpectModBlocksRan(game);
+		// the 5e rules stay on through the transitions
+		EXPECT_TRUE(FifthEditionRules::Active().saves);
 		hashes[replica] = server.StateHash();
 	}
 	EXPECT_EQ(hashes[0], hashes[1]);
