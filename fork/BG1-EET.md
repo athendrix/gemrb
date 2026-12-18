@@ -97,7 +97,13 @@ On BG:EE with SoD merged the table has only the `SOD` row; there the default nam
   campaign's (EET's BG1 class and race texts, ...).
 
 **Valhalla:** `make-bg2ee-hall.sh` takes an EET install (it gives `override/` to the converter as well and
-names the file `eet-new.hall`); everything else is BG2:EE's path (fork/VALHALLA.md, "A real game").
+names the file `eet-new.hall`; it refuses EET without EET_end); everything else is BG2:EE's path
+(fork/VALHALLA.md, "A real game"). The converter accepts EET's `engine.lua` ("Baldur's Gate - Enhanced Edition
+Trilogy"); its KEY check (BG2's `AR0602` and `BALDUR25`) is unchanged. Measured on the user's EET: the
+converter takes 15 394 input files and writes 15 359 game files (421.5 MiB), `data/` goes on top as a layer
+(4.1 GB), the `.hall` is 4.81 GB and takes about a minute to build. `valhalla check` PASSes (server replay
+and rollback) on the lobby hall (`eet-new.hall`) and on one started from a BG1 save made headless in
+Candlekeep (`gemrb-sim --campaign BG1 --save`): server tick 0.58 ms, server memory 238 MiB, snapshot 1.3 ms.
 
 ## Tests and evidence
 
@@ -136,8 +142,32 @@ In rough order of need:
 3. `SAVE_DIR` per campaign and the "Active Campaign" ini setting: not done (one save folder).
 4. `SetCutSceneBreakable` and other EE-only actions EET's scripts use, as a longer headless run reports them.
 5. Black Pits (`BP1`, `BP2`) and the tutorial: not offered.
-6. The 5e mod on EET: its GemRB target component accepts only BG2:EE (`GAME_IS bg2ee`); see the mod's
-   analysis.
+6. The 5e mod on EET: below.
+
+## The 5e mod on EET (analysis, 2026-12-18)
+
+On a scratch copy of the EET install (archives hard-linked), with the mod as it is
+(`--force-install-list 5 0 10 20 30 40 50 60 70 90 100`, data generated `--engine gemrb` from BG2:EE):
+
+- Component 5 (GemRB target) refuses EET (`REQUIRE_PREDICATE GAME_IS ~bg2ee~`), so every other component then
+  fails its engine check (the generated data is GemRB's). Nothing installs.
+- With only that predicate widened to `~bg2ee eet~` (in the scratch copy), **all twelve components install**
+  (5, 0, 10–70, 80, 90, 100), and `gemrb-sim` runs BG1, SoD and SoA new games on the result for 1500 ticks
+  without a crash. So the WeiDU side is close; the data is not:
+- **The mod copies whole files generated from vanilla BG2:EE**, which on EET overwrites what EET changed:
+  62 of the 113 generated 2DAs are EET-changed files (`XPLEVEL`, `HPCLASS`, `ALIGNMNT`, `ABCLASRQ`, `ABDCDSRQ`,
+  `ABDCSCRQ` and the 56 `K_*_*` kit-by-race tables), 186 of the 4474 monster CREs, 1 of 113 companion CREs
+  and 13 of 397 items (`SW1H01`, `BLUN02`, `PLAT08`...). EET_end alone patched 8206 CREs (dialogue renames such
+  as `IMOEN2_` → `IMOEN2J`), so a vanilla copy undoes them. On EET the generator has to read the EET install
+  (or the mod patch in place) instead.
+- **BG1 and SoD content is not covered**: EET has 3471 creatures (1526 of them SoD's `BD*`), 674 items
+  (452 SoD) and 353 spells (226 SoD) that BG2:EE does not; none get 5e numbers (monsters, weapons and armour,
+  spell dice and saves).
+- **Scripts**: the mod extends `BALDUR.bcs` only; SoD's world script is `BDBALDUR` and ToB's `BALDUR25`, so
+  the racial, refresh, short-rest, choices, basics and cantrip blocks do not run in a SoD-started game (or in
+  ToB).
+- Kits and classes: EET's `kitlist.2da` has the same 42 kits as BG2:EE's; BG1 has no kits or classes of its
+  own to add.
 
 ## The other routes (for the record)
 

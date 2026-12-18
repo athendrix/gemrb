@@ -220,6 +220,8 @@ saves now go ("Saves" below); `save_write` is not importable by servers.
 
 ## A real game (BG2:EE)
 
+(An EET install, the whole saga in BG2:EE, goes the same way: [BG1-EET.md](BG1-EET.md).)
+
 **Status:** the converter, the data layer and a session started from a save were run on a real BG2:EE
 install (GOG, patch 2.7.3, unmodded, 2338 files, 3.7 GB) and save; the user played a real save in netplay
 with the earlier bound ROM (0 desyncs). Mods as layers, saves inside a session and the converter's refusals are
