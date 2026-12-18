@@ -137,6 +137,13 @@ Consequences:
   declare `requirements.inputs = ["gamepad", "pointer", "keyboard", "touch"]` (SPEC §7.3): without `"keyboard"`
   the launcher turns the keys into pad input and `keys` reports no keyboard; `"touch"` hides a touch front end's
   on-screen pad. The pad keeps driving controller mode either way.
+- **Typing** (character and save names). Valhalla has no text input yet (request 11): the client makes the
+  text itself from `keys` while a text field has the focus (`FBVideo::InTextInput`): letters (Shift for
+  capitals), digits, punctuation of a US layout, space, Backspace and Enter, with key repeat
+  (`HostInputMapper::CharacterForUsage`). Other layouts type as a US keyboard would. A player without a keyboard
+  (pad, touch) gets **Random name** in chargen's name window (bg2 `GUICG5.py`) and the controller's letter
+  picker where the SDL front end has it. `gemrb-valhalla-client-host --type U:TEXT` types on the scripted
+  keyboard ('^' Backspace, '|' Enter), so a headless run proves it (session-two-seats.sh types a name).
 - **GUI scripts: CPython 3.13 for WASI**, built by `platforms/wasm/build-cpython.sh` as a static `libpython3.13.a`
   (upstream's wasm32-wasip1 configuration: no threads, no dynamic loading, its C modules built in) and linked into `client.wasm`. The
   scripts and a trimmed stdlib (`platforms/wasm/valhalla/stdlib.txt`, 66 modules as `.py`, 3.4 MB) are read from

@@ -17,7 +17,10 @@
 //   in lockstep: a record (view and events) for every update, the update's command back to the
 //   server, so several of these, one per seat, play one session together;
 // - it reports what a test checks: the presented frame's size, where the GUI sees the mouse, the
-//   open windows' frames against the screen, the game's viewport over time.
+//   open windows' frames against the screen, the game's viewport over time;
+// - --type U:TEXT: the seat's keyboard (SPEC §7.3, the 32-byte key set) types TEXT from update U on,
+//   one key down for an update and up for the next (Shift held for capitals, '^' is Backspace,
+//   '|' is Enter), as a keyboard player does: the client must turn the keys into text itself.
 
 #include "ie_stats.h"
 
@@ -38,6 +41,8 @@
 #include "Video/Video.h"
 
 #include <algorithm>
+#include <array>
+#include <cctype>
 #include <cerrno>
 #include <chrono>
 #include <clocale>
@@ -83,6 +88,11 @@ struct PythonAt {
 	std::string code;
 };
 
+struct TypeAt {
+	unsigned long update = 0;
+	std::string text;
+};
+
 struct ShotAt {
 	unsigned long update = 0;
 	std::string file;
@@ -118,6 +128,8 @@ struct Host {
 	bool hasPointer = false;
 	int32_t seat = 0; // the session seat this client plays (--seat)
 	PointerAt pointer;
+	std::array<uint8_t, 32> keys {}; // the key set keys() gives (USB HID usages, as SDL scancodes)
+	bool keyboard = false; // --type: the player has a keyboard
 	unsigned long commands = 0;
 	int liveFd = -1; // --live: the session server's socket
 	std::vector<uint8_t> command; // the update's command_send (latest wins), for --live
@@ -368,9 +380,10 @@ extern "C"
 		out[12] = uint8_t(std::floor((host.pointer.y - fy) * 256));
 		return 1;
 	}
-	int32_t vh_keys_raw(int32_t, void*)
+	int32_t vh_keys_raw(int32_t player, void* out32)
 	{
-		return 0;
+		memcpy(out32, host.keys.data(), host.keys.size());
+		return player == 0 && host.keyboard ? 1 : 0;
 	}
 	int32_t vh_touches_raw(void*, int32_t)
 	{
@@ -458,6 +471,20 @@ extern "C"
 	}
 }
 
+// --type: a character's key (USB HID usage): letters, digits, space, '^' Backspace, '|' Enter; 0 for others
+static int UsageOf(char c)
+{
+	if (c >= 'a' && c <= 'z') return 4 + (c - 'a');
+	if (c >= 'A' && c <= 'Z') return 4 + (c - 'A');
+	if (c >= '1' && c <= '9') return 30 + (c - '1');
+	if (c == '0') return 39;
+	if (c == ' ') return 44;
+	if (c == '^') return 42;
+	if (c == '|') return 40;
+	if (c == '-') return 45;
+	return 0;
+}
+
 int main(int argc, char* argv[])
 {
 	setlocale(LC_ALL, "C");
@@ -468,6 +495,7 @@ int main(int argc, char* argv[])
 	std::vector<PointerAt> pointers;
 	std::vector<unsigned long> viewportAt;
 	std::vector<PythonAt> pythons;
+	std::vector<TypeAt> typing;
 	std::vector<ShotAt> shots;
 	bool reportParty = false;
 	unsigned long rendersPerUpdate = 4;
@@ -508,6 +536,13 @@ int main(int argc, char* argv[])
 			const size_t colon = v.find(':');
 			ok = colon != std::string::npos;
 			if (ok) pythons.push_back({ std::strtoul(v.c_str(), nullptr, 10), v.substr(colon + 1) });
+		} else if (arg == "--type" && hasValue) {
+			// U:TEXT: typed on the keyboard from update U on, a key per two updates
+			const std::string v = argv[++i];
+			const size_t colon = v.find(':');
+			ok = colon != std::string::npos;
+			if (ok) typing.push_back({ std::strtoul(v.c_str(), nullptr, 10), v.substr(colon + 1) });
+			host.keyboard = true;
 		} else if (arg == "--shot-at" && hasValue) {
 			// U:FILE.ppm: the frame presented after update U's renders
 			const std::string v = argv[++i];
@@ -544,7 +579,8 @@ int main(int argc, char* argv[])
 			fprintf(stderr, "usage: gemrb-valhalla-client-host --rom DIR (--views FILE | --live SOCKET) [--display WxH] [--resize-at R:WxH]\n"
 					"  [--pointer U:X,Y[,BUTTONS]]... [--viewport-at U]... [--renders-per-update N] [--updates N]\n"
 					"  [--python U:CODE]... [--shot-at U:FILE.ppm]... [--report-party]\n"
-					"  [--report-windows] [--bench] [--shot FILE.ppm] [--seat N] [--pick-file KIND:PATH]...\n");
+					"  [--report-windows] [--bench] [--shot FILE.ppm] [--seat N] [--pick-file KIND:PATH]...\n"
+					"  [--type U:TEXT]...\n");
 			return 2;
 		}
 	}
@@ -606,6 +642,15 @@ int main(int argc, char* argv[])
 				host.pointer = p;
 				host.hasPointer = true;
 			}
+		}
+		host.keys.fill(0);
+		for (const TypeAt& t : typing) {
+			// a key down on even updates after U, up on odd ones
+			if (u < t.update || (u - t.update) % 2 != 0 || (u - t.update) / 2 >= t.text.size()) continue;
+			const int usage = UsageOf(t.text[(u - t.update) / 2]);
+			if (usage <= 0) continue;
+			host.keys[size_t(usage) / 8] |= uint8_t(1u << (usage % 8));
+			if (std::isupper(static_cast<unsigned char>(t.text[(u - t.update) / 2]))) host.keys[225 / 8] |= uint8_t(1u << (225 % 8)); // left Shift
 		}
 		valhalla_update();
 		for (const PythonAt& p : pythons) {
