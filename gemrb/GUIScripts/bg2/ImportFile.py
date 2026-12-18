@@ -95,6 +95,7 @@ def SessionImport (FileName, Slot):
 	GemRB.SetToken ("SmallPortrait", Found["SmallPortrait"])
 	GemRB.SetToken ("LargePortrait", Found["LargePortrait"])
 	GemRB.SetVar ("ImportedChar", 1)
+	GemRB.SetVar ("ImportPortraitChosen", 0) # CharGenCommon.NextPress: no portrait yet, choose one
 	if ImportWindow:
 		ImportWindow.Close ()
 	# where chargen goes after the abilities (GUICG4.NextPress)
