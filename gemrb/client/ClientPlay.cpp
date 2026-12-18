@@ -253,8 +253,15 @@ void ClientPlay::Frame(Game* game, tick_t now)
 		if (wasInDialogue && !inDialogue) ++dialoguesClosed;
 		wasInDialogue = inDialogue;
 		if (options.check) {
+			// a tick's events come in their own message right after its view: a frame can hold the
+			// view without them (most often the last tick, as the server exits), so a disagreement
+			// counts only once a later view has come and it is still there
 			const std::string why = CheckDialogue();
-			if (!why.empty()) {
+			if (why.empty()) {
+				dialogueMismatchAt = 0;
+			} else if (!dialogueMismatchAt) {
+				dialogueMismatchAt = world.Views();
+			} else if (world.Views() >= dialogueMismatchAt + 2) {
 				Fail("tick " + std::to_string(world.Latest().tick) + ": " + why);
 				return;
 			}

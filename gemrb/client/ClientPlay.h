@@ -84,6 +84,7 @@ private:
 	std::vector<uint32_t> frameTimes;
 	bool talked = false;
 	bool wasInDialogue = false;
+	uint64_t dialogueMismatchAt = 0; // world.Views() when CheckDialogue first disagreed (0: it agrees)
 	uint32_t answeredSerial = 0;
 	size_t dialogueChoices = 0;
 	size_t dialoguesClosed = 0;
