@@ -7,6 +7,7 @@
 #include "ie_stats.h"
 
 #include "CacheDir.h"
+#include "Campaign.h"
 #include "CharAnimations.h"
 #include "Command.h"
 #include "CommandVerbs.h"
@@ -790,24 +791,25 @@ static PyObject* GemRB_GetSessionInfo(PyObject* /*self*/, PyObject* /*args*/)
 PyDoc_STRVAR(GemRB_SessionNewGame__doc,
 	     "===== SessionNewGame =====\n\
 \n\
-**Prototype:** GemRB.SessionNewGame (tob)\n\
+**Prototype:** GemRB.SessionNewGame (campaign)\n\
 \n\
-**Description:** The host asks its session's server for a new game (a \n\
-Shadows of Amn one, or with tob a Throne of Bhaal one); every seat then \n\
-creates its character.\n\
+**Description:** The host asks its session's server for a new game of a \n\
+campaign; every seat then creates its character.\n\
 \n\
 **Parameters:**\n\
-  * tob - 1 for Throne of Bhaal\n\
+  * campaign - 0 Shadows of Amn, 1 Throne of Bhaal, 2 Baldur's Gate, \n\
+    3 Siege of Dragonspear (the last two on EET or BG:EE)\n\
 \n\
 **Return value:** N/A");
 
 static PyObject* GemRB_SessionNewGame(PyObject* /*self*/, PyObject* args)
 {
-	int tob = 0;
+	int campaign = 0;
 	const char* options = nullptr;
-	PARSE_ARGS(args, "i|s", &tob, &options);
+	PARSE_ARGS(args, "i|s", &campaign, &options);
+	if (campaign < 0 || campaign > 3) return RuntimeError("unknown campaign");
 	Command cmd(CommandVerb::NewGame);
-	cmd.ints[0] = tob ? 1 : 0;
+	cmd.ints[0] = campaign;
 	// the host's 5e game options, as GetGameOptions5e's text
 	if (options) {
 		cmd.text = options;
@@ -2705,6 +2707,76 @@ static PyObject* GemRB_SetMasterScript(PyObject* /*self*/, PyObject* args)
 	core->WorldMapName[1] = ResRefFromPy(worldmap2);
 	core->UpdateMasterScript();
 	Py_RETURN_NONE;
+}
+
+PyDoc_STRVAR(GemRB_GetCampaigns__doc,
+	     "===== GetCampaigns =====\n\
+\n\
+**Prototype:** GemRB.GetCampaigns ()\n\
+\n\
+**Description:** The campaigns of the game's campaign.2da (an EET install: \n\
+SOA, TOB, BG1, SOD, BP1, BP2, TUT; BG:EE with Siege of Dragonspear: SOD), in \n\
+the table's order; none for the vanilla BG2:EE.\n\
+\n\
+**Return value:** a tuple of names\n\
+\n\
+**See also:** [SelectCampaign](SelectCampaign.md)\n\
+");
+
+static PyObject* GemRB_GetCampaigns(PyObject* /*self*/, PyObject* /*args*/)
+{
+	const std::vector<Campaign::Row> rows = Campaign::Rows();
+	PyObject* tuple = PyTuple_New(Py_ssize_t(rows.size()));
+	for (size_t i = 0; i < rows.size(); ++i) {
+		PyTuple_SetItem(tuple, Py_ssize_t(i), PyString_FromResRef(rows[i].name));
+	}
+	return tuple;
+}
+
+PyDoc_STRVAR(GemRB_GetCampaign__doc,
+	     "===== GetCampaign =====\n\
+\n\
+**Prototype:** GemRB.GetCampaign ()\n\
+\n\
+**Description:** The campaign of campaign.2da selected for the new game, or \n\
+the loaded game's; '' when none is.\n\
+\n\
+**Return value:** a name (BG1, SOD, SOA, TOB...) or ''\n\
+\n\
+**See also:** [SelectCampaign](SelectCampaign.md)\n\
+");
+
+static PyObject* GemRB_GetCampaign(PyObject* /*self*/, PyObject* /*args*/)
+{
+	return PyString_FromResRef(core->SelectedCampaign());
+}
+
+PyDoc_STRVAR(GemRB_SelectCampaign__doc,
+	     "===== SelectCampaign =====\n\
+\n\
+**Prototype:** GemRB.SelectCampaign (name)\n\
+\n\
+**Description:** Chooses the campaign of campaign.2da a new game starts \n\
+(after SetMasterScript): its tables replace the default ones (EET's BG1: \n\
+BGSTARTA for STARTARE...), its world script and world map are the game's. An \n\
+empty name selects none (the default tables).\n\
+\n\
+**Parameters:**\n\
+  * name - the campaign (BG1, SOD, SOA, TOB), or ''\n\
+\n\
+**Return value:** whether the game has the campaign\n\
+\n\
+**See also:** [GetCampaigns](GetCampaigns.md), [SetMasterScript](SetMasterScript.md)\n\
+");
+
+static PyObject* GemRB_SelectCampaign(PyObject* /*self*/, PyObject* args)
+{
+	PyObject* name = nullptr;
+	PARSE_ARGS(args, "O", &name);
+	const ResRef campaign = ResRefFromPy(name);
+	const bool ok = core->SelectCampaign(campaign, true);
+	if (ok) core->UpdateMasterScript();
+	return PyBool_FromLong(ok);
 }
 
 PyDoc_STRVAR(GemRB_Window_ShowModal__doc,
@@ -14009,6 +14081,9 @@ static PyMethodDef GemRBMethods[] = {
 	METHOD(SetMapRegion, METH_VARARGS),
 	METHOD(SetMapnote, METH_VARARGS),
 	METHOD(SetMasterScript, METH_VARARGS),
+	METHOD(GetCampaign, METH_NOARGS),
+	METHOD(GetCampaigns, METH_NOARGS),
+	METHOD(SelectCampaign, METH_VARARGS),
 	METHOD(SetMazeData, METH_VARARGS),
 	METHOD(SetMazeEntry, METH_VARARGS),
 	METHOD(SetMemorizableSpellsCount, METH_VARARGS),

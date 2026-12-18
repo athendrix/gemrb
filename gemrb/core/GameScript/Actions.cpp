@@ -830,10 +830,12 @@ void GameScript::SetCursorState(Scriptable* /*Sender*/, Holder<Action> parameter
 
 	Game* game = core->GetGame();
 	game->SetControlStatus(CS_HIDEGUI, active ? BitOp::OR : BitOp::NAND);
+	WindowManager* wm = core->GetWindowManager();
+	if (!wm) return; // headless (the session's server): no cursor
 	if (active) {
-		core->GetWindowManager()->SetCursorFeedback(WindowManager::MOUSE_NONE);
+		wm->SetCursorFeedback(WindowManager::MOUSE_NONE);
 	} else {
-		core->GetWindowManager()->SetCursorFeedback(WindowManager::CursorFeedback(core->config.MouseFeedback));
+		wm->SetCursorFeedback(WindowManager::CursorFeedback(core->config.MouseFeedback));
 	}
 }
 
@@ -5714,7 +5716,7 @@ void GameScript::SetDialogueRange(Scriptable* Sender, Holder<Action> parameters)
 void GameScript::SetGlobalTint(Scriptable* /*Sender*/, Holder<Action> parameters)
 {
 	Color c(parameters->int0Parameter, parameters->int1Parameter, parameters->int2Parameter, 0xff);
-	core->GetWindowManager()->FadeColor = c;
+	if (WindowManager* wm = core->GetWindowManager()) wm->FadeColor = c; // none headless
 }
 
 void GameScript::SetArmourLevel(Scriptable* Sender, Holder<Action> parameters)
@@ -7911,6 +7913,7 @@ void GameScript::SetZoomViewport(Scriptable* /*Sender*/, Holder<Action> paramete
 	GameControl* gc = core->GetGameControl();
 	assert(gc);
 	const WindowManager* wm = core->GetWindowManager();
+	if (!wm) return; // headless: no viewport (a view setting, not simulation state)
 	int gcWidth = wm->GetGameWindow()->Frame().w;
 	int newWidth = parameters->pointParameter.x;
 	int bestScale = -1;

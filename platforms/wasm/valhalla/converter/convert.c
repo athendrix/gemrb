@@ -480,13 +480,15 @@ static char* EngineName(const char* rel, uint64_t size)
 	return found;
 }
 
+/** engine.lua's engine_name names BG2:EE, or EET ("Baldur's Gate - Enhanced Edition Trilogy", which is BG2:EE with
+ * BG1 and SoD imported; the KEY check below still wants BG2's AR0602 and BALDUR25). */
 static int MentionsBG2(const char* name)
 {
 	char* lower = CheckedAlloc(strlen(name) + 1);
 	strcpy(lower, name);
 	LowerAscii(lower);
 	int yes = strstr(lower, "baldur's gate ii") || strstr(lower, "baldur's gate 2") || strstr(lower, "baldurs gate ii") ||
-		strstr(lower, "bg2");
+		strstr(lower, "bg2") || strstr(lower, "enhanced edition trilogy");
 	free(lower);
 	return yes;
 }

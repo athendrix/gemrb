@@ -59,6 +59,10 @@ namespace Campaign {
 		const TableMgr::index_t columns = table->GetColNamesCount();
 		const TableMgr::index_t worldScript = table->GetColumnIndex("WORLDSCRIPT");
 		const TableMgr::index_t worldMap = table->GetColumnIndex("WORLDMAP");
+		// the default names: on BG2:EE (EET) the first row is the game's own campaign (SOA), its
+		// values are the defaults; BG:EE's table has only SoD's row (BG1 itself has none), so
+		// there the defaults are the columns' names (STARTARE, INTERDIA, CLASTEXT...)
+		const bool firstIsDefault = table->GetRowName(0).size() <= 8 && ResRef(table->GetRowName(0)) == ResRef("SOA");
 		for (TableMgr::index_t r = 0; r < table->GetRowCount(); ++r) {
 			Row row;
 			const std::string& rowName = table->GetRowName(r);
@@ -78,7 +82,7 @@ namespace Campaign {
 					if (!ResourceName(value)) continue;
 					// the default name: the first row's (the default campaign), else the column's
 					const std::string& first = table->QueryField(0, c);
-					const std::string key = ResourceName(first) ? first : column;
+					const std::string key = firstIsDefault && ResourceName(first) ? first : column;
 					if (key.size() > 8 || ResRef(key) == ResRef(value)) continue;
 					row.tables.emplace_back(ResRef(key), ResRef(value));
 				}

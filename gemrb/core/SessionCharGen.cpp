@@ -1456,6 +1456,95 @@ namespace SessionCharGen {
 		FixInnates(steps, c);
 	}
 
+	bool GameExpansion(Game& game)
+	{
+		const ieDword version = game.Expansion;
+		if (version < 3) game.SetReputation(100);
+		if (!gamedata->Exists(ResRef("worldm25"), IE_WMP_CLASS_ID, true)) return false;
+		auto& vars = core->GetDictionary();
+		if (version < 5 && vars.Get("PlayMode", 0) == 0 && vars.Get("oldgame", 0)) {
+			// old single-player SoA: upgraded to SoA with ToB's areas
+			game.SetExpansion(4);
+			if (game.Expansion == version) return false;
+			std::string why;
+			if (!AddNewArea(ResRef("xnewarea"), &why)) Log(WARNING, "SessionCharGen", "xnewarea: {}", why);
+			return true;
+		}
+		game.SetExpansion(5);
+		if (game.Expansion == version) return false;
+		if (core->SelectedCampaign().IsEmpty()) {
+			// GemRB.SetMasterScript ("BALDUR25", "WORLDM25"); EET's MoveToCampaign has set the campaign's
+			core->GlobalScript = ResRef("BALDUR25");
+			core->WorldMapName[0] = ResRef("WORLDM25");
+			core->UpdateMasterScript();
+		}
+		const ieDword host = game.GetCommandQueue().hostSeat;
+		for (const char* name : { "INTOB", "HADELLESIMEDREAM1", "HADELLESIMEDREAM2", "HADIMOENDREAM1", "HADSLAYERDREAM", "HADJONDREAM1", "HADJONDREAM2" }) {
+			Command cmd(CommandVerb::SetVariable);
+			cmd.seat = host;
+			cmd.tick = game.RealTime;
+			cmd.text = fmt::format("GLOBAL:{}", name);
+			cmd.ints[0] = 1;
+			ApplyCommand(game, cmd);
+		}
+		Table pdialog("pdialog");
+		Table clskills("clskills");
+		for (int i = game.GetPartySize(false); i-- > 0;) {
+			Actor* pc = game.GetPC(size_t(i), false);
+			if (!pc) continue;
+			Steps steps(game, *pc);
+			std::string name = pc->GetScriptName().c_str();
+			std::transform(name.begin(), name.end(), name.begin(), [](unsigned char ch) { return char(std::toupper(ch)); });
+			if (name != "NONE") {
+				// a joinable NPC: ToB's override script and dialogue
+				if (pdialog && pdialog.HasRow(name)) {
+					const std::string script = pdialog.Get(name, "25OVERRIDE_SCRIPT_FILE");
+					const std::string dialog = pdialog.Get(name, "25JOIN_DIALOG_FILE");
+					if (!IsStar(script) && script.size() <= 8) pc->SetScript(ResRef(script), SCR_OVERRIDE);
+					if (!IsStar(dialog) && dialog.size() <= 8) pc->SetDialog(ResRef(dialog));
+				}
+				if (name == "YOSHIMO" || name == "IMOEN") {
+					// Game.RemoveYoshimo/RemoveImoen: they give their gear to the party, then leave (each
+					// action goes in front: the order is the GUI's, reversed when they run)
+					steps.Execute("ApplySpellRES(\"destself\",myself)");
+					steps.Execute("GivePartyAllEquipment()");
+				} else if (name == "EDWIN") {
+					steps.ApplySpell(ResRef("SPIN661"));
+				} else if (name == "ANOMEN" && pc->GetBase(IE_ALIGNMENT) == 0x12) {
+					steps.ApplySpell(ResRef("SPIN678"));
+				}
+				continue;
+			}
+			// Game.FixProtagonist for a character coming from SoA (oldgame)
+			const Character c = CharacterOf(*pc);
+			const long xp = long(pc->GetBase(IE_XP));
+			const std::string className = c.className == "BARBARIAN" ? "FIGHTER" : c.className;
+			const long xp2 = clskills && clskills.HasRow(className) ? clskills.Int(className, "STARTXP2") : 0;
+			std::vector<int> slots = EmptySlots(*pc, -1);
+			if (!slots.empty()) {
+				CreateItem(*pc, ResRef("AMUL27"), slots[0], 1);
+				steps.ItemFlag(slots[0], IE_INV_ITEM_IDENTIFIED);
+			}
+			if (xp <= xp2) {
+				steps.Stat(IE_XP, xp2);
+				Command given(CommandVerb::SetVariable);
+				given.seat = host;
+				given.tick = game.RealTime;
+				given.text = "GLOBAL:XPGIVEN";
+				given.ints[0] = int32_t(xp2 - xp);
+				ApplyCommand(game, given);
+				slots = EmptySlots(*pc, -1);
+				if (!slots.empty()) {
+					CreateItem(*pc, ResRef("BAG19"), slots[0], 1);
+					steps.ItemFlag(slots[0], IE_INV_ITEM_IDENTIFIED);
+				}
+			}
+			FixInnates(steps, c);
+			game.SelectActor(pc, true, SELECT_REPLACE);
+		}
+		return true;
+	}
+
 	bool AddNewArea(const ResRef& name, std::string* why)
 	{
 		AutoTable newarea = gamedata->LoadTable(name);
@@ -1567,8 +1656,11 @@ namespace SessionCharGen {
 				}
 			} else if (version < 5) {
 				game.SetExpansion(5);
-				core->GlobalScript = ResRef("BALDUR25");
-				core->WorldMapName[0] = ResRef("WORLDM25");
+				if (core->SelectedCampaign().IsEmpty()) {
+					// EET's TOB row has set its own world map (WORLDMAP, which holds ToB's areas)
+					core->GlobalScript = ResRef("BALDUR25");
+					core->WorldMapName[0] = ResRef("WORLDM25");
+				}
 				for (const char* name : { "INTOB", "HADELLESIMEDREAM1", "HADELLESIMEDREAM2", "HADIMOENDREAM1", "HADSLAYERDREAM", "HADJONDREAM1", "HADJONDREAM2" }) {
 					// GemRB.SetGlobal (name, "GLOBAL", 1)
 					Command cmd(CommandVerb::SetVariable);

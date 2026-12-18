@@ -1,119 +1,176 @@
-# Baldur's Gate 1 on the fork: EET and the other routes
+# Baldur's Gate 1 on the fork: EET
 
-The goal: one game holding BG1, Shadows of Amn and Throne of Bhaal, under the 5e rules, played co-op
-through one Valhalla `.hall`. This page records what was found (2026-12-18), what the fork does now
-and the plan.
+The goal: one game holding BG1, Siege of Dragonspear, Shadows of Amn and Throne of Bhaal, under the 5e
+rules, played co-op through one Valhalla `.hall`. The route is **EET** (Gibberlings3's Enhanced Edition
+Trilogy) on a copy of BG2:EE. This page records the data, how the install was made, what the fork does
+with it and what is missing.
 
 ## The data
 
-- **The user's BG1**: Baldur's Gate: Enhanced Edition **2.7.3.0** (GOG, 64-bit, `goggame-1207666353`),
-  English plus the usual EE languages. **No Siege of Dragonspear**: no `sod-dlc.zip`, no `movies/sodcin*.wbm`,
-  no `BD*` areas. `data/BDTP_DLC.BIF` is only the base game's SoD teaser content.
-- **The user's BG2**: BG2:EE 2.7.3.0 (GOG), the same patch level, as EET wants.
-- Both ship `campaign.2da` with columns but **no rows** (the EE Lua start screens add the campaigns).
+- **The user's BG1**: Baldur's Gate: Enhanced Edition **2.7.3.0** (GOG, 64-bit, `goggame-1207666353`)
+  **with Siege of Dragonspear** (GOG DLC `goggame-1459335293`, as `dlc/sod-dlc.zip`, 1.93 GB). It came as one
+  7z (4.28 GB, 2357 files, 5.27 GB unpacked): `7z t` is clean, `unzip -t` of `sod-dlc.zip` is clean, and
+  every BG:EE file is byte-identical to the earlier SoD-less copy (same `chitin.key`, same `data/`). Only
+  `Baldur.exe` is there (no native Linux binary), which may be why it did not start under Wine on the
+  user's machine; nothing in the files is missing or damaged. GemRB runs it as it is.
+- **The user's BG2**: BG2:EE 2.7.3.0 (GOG), the same patch level, as EET wants; never modified (EET goes on a
+  copy).
+- Both ship `campaign.2da`; BG2:EE's has columns but no rows, BG:EE's (once SoD is merged) one row, `SOD`.
 
-## The routes
+## The install (2026-12-18)
 
-### (a) EET on a copy of BG2:EE (preferred, blocked)
+Tools: WeiDU 25100 (64-bit, Linux), `unzip`. Everything ran with `--use-lang en_US`, non-interactively; the
+logs are kept next to the game data (`gamedata/eet-logs/`), not in a repository.
 
-EET (Gibberlings3/EET, cloned from GitHub without trouble: no network host was blocked) imports every
-BG:EE resource into BG2:EE, renames the clashing ones (BG1's `AR2600` Candlekeep becomes `BG2600`), merges
-the world maps, journals and chapters, and adds `campaign.2da` rows (`BG1`, `SOD`, `SOA`, `TOB`, `BP1`, `BP2`,
-`TUT`) whose tables give each campaign its own start, party, banter and dialogue tables.
+1. **The SoD DLC merged into BG:EE** (GOG and Steam ship SoD as a zip the EE engine mounts; WeiDU and EET
+   need it as ordinary files): Argent77's **DLC Merger v2.1** (`Argent77/A7-DlcMerger`, a WeiDU mod; on Linux
+   it uses the system `unzip`), component 1 "Merge Siege of Dragonspear DLC" with the language fix. It
+   unzips the DLC (its BIFs into `sod-dlc/`, `movies/sodcin*.wbm`, music, `lang/`, `override/`), merges the
+   DLC's `mod.key` into `chitin.key` (the original kept as `chitin.original`) and renames the zip
+   `sod-dlc.disabled`. This is the step EET's readme asks for on GOG/Steam (there is no separate "pre-EET"
+   component in EET v15; DLC Merger is it). `movies/sodcin05.wbm` now exists, which is how EET recognises
+   BG:EE + SoD.
+2. **EET v15.0** (`Gibberlings3/EET`, the latest release tag) on `gamedata/eet`, a copy of BG2:EE without its
+   stray `gemrb_path.txt`: `setup-EET --force-install 0 --args-list p <BG:EE folder>` (16 minutes: it imports
+   every BG:EE and SoD resource, renames the clashing ones, merges the world maps, journals and dialogues and
+   biffs it all into `data/eet*.bif`), then `setup-EET_end` (the last mod; 18 minutes). No errors. The result:
+   `data/` 4.1 GB (280 BIFs), `override/` 121 MB (13 136 files), `dialog.tlk` with 271 484 strings,
+   `override/EET.flag`.
 
-**EET requires BG:EE with Siege of Dragonspear.** It is not optional:
+## The campaigns (`campaign.2da`)
 
-- `EET/lib/bgee_dir.tph` accepts a BG:EE folder only if `movies/sodcin05.wbm` exists (the GOG/Steam SoD
-  also needs Argent77's DLC Merger first);
-- the importer patches SoD resources by name without `IF_EXISTS` (about 990 references to `BD*` files, e.g.
-  `COPY_EXISTING ~BDBALDUR.BCS~` in `lib/bg1_BCS.tph`, `sodmap.wmp`), so faking the marker would only move
-  the failure into the middle of a long install.
+EET's table has a row per campaign; each row's cells name the tables that replace the default ones (the
+first row, `SOA`, holds the defaults), its world script and world map:
 
-So EET cannot be installed from this BG:EE. Everything else it needs is here: WeiDU 25100 (EET wants a
-64-bit WeiDU ≥ 251 on a case-sensitive file system), a clean BG2:EE 2.7.3.0 to copy (without its stray
-`gemrb_path.txt`), and the disk (EET wants 4.8 GB free during the install, 2.65 GB after). EET plays SoD
-between BG1 and SoA (its end-of-BG1 transition goes to Korlasz' tomb); skipping SoD would be a tweak on top.
+| row | world script | world map | start (`STARTARE` alias) | notes |
+|---|---|---|---|---|
+| `SOA` | `BALDUR` | `WORLDMAP` | `STARTARE` (AR0602) | the defaults |
+| `TOB` | `BALDUR25` | `WORLDMAP` | `25STARTA` | EET's one world map holds ToB's areas: no `WORLDM25` |
+| `BG1` | `BALDUR` | `WORLDMAP` | `BGSTARTA` (BG2600, Candlekeep, 0 XP) | BG1 **and** SoD: EET plays SoD inside this campaign |
+| `SOD` | `BDBALDUR` | `BGMAP` | `SODSTRTA` (BD0120, Korlasz' tomb, 64 000 XP) | a new game started at SoD |
+| `BP1`, `BP2`, `TUT` | | | | Black Pits and the tutorial: not offered |
 
-### (b) Our own merge (BGT/EET-like)
+EET's own chain: BG1 (with SoD) ends in `K#TELBGT`, whose last actions are `StartMovie("INTRO15F")
+MoveToCampaign("SoA")`; SoA's end has `MoveToCampaign("ToB")` in place of `MoveToExpansion()`.
 
-Re-doing what EET does: renaming clashing resources, rewriting every script, dialogue and area that names
-them, merging world maps, journals, chapters, NPC continuity. EET is years of work by several people;
-redoing it is not sensible. **Not recommended.**
+On BG:EE with SoD merged the table has only the `SOD` row; there the default names are the columns'
+(`STARTARE`, `INTERDIA`, `CLASTEXT`...), so `SOD` replaces `STARTARE` with `SODSTRTA` and so on.
 
-### (c) Chained campaigns: BG1 as its own game, then BG2 (works now)
+## What the fork does
 
-GemRB runs BG:EE as a game of its own (`GameType bgee`) on the same fork, simulation and 5e rules code.
-The trilogy then is two games in sequence, as the original BG1→BG2 import was: play BG1 on the BG:EE data;
-at its end the party (characters, items, chosen globals) is exported and a SoA game is started with it.
-For Valhalla both games' data go into the `.hall`, and the session server switches game data at the
-transition.
+**Natively and headless** (`gemrb-sim`, the session server, the tests):
 
-What it costs: the end-of-BG1 transition (export the party, start SoA with it: the session already imports
-characters, `ImportFile`), carrying BG1's choices that SoA reads (EET's continuity is richer: NPC states,
-journal), a second set of 5e mod tables for BG:EE (the mod's GemRB target accepts only BG2:EE today), and two
-games' data in the `.hall` (about 3.2 GB more). It needs no SoD.
+- `core/Campaign.*`: the rows; a row's tables replace the default ones (`GameData::LoadTable` aliases).
+  The defaults are the first row's values when it is `SOA` (EET), otherwise the column names (BG:EE).
+- `Interface::SelectCampaign(name, newGame)`: a new game records the campaign in the GAM
+  (`Game::CurrentCampaign`) with its world script and world map; **loading a save** selects its campaign
+  and now also runs it with the campaign's world script (a SoD save: `BDBALDUR`).
+- `MoveToCampaign` switches a running game: the tables, the world map (synced) and the world script; `ToB`
+  also asks for the expansion step.
+- **The expansion step on the server** (new): a script's `MoveToExpansion` or `MoveToCampaign("ToB")` sets
+  `EF_EXPANSION`, which the GUI answers with bg2's `Game.GameExpansion`. The session server has no GUI, so
+  until now a running session never reached Throne of Bhaal properly. `SessionCharGen::GameExpansion` is
+  its port (expansion 5, the dream globals, the NPCs' ToB scripts and dialogues from `pdialog.2da`, Yoshimo
+  and Imoen leaving, Edwin's and Anomen's fixes, each protagonist's Amulet of the Seldarine, `STARTXP2`
+  with `XPGIVEN` and the bag, the innates) and runs after any tick that set the flag. Not ported: the extra
+  experience a dual-classed protagonist gets for its old class. On EET the world map stays the campaign's
+  (no switch to `WORLDM25`), in the native GUI (`Game.py`) too.
+- Sessions: `NewGame` `ints[0]` **3 = Siege of Dragonspear** (the `SOD` campaign; refused without it); the
+  `Session` event's campaign 4. SoD characters get `SODSTRTA`'s `START_XP` (64 000) as BG1's get
+  `BGSTARTA`'s (0) and level up in the game.
+- Headless crash fixes found on EET: `BD0120` has doors with 2-vertex polygons (now ignored with a
+  warning instead of an assertion), and `SetCursorState`, `SetGlobalTint` and `SetZoomViewport` touched the
+  window manager the server does not have.
+- `gemrb-sim --campaign BG1|SOD|SOA|TOB` starts a headless new game of that campaign.
 
-## What the fork does now
+**The GUI:**
 
-- **BG:EE in the fork** (route c): a new game starts in **Candlekeep (`AR2600`)**, natively and in a
-  headless Valhalla session, deterministically:
-  - `gemrb-sim -s GameType=bgee -s GamePath=<BG:EE> -s GameLanguagePath=lang/en_US --new-game --party IMOEN
-    --ticks 3000` enters `AR2600` and gives the same hash on every run (`0x94D62ACD8FF0ABF2` at tick 3000).
-  - Test `Bg1RealDataTest.ANewGameStartsInCandlekeep` (`GEMRB_TEST_BG1=<BG:EE or EET folder>`, run alone with
-    `--gtest_filter='Bg1RealData*'`): a two-seat session, `NewGame` campaign 2 (Baldur's Gate), two characters
-    made by the seats, the host starts: `AR2600` (`BG2600` on EET), XP 0 and level 1 (BG1's `START_XP`, not
-    SoA's 89000), the first save made, 900 ticks of the prologue run, two replicas end on the same hash.
-    `ThroneOfBhaalIsNotBaldursGate`: BG:EE refuses a ToB game.
-- **`campaign.2da`** (for EET; `core/Campaign.*`, GemRB upstream's META issue #164 lists it as missing):
-  - a campaign row's tables replace the default ones (`GameData::LoadTable` aliases: EET's BG1 reads
-    `BGSTARTA` for `STARTARE`, `BGSTARTP` for `STARTPOS`, `BGDIALOG` for `PDIALOG`, `BGBANTER` for `INTERDIA`,
-    `BGYEARS`, `BGCLATXT`, `BGRACTXT`, `STWEAPON` for `25STWEAP`...). The default names are the first row's
-    values (the column's name where it has `*`). SoA and ToB keep GemRB's own expansion handling (no tables
-    replaced);
-  - `Interface::SelectCampaign(name, newGame)`: a new game records the campaign in the GAM
-    (`Game::CurrentCampaign`, already read and written by `GAMImporter`), with its world script and world map;
-    loading a save selects the save's campaign;
-  - **`MoveToCampaign`** is implemented (it was a stub that only swapped the world map and never ended):
-    EET's BG1 ends with `MoveToCampaign("SoA")`, its SoA with `MoveToCampaign("ToB")` (in place of
-    `MoveToExpansion()`, so ToB also runs the expansion step);
-  - the state hash covers the campaign only when one is set: every existing hash stays.
-  - Tests: `CampaignTest.*` (demo data with an EET-like `campaign.2da`).
-- **Sessions**: `NewGame` `ints[0]` 2 is Baldur's Gate (refused when the game has neither a BG1 campaign nor
-  is BG:EE); the `Session` event's campaign 3; `gemrb-sim --campaign NAME` for a native headless new game.
-- **Found on the way** (every game): the head-turn animation of the `VHR` character animations chose its
-  variant (`g12` or `g18`, of different lengths) with the cosmetic RNG, but its length ends the simulation's
-  stance (S2's stance clock): a BG:EE game idling in Candlekeep diverged between runs (the protagonist's
-  stance clock, 46 or 56 ticks). The variant now follows the orientation.
+- Native bg2 start screen (EE): on EET, buttons "Baldur's Gate" and "Siege of Dragonspear" under the
+  SoA/ToB/Black Pits logos; they select the campaign (`GemRB.SelectCampaign`) with BG1's master script and
+  play its intro (`BGINTRO`, `SODCIN01`). SoA and ToB select their rows too. Character creation gives a
+  BG1/SoD character the campaign's `START_XP` (`GUICG2.py`). Not tried on screen yet.
+- Python: `GemRB.GetCampaigns()`, `GemRB.GetCampaign()`, `GemRB.SelectCampaign(name)`;
+  `GemRB.SessionNewGame(campaign)` takes 0–3.
+- Valhalla lobby (`ValhallaStart.py`): the host is offered the install's campaigns: BG2:EE SoA (and ToB);
+  BG:EE Baldur's Gate (and SoD when merged); EET all four, behind a "New game" button (the start window has
+  six buttons). A seat's character creation selects the session's campaign, so its tables are the
+  campaign's (EET's BG1 class and race texts, ...).
 
-## What is missing for EET (once it can be installed)
+**Valhalla:** `make-bg2ee-hall.sh` takes an EET install (it gives `override/` to the converter as well and
+names the file `eet-new.hall`; it refuses EET without EET_end); everything else is BG2:EE's path
+(fork/VALHALLA.md, "A real game"). The converter accepts EET's `engine.lua` ("Baldur's Gate - Enhanced Edition
+Trilogy"); its KEY check (BG2's `AR0602` and `BALDUR25`) is unchanged. Measured on the user's EET: the
+converter takes 15 394 input files and writes 15 359 game files (421.5 MiB), `data/` goes on top as a layer
+(4.1 GB), the `.hall` is 4.81 GB and takes about a minute to build. `valhalla check` PASSes (server replay
+and rollback) on the lobby hall (`eet-new.hall`) and on one started from a BG1 save made headless in
+Candlekeep (`gemrb-sim --campaign BG1 --save`): server tick 0.58 ms, server memory 238 MiB, snapshot 1.3 ms.
 
-In rough order of need; none of it can be checked without an EET install:
+## Tests and evidence
 
-1. The native start screen (bg2 `Start.py`/`Start2.py`) offering the campaign (BG1, SoA, ToB) and calling
-   `SelectCampaign`; the Valhalla lobby's button for campaign 2 (`ValhallaStart.py`). The session server and
-   `gemrb-sim` take it already.
-2. Character creation for BG1 under EET: BG1's class and race texts (`BGCLATXT`, `BGRACTXT` are aliased
-   already), its starting gear (`STWEAPON`), no SoA kits/items the BG1 game shouldn't give.
-3. EET's GUI is EE Lua (`M_K#EET.lua`, `M_K#GUI.LUA`): continuous chapters and journal, chapter text
-   screens, the campaign start screens. GemRB has its own Python GUI, so these need Python counterparts
-   (chapter screens via `chapters.2da`/`TextScreen`, the journal's chapter numbers 1–22).
-4. `SAVE_DIR` per campaign (the EE engine's save folders) and the "Active Campaign" ini setting: not done.
-5. The BG1→SoA transition's movie and party move (EET's `K#TELBGT`), NPC continuity scripts: should run as
-   plain scripts; to check.
-6. EE-only script actions and triggers EET's BG1 scripts use (e.g. `StartCutSceneEx`, already in GemRB);
-   an EET install's script and dialogue errors in a headless run will list the rest.
-7. The 5e mod installed on top of EET (the mod supports EET on the EE target; its GemRB target accepts only
-   BG2:EE: lift that once the fork plays EET).
-8. Valhalla: an EET install is one BG2:EE game folder, so the converter and `.hall` work as for BG2:EE
-   (larger: about 2.7 GB more).
+- `EetRealDataTest.*` (`GEMRB_TEST_EET=<EET install>`, run alone: `--gtest_filter='EetRealData*'`), each
+  run twice in one process and compared by state hash:
+  - `BaldursGateStartsInCandlekeepAtLevelOne`: a two-seat session, `NewGame` 2: campaign `BG1`, `BG2600`,
+    XP 0 and level 1, world script `BALDUR`, Candlekeep on EET's world map; the prologue's text screen
+    closed by the host; 900 ticks of the game running.
+  - `SiegeOfDragonspearStartsInKorlaszTomb`: `NewGame` 3: campaign `SOD`, `BD0120`, world script
+    `BDBALDUR`, 64 000 XP; 900 ticks (the opening runs until its dialogue waits for the players).
+  - `CampaignsFollowOneAnother`: a BG1 game, then `MoveToCampaign("SoA")` run as a script action (as
+    `K#TELBGT` does): campaign `SOA`, its default tables again (`STARTARE` = AR0602), `BALDUR`/`WORLDMAP`,
+    the hash changes; then `MoveToCampaign("ToB")`: `TOB`, `BALDUR25`, expansion 5 (the server's expansion
+    step).
+- `Bg1RealDataTest.*` (`GEMRB_TEST_BG1=<BG:EE folder or EET install>`): passes on both
+  `gamedata/bgeesod` (GameType bgee) and `gamedata/eet`; new `SiegeOfDragonspearWhereTheGameHasIt` (BG:EE
+  with SoD merged starts SoD in `BD0120` with 64 000 XP; without the campaign the command is refused).
+- `gemrb-sim -s GameType=bg2ee -s GamePath=<EET> --new-game --party IMOEN --campaign BG1 --ticks 1500`:
+  `0x1E4E3DA20AC90565` on every run; `--campaign SOD`: `0x250FEEFCA33F53DE` on every run.
+- The BG2 goldens are unchanged (`run-valhalla-smoke.sh`: party `0x47CD69EE89283868`, combat
+  `0x059F9AF3FFAE1A86`; `gemrb-sim`: all checkpoints match).
 
-## Plan
+Headless script complaints on EET in the first 1500 ticks: `SetCutSceneBreakable` not implemented (SoD),
+`CLABMA07.2da` and `vcremap.2da` missing (harmless).
 
-- **If the user gets Siege of Dragonspear** (any store; GOG/Steam need DLC Merger on BG:EE first): install
-  EET on a copy of BG2:EE (`weidu --use-lang en_US EET/EET.tp2` in the copy, the BG:EE + SoD folder as its
-  argument), point `GEMRB_TEST_BG1` at it, and work down the list above; the tests above already switch to
-  EET's area names and the BG1 campaign.
-- **Without SoD**: route (c). Next steps: the 5e mod's GemRB target on BG:EE; BG:EE in the session's lobby
-  and client; the BG1→SoA transition (party export, a SoA game started with it, chosen globals carried); both
-  games in one `.hall`.
-- Route (b) is not planned.
+## What is missing
+
+In rough order of need:
+
+1. **Playing through**: only the starts and the transitions as actions are tested. The BG1 chapters, SoD's
+   own start from a BG1 save (EET runs SoD inside the BG1 campaign), the `K#TELBGT` party move and NPC
+   continuity, and ToB's start from a real SoA end need play-tests (or saves near those points).
+2. EET's GUI is EE Lua (`M_K#EET.lua`): continuous chapters and journal (chapters 1–22), chapter text
+   screens, the campaign start screens. GemRB's Python GUI has its own; the journal's chapter numbering and
+   the chapter screens on EET are unchecked.
+3. `SAVE_DIR` per campaign and the "Active Campaign" ini setting: not done (one save folder).
+4. `SetCutSceneBreakable` and other EE-only actions EET's scripts use, as a longer headless run reports them.
+5. Black Pits (`BP1`, `BP2`) and the tutorial: not offered.
+6. The 5e mod on EET: below.
+
+## The 5e mod on EET (analysis, 2026-12-18)
+
+On a scratch copy of the EET install (archives hard-linked), with the mod as it is
+(`--force-install-list 5 0 10 20 30 40 50 60 70 90 100`, data generated `--engine gemrb` from BG2:EE):
+
+- Component 5 (GemRB target) refuses EET (`REQUIRE_PREDICATE GAME_IS ~bg2ee~`), so every other component then
+  fails its engine check (the generated data is GemRB's). Nothing installs.
+- With only that predicate widened to `~bg2ee eet~` (in the scratch copy), **all twelve components install**
+  (5, 0, 10–70, 80, 90, 100), and `gemrb-sim` runs BG1, SoD and SoA new games on the result for 1500 ticks
+  without a crash. So the WeiDU side is close; the data is not:
+- **The mod copies whole files generated from vanilla BG2:EE**, which on EET overwrites what EET changed:
+  62 of the 113 generated 2DAs are EET-changed files (`XPLEVEL`, `HPCLASS`, `ALIGNMNT`, `ABCLASRQ`, `ABDCDSRQ`,
+  `ABDCSCRQ` and the 56 `K_*_*` kit-by-race tables), 186 of the 4474 monster CREs, 1 of 113 companion CREs
+  and 13 of 397 items (`SW1H01`, `BLUN02`, `PLAT08`...). EET_end alone patched 8206 CREs (dialogue renames such
+  as `IMOEN2_` → `IMOEN2J`), so a vanilla copy undoes them. On EET the generator has to read the EET install
+  (or the mod patch in place) instead.
+- **BG1 and SoD content is not covered**: EET has 3471 creatures (1526 of them SoD's `BD*`), 674 items
+  (452 SoD) and 353 spells (226 SoD) that BG2:EE does not; none get 5e numbers (monsters, weapons and armour,
+  spell dice and saves).
+- **Scripts**: the mod extends `BALDUR.bcs` only; SoD's world script is `BDBALDUR` and ToB's `BALDUR25`, so
+  the racial, refresh, short-rest, choices, basics and cantrip blocks do not run in a SoD-started game (or in
+  ToB).
+- Kits and classes: EET's `kitlist.2da` has the same 42 kits as BG2:EE's; BG1 has no kits or classes of its
+  own to add.
+
+## The other routes (for the record)
+
+Before SoD was available the options were: (b) our own BGT/EET-like merge (not sensible) and (c) BG1 as a
+game of its own (`GameType bgee`), chained to a BG2 game at its end. (c) still works on `gamedata/bgeesod` and
+now includes SoD as a campaign, but EET gives one continuous game, so it is the route.
