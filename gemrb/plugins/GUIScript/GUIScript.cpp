@@ -800,9 +800,15 @@ creates its character.\n\
 static PyObject* GemRB_SessionNewGame(PyObject* /*self*/, PyObject* args)
 {
 	int tob = 0;
-	PARSE_ARGS(args, "i", &tob);
+	const char* options = nullptr;
+	PARSE_ARGS(args, "i|s", &tob, &options);
 	Command cmd(CommandVerb::NewGame);
 	cmd.ints[0] = tob ? 1 : 0;
+	// the host's 5e game options, as GetGameOptions5e's text
+	if (options) {
+		cmd.text = options;
+		if (!FifthEditionRules::HostOptions().Decode(cmd.text)) return RuntimeError("invalid 5e game options");
+	}
 	return SessionCommand(std::move(cmd));
 }
 
@@ -11596,6 +11602,278 @@ static PyObject* GemRB_PrepareSpontaneousCast(PyObject* /*self*/, PyObject* args
 	return PyLong_FromLong(idx - 1);
 }
 
+// --- 5e combat (core/Combat5e.h, fork/5e/README.md) ---------------------------------------
+
+PyDoc_STRVAR(GemRB_GetCombat5e__doc,
+	     "===== GetCombat5e =====\n\
+\n\
+**Prototype:** GemRB.GetCombat5e (globalID)\n\
+\n\
+**Description:** A creature's 5e combat state: a dict with 'BonusAction' and \n\
+'Reaction' (True while unused this round), 'Concentration' (the spell, or ''), \n\
+'Disengaged', 'Upcast' (the spell, or '') and 'UpcastLevels'. None when the game \n\
+has no 5e action economy (5erules.2da ACTION_ECONOMY).\n\
+\n\
+**Return value:** dict or None");
+
+static PyObject* GemRB_GetCombat5e(PyObject* /*self*/, PyObject* args)
+{
+	int globalID;
+	PARSE_ARGS(args, "i", &globalID);
+	GET_GAME();
+	GET_ACTOR_GLOBAL();
+	if (!Combat5e::Enabled()) Py_RETURN_NONE;
+	PyObject* dict = PyDict_New();
+	PyDict_SetItemString(dict, "BonusAction", Combat5e::HasBonusAction(*actor) ? Py_True : Py_False);
+	PyDict_SetItemString(dict, "Reaction", Combat5e::HasReaction(*actor) ? Py_True : Py_False);
+	PyDict_SetItemString(dict, "Disengaged", Combat5e::Disengaged(*actor) ? Py_True : Py_False);
+	PyObject* text = PyString_FromResRef(actor->combat5e.concentration);
+	PyDict_SetItemString(dict, "Concentration", text);
+	Py_DECREF(text);
+	text = PyString_FromResRef(actor->combat5e.upcastSpell);
+	PyDict_SetItemString(dict, "Upcast", text);
+	Py_DECREF(text);
+	SetDictLong(dict, "UpcastLevels", actor->combat5e.upcastLevels);
+	return dict;
+}
+
+PyDoc_STRVAR(GemRB_GetReactions5e__doc,
+	     "===== GetReactions5e =====\n\
+\n\
+**Prototype:** GemRB.GetReactions5e (globalID)\n\
+\n\
+**Description:** The reactions a creature can take and its setting for each: \n\
+a list of (key, setting) pairs, key '*OPPORT' (opportunity attacks) or a \n\
+reaction spell it has; setting 0 always, 1 never, 2 ask.\n\
+\n\
+**Return value:** list");
+
+static PyObject* GemRB_GetReactions5e(PyObject* /*self*/, PyObject* args)
+{
+	int globalID;
+	PARSE_ARGS(args, "i", &globalID);
+	GET_GAME();
+	GET_ACTOR_GLOBAL();
+	PyObject* list = PyList_New(0);
+	if (!Combat5e::Enabled()) return list;
+	std::vector<ResRef> keys;
+	if (FifthEditionRules::Active().opportunityAttacks) keys.push_back(Combat5e::OpportunityAttack);
+	for (const auto& entry : FifthEditionRules::Active().spells) {
+		if (entry.second.action != FifthEditionRules::SpellRules::Action::Reaction) continue;
+		if (actor->spellbook.KnowSpell(entry.first) || actor->spellbook.HaveSpell(entry.first, 0)) keys.push_back(entry.first);
+	}
+	for (const ResRef& key : keys) {
+		PyObject* pair = Py_BuildValue("(Ni)", PyString_FromResRef(key), int(Combat5e::GetSetting(*actor, key)));
+		PyList_Append(list, pair);
+		Py_DECREF(pair);
+	}
+	return list;
+}
+
+PyDoc_STRVAR(GemRB_SetReaction5e__doc,
+	     "===== SetReaction5e =====\n\
+\n\
+**Prototype:** GemRB.SetReaction5e (globalID, key, setting)\n\
+\n\
+**Description:** Sets a creature's setting for a reaction (see GetReactions5e): \n\
+0 always, 1 never, 2 ask. A command.\n\
+\n\
+**Return value:** N/A");
+
+static PyObject* GemRB_SetReaction5e(PyObject* /*self*/, PyObject* args)
+{
+	int globalID;
+	int setting;
+	PyObject* key = nullptr;
+	PARSE_ARGS(args, "iOi", &globalID, &key, &setting);
+	GET_GAME();
+	GET_ACTOR_GLOBAL();
+	Command cmd = ActorCommand(CommandVerb::ReactionSetting5e, actor, setting);
+	cmd.text = ResRefFromPy(key).c_str();
+	SubmitPlayerCommand(std::move(cmd));
+	Py_RETURN_NONE;
+}
+
+PyDoc_STRVAR(GemRB_GetReactionPrompts5e__doc,
+	     "===== GetReactionPrompts5e =====\n\
+\n\
+**Prototype:** GemRB.GetReactionPrompts5e ()\n\
+\n\
+**Description:** The 5e reactions waiting for their player's answer (the game \n\
+is paused): a list of dicts with 'ID', 'Actor' and 'Source' (global IDs), \n\
+'ActorName', 'SourceName', 'Reaction' ('*OPPORT' or the spell) and \n\
+'ReactionName'.\n\
+\n\
+**Return value:** list");
+
+static PyObject* GemRB_GetReactionPrompts5e(PyObject* /*self*/, PyObject* /*args*/)
+{
+	PyObject* list = PyList_New(0);
+	const Game* game = core->GetGame();
+	if (!game) return list;
+	for (const ReactionPrompt5e& prompt : game->reactionPrompts5e) {
+		PyObject* dict = PyDict_New();
+		SetDictLong(dict, "ID", long(prompt.id));
+		SetDictLong(dict, "Actor", long(prompt.actor));
+		SetDictLong(dict, "Source", long(prompt.source));
+		PyObject* text = PyString_FromResRef(prompt.reaction);
+		PyDict_SetItemString(dict, "Reaction", text);
+		Py_DECREF(text);
+		const Actor* actor = game->GetActorByGlobalID(prompt.actor);
+		const Actor* source = game->GetActorByGlobalID(prompt.source);
+		text = PyString_FromStringObj(actor ? actor->GetName() : String());
+		PyDict_SetItemString(dict, "ActorName", text);
+		Py_DECREF(text);
+		text = PyString_FromStringObj(source ? source->GetName() : String());
+		PyDict_SetItemString(dict, "SourceName", text);
+		Py_DECREF(text);
+		String name = u"Opportunity attack";
+		if (prompt.reaction != Combat5e::OpportunityAttack) {
+			const Spell* spl = gamedata->GetSpell(prompt.reaction, true);
+			name = spl ? core->GetString(spl->SpellName) : StringFromUtf8(prompt.reaction.c_str());
+			if (spl) gamedata->FreeSpell(spl, prompt.reaction, false);
+		}
+		text = PyString_FromStringObj(name);
+		PyDict_SetItemString(dict, "ReactionName", text);
+		Py_DECREF(text);
+		PyList_Append(list, dict);
+		Py_DECREF(dict);
+	}
+	return list;
+}
+
+PyDoc_STRVAR(GemRB_AnswerReaction5e__doc,
+	     "===== AnswerReaction5e =====\n\
+\n\
+**Prototype:** GemRB.AnswerReaction5e (promptID, actorGlobalID, take)\n\
+\n\
+**Description:** Answers a 5e reaction prompt (GetReactionPrompts5e): take the \n\
+reaction or not. The game goes on once every prompt is answered. A command.\n\
+\n\
+**Return value:** N/A");
+
+static PyObject* GemRB_AnswerReaction5e(PyObject* /*self*/, PyObject* args)
+{
+	int promptID;
+	int globalID;
+	int take;
+	PARSE_ARGS(args, "iii", &promptID, &globalID, &take);
+	GET_GAME();
+	GET_ACTOR_GLOBAL();
+	SubmitPlayerCommand(ActorCommand(CommandVerb::Reaction5e, actor, promptID, take ? 1 : 0));
+	Py_RETURN_NONE;
+}
+
+PyDoc_STRVAR(GemRB_Disengage5e__doc,
+	     "===== Disengage5e =====\n\
+\n\
+**Prototype:** GemRB.Disengage5e (globalID)\n\
+\n\
+**Description:** The creature takes the 5e Disengage action: leaving reach \n\
+provokes no opportunity attacks this round, and its attacks are spent. A command.\n\
+\n\
+**Return value:** N/A");
+
+static PyObject* GemRB_Disengage5e(PyObject* /*self*/, PyObject* args)
+{
+	int globalID;
+	PARSE_ARGS(args, "i", &globalID);
+	GET_GAME();
+	GET_ACTOR_GLOBAL();
+	SubmitPlayerCommand(ActorCommand(CommandVerb::Disengage5e, actor));
+	Py_RETURN_NONE;
+}
+
+PyDoc_STRVAR(GemRB_Upcast5e__doc,
+	     "===== Upcast5e =====\n\
+\n\
+**Prototype:** GemRB.Upcast5e (globalID, slotSpell, type, slotLevel, spell, spellLevel)\n\
+\n\
+**Description:** 5e upcasting: spends the ready memorisation slotSpell of book \n\
+type at level slotLevel (0-based) so that the next cast of the known spell (of \n\
+the lower spellLevel) is upcast; then cast spell without depleting it, as after \n\
+PrepareSpontaneousCast.\n\
+\n\
+**Return value:** the spell's index in the spell info list (as PrepareSpontaneousCast), -1 if refused");
+
+static PyObject* GemRB_Upcast5e(PyObject* /*self*/, PyObject* args)
+{
+	int globalID, type, slotLevel, spellLevel;
+	PyObject* slotSpell = nullptr;
+	PyObject* spell = nullptr;
+	PARSE_ARGS(args, "iOiiOi", &globalID, &slotSpell, &type, &slotLevel, &spell, &spellLevel);
+	GET_GAME();
+	GET_ACTOR_GLOBAL();
+	const ResRef spellRef = ResRefFromPy(spell);
+	Command cmd = ActorCommand(CommandVerb::Upcast5e, actor, type, slotLevel, spellLevel);
+	cmd.resref = ResRefFromPy(slotSpell);
+	cmd.text = spellRef.c_str();
+	if (!RunPlayerCommand(std::move(cmd))) return PyLong_FromLong(-1);
+	std::vector<ResRef> data;
+	actor->spellbook.SetCustomSpellInfo(data, ResRef(), 1 << type);
+	SpellExtHeader spelldata {};
+	int idx = actor->spellbook.FindSpellInfo(spelldata, spellRef, 1 << type);
+	return PyLong_FromLong(idx - 1);
+}
+
+PyDoc_STRVAR(GemRB_GetGameOptions5e__doc,
+	     "===== GetGameOptions5e =====\n\
+\n\
+**Prototype:** GemRB.GetGameOptions5e ([defaults])\n\
+\n\
+**Description:** The 5e host options (rules-spec 7b): a dict of option name \n\
+(5erules.2da row) to value: the game's, or with defaults (or without a game) \n\
+the tables'. None without 5erules.2da.\n\
+\n\
+**Return value:** dict or None");
+
+static PyObject* GemRB_GetGameOptions5e(PyObject* /*self*/, PyObject* args)
+{
+	int defaults = 0;
+	PARSE_ARGS(args, "|i", &defaults);
+	const Game* game = core->GetGame();
+	FifthEditionRules loaded;
+	const FifthEditionRules* rules = game ? &game->rules5e : nullptr;
+	if (!rules || defaults) {
+		loaded = FifthEditionRules::Load();
+		rules = &loaded;
+	}
+	if (!rules->loaded) Py_RETURN_NONE;
+	const FifthEditionRules::HostOptions options = (game && !defaults) ? game->options5e : rules->GetHostOptions();
+	PyObject* dict = PyDict_New();
+	for (const std::string& name : FifthEditionRules::HostOptions::Names()) {
+		int value = 0;
+		options.Get(name, value);
+		SetDictLong(dict, name.c_str(), value);
+	}
+	return dict;
+}
+
+PyDoc_STRVAR(GemRB_SetGameOption5e__doc,
+	     "===== SetGameOption5e =====\n\
+\n\
+**Prototype:** GemRB.SetGameOption5e (name, value)\n\
+\n\
+**Description:** The host sets a 5e game option of the running game (see \n\
+GetGameOptions5e). A command; other seats' are refused.\n\
+\n\
+**Return value:** N/A");
+
+static PyObject* GemRB_SetGameOption5e(PyObject* /*self*/, PyObject* args)
+{
+	const char* name = nullptr;
+	int value = 0;
+	PARSE_ARGS(args, "si", &name, &value);
+	GET_GAME();
+	FifthEditionRules::HostOptions check;
+	if (!check.Set(name, value)) return RuntimeError("unknown 5e game option or value");
+	Command cmd(CommandVerb::GameOption5e);
+	cmd.text = name;
+	cmd.ints[0] = value;
+	RunPlayerCommand(std::move(cmd));
+	Py_RETURN_NONE;
+}
+
 PyDoc_STRVAR(GemRB_SpellCast__doc,
 	     "===== SpellCast =====\n\
 \n\
@@ -13376,6 +13654,15 @@ static PyMethodDef GemRBMethods[] = {
 	METHOD(PlayMovie, METH_VARARGS),
 	METHOD(PlaySound, METH_VARARGS),
 	METHOD(PrepareSpontaneousCast, METH_VARARGS),
+	METHOD(GetCombat5e, METH_VARARGS),
+	METHOD(GetReactions5e, METH_VARARGS),
+	METHOD(SetReaction5e, METH_VARARGS),
+	METHOD(GetReactionPrompts5e, METH_NOARGS),
+	METHOD(AnswerReaction5e, METH_VARARGS),
+	METHOD(Disengage5e, METH_VARARGS),
+	METHOD(Upcast5e, METH_VARARGS),
+	METHOD(GetGameOptions5e, METH_VARARGS),
+	METHOD(SetGameOption5e, METH_VARARGS),
 	METHOD(Quit, METH_NOARGS),
 	METHOD(QuitGame, METH_NOARGS),
 	METHOD(RemoveEffects, METH_VARARGS),

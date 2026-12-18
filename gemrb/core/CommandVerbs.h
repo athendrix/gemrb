@@ -161,6 +161,16 @@ namespace CommandDetail {
 	int ApplyPrepareSpontaneousCast(Game& game, const Command& cmd, bool& applied);
 	int PredictPrepareSpontaneousCast(const Game& game, const Command& cmd);
 	bool ApplyConsolidateLoot(Game& game, const Command& cmd);
+
+	// CommandCombat5e.cpp (core/Combat5e.h): Reaction5e .. GameOption5e
+	bool CheckPeerCombat5e(const Game& game, const Command& cmd, std::string* reason);
+	int ApplyCombat5e(Game& game, const Command& cmd, bool& applied);
+	int PredictCombat5e(const Game& game, const Command& cmd);
+	/**
+	 * An Action command casting a 5e bonus-action spell (GameControl::TryToCast) that the actor can cast
+	 * where it stands: cast at once, and its current action goes on. False to apply it as usual.
+	 */
+	bool ApplyBonusActionSpell(const Game& game, const Command& cmd);
 }
 
 }

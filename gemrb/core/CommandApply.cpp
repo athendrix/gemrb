@@ -82,6 +82,8 @@ namespace {
 
 	bool ApplyAction(const Game& game, const Command& cmd)
 	{
+		// 5e: a bonus-action spell is cast at once and interrupts nothing
+		if (CommandDetail::ApplyBonusActionSpell(game, cmd)) return true;
 		Scriptable* target = FindScriptable(game, cmd.target);
 		if ((cmd.flags & (CommandFlag::Direct | CommandFlag::ClickTrigger | CommandFlag::MarkTarget | CommandFlag::OpenContainer | CommandFlag::DialogTarget)) && !target) {
 			Log(DEBUG, "Command", "Target {} is gone: {}", cmd.target, cmd.dump());
@@ -835,6 +837,17 @@ namespace {
 				}
 			case CommandVerb::ConsolidateLoot:
 				return CommandDetail::ApplyConsolidateLoot(game, cmd);
+			case CommandVerb::Reaction5e:
+			case CommandVerb::ReactionSetting5e:
+			case CommandVerb::Disengage5e:
+			case CommandVerb::Upcast5e:
+			case CommandVerb::GameOption5e:
+				{
+					bool applied = false;
+					value = CommandDetail::ApplyCombat5e(game, cmd, applied);
+					RefreshGUI();
+					return applied;
+				}
 			case CommandVerb::SaveGame:
 			case CommandVerb::LoadGame:
 			case CommandVerb::NewGame:
@@ -901,6 +914,11 @@ int PredictCommand(const Game& game, const Command& cmd)
 			return 1;
 		case CommandVerb::PrepareSpontaneousCast:
 			return CommandDetail::PredictPrepareSpontaneousCast(game, cmd);
+		case CommandVerb::Reaction5e:
+		case CommandVerb::ReactionSetting5e:
+		case CommandVerb::Disengage5e:
+		case CommandVerb::Upcast5e:
+			return CommandDetail::PredictCombat5e(game, cmd);
 		case CommandVerb::UseItem:
 			{
 				const Actor* actor = cmd.actors.empty() ? nullptr : CommandDetail::FindCommandable(game, cmd.actors[0]);

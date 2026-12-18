@@ -16,6 +16,7 @@
 #include "strrefs.h"
 #include "voodooconst.h"
 
+#include "Combat5e.h"
 #include "DataFileMgr.h"
 #include "DialogHandler.h" // checking for dialog
 #include "DisplayMessage.h"
@@ -3498,7 +3499,7 @@ bool Actor::GetSavingThrow5e(ieDword type, int modifier, const Effect* fx, const
 {
 	const FifthEditionRules& rules5e = FifthEditionRules::Active();
 	int roll = lastSave.savingThrow[type];
-	int advantage = rules5e.SaveAdvantage(*this);
+	int advantage = rules5e.SaveAdvantage(*this, type);
 	if (advantage > 0) {
 		roll = std::max<int>(roll, lastSave.secondThrow[type]);
 	} else if (advantage < 0) {
@@ -4706,6 +4707,18 @@ int Actor::Damage(int damage, int damagetype, Scriptable* hitter, int modtype, i
 			core->Autopause(AUTOPAUSE::HIT, this);
 			core->SetEventFlag(EF_PORTRAIT);
 		}
+	}
+
+	// 5e: damage tests concentration (a dying caster loses it), and may provoke a reaction (Hellish Rebuke)
+	if (damage > 0) {
+		if (!combat5e.concentration.IsEmpty()) {
+			if (killed) {
+				Combat5e::EndConcentration(*this);
+			} else {
+				Combat5e::ConcentrationCheck(*this, damage);
+			}
+		}
+		if (!killed && Combat5e::Enabled()) Combat5e::ReactToDamage(*this, act);
 	}
 	return damage;
 }
@@ -6969,6 +6982,17 @@ void Actor::InitRound(ieDword gameTime)
 		attackcount = 1;
 	}
 
+	// 5e (OFFHAND_BONUS_ACTION): the off-hand attack is no longer counted; it is one extra, last
+	// attack that takes the bonus action, if that is still free when it comes
+	offhandBonus5e = false;
+	if (!third && attackcount > 0 && FifthEditionRules::Active().offhandBonusAction && Combat5e::Enabled() && IsDualWielding()) {
+		if (attackcount > 1) attackcount--;
+		if (Combat5e::HasBonusAction(*this)) {
+			attackcount++;
+			offhandBonus5e = true;
+		}
+	}
+
 	//set our apr and starting round time
 	attacksperround = attackcount;
 	Timers.roundStart = gameTime;
@@ -7485,9 +7509,6 @@ static void ApplyCriticalEffect(Actor* actor, Actor* target, const WeaponInfo& w
 
 void Actor::PerformAttack(ieDword gameTime)
 {
-	static int attackRollDiceSides = gamedata->GetMiscRule("ATTACK_ROLL_DICE_SIDES");
-	static EffectRef fx_puppetmarker_ref = { "PuppetMarker", -1 };
-
 	// don't let imprisoned or otherwise missing actors continue their attack
 	if (Modified[IE_AVATARREMOVAL]) return;
 
@@ -7564,6 +7585,15 @@ void Actor::PerformAttack(ieDword gameTime)
 		if (attackcount == 1 && IsDualWielding()) {
 			usedLeftHand = true;
 		}
+	} else if (offhandBonus5e) {
+		// 5e: the counted attacks are the main hand's; the extra last one is the off-hand's bonus action
+		usedLeftHand = attackcount == 1;
+		if (usedLeftHand && !Combat5e::HasBonusAction(*this)) {
+			// the bonus action went elsewhere (a bonus-action spell): no off-hand attack this round
+			attackcount = 0;
+			Timers.lastAttack = gameTime;
+			return;
+		}
 	} else {
 		usedLeftHand = (bool) ((attacksperround - attackcount) & 1);
 	}
@@ -7617,6 +7647,9 @@ void Actor::PerformAttack(ieDword gameTime)
 	attackcount--;
 	Timers.nextAttack += core->Time.round_size / attacksperround;
 	Timers.lastAttack = gameTime;
+	if (offhandBonus5e && usedLeftHand) {
+		Combat5e::UseBonusAction(*this);
+	}
 
 	std::string buffer;
 	//debug messages
@@ -7629,6 +7662,39 @@ void Actor::PerformAttack(ieDword gameTime)
 		AppendFormat(buffer, "Left: {} | ", attackcount);
 		AppendFormat(buffer, "Next: {} ", Timers.nextAttack);
 	}
+	if (Combat5e::Enabled()) combat5e.attackRound = Combat5e::Round();
+	ResolveAttack(target, wi, tohit, DamageBonus, CriticalBonus, buffer);
+}
+
+bool Actor::OpportunityAttack5e(Actor* target)
+{
+	if (!target || Modified[IE_AVATARREMOVAL] || ShouldStopAttack() || !area || target->GetCurrentArea() != area) return false;
+	if (!weaponInfo[0].extHeader || !(weaponInfo[0].wflags & WEAPON_MELEE)) return false;
+	if (target->GetSafeStat(IE_STATE_ID) & STATE_DEAD) return false;
+	bool savedHand = usedLeftHand;
+	usedLeftHand = false;
+	int tohit;
+	int DamageBonus, CriticalBonus;
+	int speed, style;
+	if (!GetCombatDetails(tohit, false, DamageBonus, speed, CriticalBonus, style, target)) {
+		usedLeftHand = savedHand;
+		return false;
+	}
+	FaceTarget(target);
+	SetStance(AttackStance);
+	PlaySwingSound(weaponInfo[0]);
+	target->AttackedBy(this);
+	std::string buffer = "(Opportunity) ";
+	ResolveAttack(target, weaponInfo[0], tohit, DamageBonus, CriticalBonus, buffer);
+	usedLeftHand = savedHand;
+	return true;
+}
+
+void Actor::ResolveAttack(Actor* target, const WeaponInfo& wi, int tohit, int DamageBonus, int CriticalBonus, std::string& buffer)
+{
+	static int attackRollDiceSides = gamedata->GetMiscRule("ATTACK_ROLL_DICE_SIDES");
+	static EffectRef fx_puppetmarker_ref = { "PuppetMarker", -1 };
+	const ITMExtHeader* hittingheader = wi.extHeader;
 	if (fxqueue.HasEffectWithParam(fx_puppetmarker_ref, 1) || fxqueue.HasEffectWithParam(fx_puppetmarker_ref, 2)) { // illusions can't hit
 		ResetState();
 		buffer.append("[Missed (puppet)]");
@@ -7662,7 +7728,7 @@ void Actor::PerformAttack(ieDword gameTime)
 	// IE_CRITICALHITBONUS is positive, it is subtracted
 	int roll = LuckyRoll(1, attackRollDiceSides, 0, LR_CRITICAL);
 	// 5e advantage and disadvantage (5erules.2da spell states): roll twice, keep the better or worse
-	int advantage = FifthEditionRules::Active().AttackAdvantage(*this, target);
+	int advantage = FifthEditionRules::Active().AttackAdvantage(*this, target, wi.wflags & WEAPON_RANGED);
 	if (advantage) {
 		int secondRoll = LuckyRoll(1, attackRollDiceSides, 0, LR_CRITICAL);
 		roll = advantage > 0 ? std::max(roll, secondRoll) : std::min(roll, secondRoll);
@@ -7710,6 +7776,15 @@ void Actor::PerformAttack(ieDword gameTime)
 			success = false;
 		} else {
 			success = (roll + rollMod) > (ReverseToHit ? tohit : defense);
+			// 5e reactions to a hit (Shield): an AC bonus that may turn it into a miss
+			if (success && Combat5e::Enabled()) {
+				int margin = (roll + rollMod) - (ReverseToHit ? tohit : defense);
+				int bonus = Combat5e::ReactToHit(*target, *this, margin);
+				if (bonus >= margin) {
+					success = false;
+					buffer.append("[Reaction] ");
+				}
+			}
 		}
 	}
 

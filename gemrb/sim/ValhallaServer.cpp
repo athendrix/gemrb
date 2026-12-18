@@ -1331,6 +1331,11 @@ namespace Valhalla {
 		}
 		game = core->GetGame();
 		core->SetDeterministicMode(true, config.seed);
+		// the host's 5e game options (rules-spec 7b), chosen in the lobby
+		if (!cmd.text.empty() && game->rules5e.loaded) {
+			FifthEditionRules::HostOptions options = game->options5e;
+			if (options.Decode(cmd.text)) game->SetHostOptions5e(options);
+		}
 		SetupQueue();
 		phase = SessionPhase::CharGen;
 		campaign = tob ? SessionCampaign::ThroneOfBhaal : SessionCampaign::ShadowsOfAmn;

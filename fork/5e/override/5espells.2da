@@ -1,0 +1,13 @@
+2DA V1.0
+*
+         ACTION  TRIGGER  HITAC  CONC  ATTACK  UPDICE  UPREPEAT
+SPWI114  R       HIT      5      0     *       *       0
+SPWI103  *       *        0      0     *       1d6     0
+SPWI112  *       *        0      0     *       *       1
+SPWI115  *       *        0      0     MELEE   1d8     0
+SPWI118  *       *        0      0     RANGED  1d8     0
+SPWI213  *       *        0      1     *       *       0
+SPWI304  *       *        0      0     *       1d6     0
+SPPR101  *       *        0      1     *       *       0
+SPPR103  *       *        0      0     *       1d8     0
+SPPR113  *       *        0      1     *       *       0

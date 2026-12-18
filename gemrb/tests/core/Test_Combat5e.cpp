@@ -1,0 +1,606 @@
+// SPDX-FileCopyrightText: 2026 Contributors to the GemRB project <https://gemrb.org>
+//
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+// The 5e combat rules (core/Combat5e.h, fork/5e/README.md): the action economy, opportunity
+// attacks, spell attacks, concentration, upcasting and the host options, all off without the
+// game's tables.
+
+// FIXME: remove once fixed, this is excluding non-linux build bots
+#if defined(USE_OPENGL_BACKEND) || (!defined(__APPLE__) && !defined(WIN32))
+
+	#include "TestGameMap.h"
+
+	#include "../../core/Combat5e.h"
+	#include "../../core/Command.h"
+	#include "../../core/Determinism.h"
+	#include "../../core/Effect.h"
+	#include "../../core/EffectQueue.h"
+	#include "../../core/Game.h"
+	#include "../../core/Projectile.h"
+	#include "../../core/Rules5e.h"
+	#include "../../core/SimulationSave.h"
+	#include "../../core/StateHash.h"
+	#include "../../core/System/VFS.h"
+	#include "../../includes/ie_stats.h"
+
+	#include <gtest/gtest.h>
+	#include <unistd.h>
+
+namespace GemRB {
+
+class Combat5eTest : public GameMapTest {
+public:
+	static void SetUpTestSuite()
+	{
+		GameMapTest::SetUpTestSuite();
+		core->SetDeterministicMode(true, Determinism::DefaultSeed);
+	}
+
+	static void TearDownTestSuite()
+	{
+		core->SetDeterministicMode(false, Determinism::DefaultSeed);
+		GameMapTest::TearDownTestSuite();
+	}
+
+protected:
+	Game* game = nullptr;
+	std::unique_ptr<TestGameMap> live;
+	Actor* pc = nullptr;
+	Actor* enemy = nullptr;
+
+	void SetUp() override
+	{
+		game = core->GetGame();
+		ASSERT_NE(game, nullptr);
+		saved = game->rules5e;
+		savedOptions = game->options5e;
+		live = std::make_unique<TestGameMap>(test::MapRows {
+			"##############################",
+			"#............................#",
+			"#............................#",
+			"#............................#",
+			"#............................#",
+			"#............................#",
+			"#............................#",
+			"#............................#",
+			"##############################" });
+		pc = live->SpawnActor(2, PathMapFlags::PC, Point(100, 50));
+		enemy = live->SpawnActor(2, PathMapFlags::NPC, Point(120, 50));
+		ASSERT_NE(pc, nullptr);
+		ASSERT_NE(enemy, nullptr);
+		enemy->SetBase(IE_EA, EA_ENEMY);
+		pc->SetBase(IE_EA, EA_PC);
+		for (Actor* actor : { pc, enemy }) {
+			actor->SetBase(IE_HITPOINTS, 200);
+			actor->SetBase(IE_MAXHITPOINTS, 200);
+			actor->inventory.CacheAllWeaponInfo();
+			actor->RefreshEffects();
+		}
+		game->GameTime = 1;
+	}
+
+	void TearDown() override
+	{
+		game->rules5e = saved;
+		game->options5e = savedOptions;
+		game->reactionPrompts5e.clear();
+		core->SetPause(PauseState::Off, PF_QUIET | PF_FORCED);
+		live.reset();
+	}
+
+	FifthEditionRules& SwitchOn() const
+	{
+		FifthEditionRules& rules = game->rules5e;
+		rules.loaded = true;
+		rules.actionEconomy = true;
+		rules.opportunityAttacks = true;
+		return rules;
+	}
+
+	void NextRound() const
+	{
+		game->GameTime += core->Time.round_size;
+	}
+
+	// a point well out of the enemy's reach
+	Point Away() const
+	{
+		return Point(400, 50);
+	}
+
+private:
+	FifthEditionRules saved;
+	FifthEditionRules::HostOptions savedOptions;
+};
+
+TEST_F(Combat5eTest, OffWithoutTheTables)
+{
+	EXPECT_FALSE(FifthEditionRules::Active().actionEconomy) << "the demo ships no 5erules.2da";
+	EXPECT_FALSE(Combat5e::Enabled());
+	const Point old = pc->Pos;
+	pc->SetPosition(Away(), false);
+	Combat5e::AfterStep(*pc, old);
+	EXPECT_TRUE(enemy->combat5e.Empty()) << "no opportunity attacks";
+	EXPECT_EQ(Combat5e::AvoidProvoking(*enemy, pc), nullptr);
+}
+
+TEST_F(Combat5eTest, TokensRefreshEachRound)
+{
+	SwitchOn();
+	EXPECT_TRUE(Combat5e::HasBonusAction(*pc));
+	EXPECT_TRUE(Combat5e::HasReaction(*pc));
+	Combat5e::UseBonusAction(*pc);
+	Combat5e::UseReaction(*pc);
+	EXPECT_FALSE(Combat5e::HasBonusAction(*pc));
+	EXPECT_FALSE(Combat5e::HasReaction(*pc));
+	// later in the same round: still spent
+	game->GameTime += core->Time.round_size - 2;
+	EXPECT_FALSE(Combat5e::HasBonusAction(*pc));
+	game->GameTime += 1;
+	EXPECT_TRUE(Combat5e::HasBonusAction(*pc));
+	EXPECT_TRUE(Combat5e::HasReaction(*pc));
+}
+
+TEST_F(Combat5eTest, ReactionSettings)
+{
+	SwitchOn();
+	const ResRef shield = "SPWI114";
+	// party members: opportunity attacks always, slotted reaction spells ask (when the spell is known)
+	EXPECT_EQ(Combat5e::GetSetting(*pc, Combat5e::OpportunityAttack), ActorCombat5e::Setting::Always);
+	Combat5e::SetSetting(*pc, Combat5e::OpportunityAttack, ActorCombat5e::Setting::Ask);
+	EXPECT_EQ(Combat5e::GetSetting(*pc, Combat5e::OpportunityAttack), ActorCombat5e::Setting::Ask);
+	EXPECT_FALSE(pc->combat5e.Empty());
+	Combat5e::SetSetting(*pc, Combat5e::OpportunityAttack, ActorCombat5e::Setting::Always);
+	EXPECT_TRUE(pc->combat5e.Empty()) << "the default is not stored";
+	// nobody answers for a creature the players don't control
+	Combat5e::SetSetting(*enemy, shield, ActorCombat5e::Setting::Ask);
+	EXPECT_EQ(Combat5e::GetSetting(*enemy, shield), ActorCombat5e::Setting::Always);
+	Combat5e::SetSetting(*enemy, shield, ActorCombat5e::Setting::Never);
+	EXPECT_EQ(Combat5e::GetSetting(*enemy, shield), ActorCombat5e::Setting::Never);
+
+	// the command, from the actor's seat
+	Command cmd(CommandVerb::ReactionSetting5e);
+	cmd.actors.push_back(pc->GetGlobalID());
+	cmd.text = "*OPPORT";
+	cmd.ints[0] = 1;
+	EXPECT_TRUE(ApplyCommand(*game, cmd));
+	EXPECT_EQ(Combat5e::GetSetting(*pc, Combat5e::OpportunityAttack), ActorCombat5e::Setting::Never);
+	cmd.ints[0] = 3;
+	EXPECT_FALSE(ApplyCommand(*game, cmd)) << "no such setting";
+	cmd.ints[0] = 0;
+	cmd.text = "../x";
+	EXPECT_FALSE(ApplyCommand(*game, cmd)) << "not a resref";
+}
+
+TEST_F(Combat5eTest, LeavingReachProvokesAnOpportunityAttack)
+{
+	SwitchOn();
+	ASSERT_GT(Combat5e::MeleeReach(*enemy), 0u) << "the demo creature needs a melee weapon (or fists)";
+	ASSERT_TRUE(Combat5e::InReach(*enemy, *pc, pc->Pos));
+	ASSERT_FALSE(Combat5e::InReach(*enemy, *pc, Away()));
+	EXPECT_EQ(Combat5e::Threateners(*pc), std::vector<Actor*> { enemy });
+
+	// moving within reach provokes nothing
+	Point old = pc->Pos;
+	pc->SetPosition(Point(old.x - 2, old.y), false);
+	ASSERT_TRUE(Combat5e::InReach(*enemy, *pc, pc->Pos));
+	Combat5e::AfterStep(*pc, old);
+	EXPECT_TRUE(Combat5e::HasReaction(*enemy));
+
+	// leaving it does, once a round
+	old = pc->Pos;
+	pc->SetPosition(Away(), false);
+	Combat5e::AfterStep(*pc, old);
+	EXPECT_FALSE(Combat5e::HasReaction(*enemy)) << "the attack spent the reaction";
+	EXPECT_EQ(enemy->combat5e.attackRound, 0u) << "an opportunity attack is not one of the round's attacks";
+	pc->SetPosition(old, false);
+	pc->SetPosition(Away(), false);
+	Combat5e::AfterStep(*pc, old);
+
+	// switched off by the host
+	NextRound();
+	game->rules5e.opportunityAttacks = false;
+	pc->SetPosition(old, false);
+	pc->SetPosition(Away(), false);
+	Combat5e::AfterStep(*pc, old);
+	EXPECT_TRUE(Combat5e::HasReaction(*enemy));
+}
+
+TEST_F(Combat5eTest, DisengageAndNeverProvokeNothing)
+{
+	SwitchOn();
+	ASSERT_TRUE(Combat5e::InReach(*enemy, *pc, pc->Pos));
+	const Point old = pc->Pos;
+
+	Command disengage(CommandVerb::Disengage5e);
+	disengage.actors.push_back(pc->GetGlobalID());
+	ASSERT_TRUE(ApplyCommand(*game, disengage));
+	EXPECT_TRUE(Combat5e::Disengaged(*pc));
+	pc->SetPosition(Away(), false);
+	Combat5e::AfterStep(*pc, old);
+	EXPECT_TRUE(Combat5e::HasReaction(*enemy));
+
+	// the next round it is over
+	NextRound();
+	EXPECT_FALSE(Combat5e::Disengaged(*pc));
+	Combat5e::SetSetting(*enemy, Combat5e::OpportunityAttack, ActorCombat5e::Setting::Never);
+	pc->SetPosition(old, false);
+	pc->SetPosition(Away(), false);
+	Combat5e::AfterStep(*pc, old);
+	EXPECT_TRUE(Combat5e::HasReaction(*enemy)) << "never";
+}
+
+TEST_F(Combat5eTest, AskPausesUntilAnswered)
+{
+	SwitchOn();
+	// the party member threatens the enemy that leaves
+	ASSERT_TRUE(Combat5e::InReach(*pc, *enemy, enemy->Pos));
+	Combat5e::SetSetting(*pc, Combat5e::OpportunityAttack, ActorCombat5e::Setting::Ask);
+	const Point old = enemy->Pos;
+	enemy->SetPosition(Away(), false);
+	Combat5e::AfterStep(*enemy, old);
+	ASSERT_EQ(game->reactionPrompts5e.size(), 1u);
+	const ReactionPrompt5e prompt = game->reactionPrompts5e[0];
+	EXPECT_EQ(prompt.actor, pc->GetGlobalID());
+	EXPECT_EQ(prompt.source, enemy->GetGlobalID());
+	EXPECT_EQ(prompt.reaction, Combat5e::OpportunityAttack);
+	EXPECT_TRUE(Combat5e::HasReaction(*pc)) << "not taken yet";
+	EXPECT_TRUE(game->IsPaused() || core->IsFreezed()) << "an auto-pause";
+
+	// one question at a time per creature
+	Combat5e::AfterStep(*enemy, old);
+	EXPECT_EQ(game->reactionPrompts5e.size(), 1u);
+
+	// the answer is a command of the reactor's seat: declining keeps the reaction
+	Command answer(CommandVerb::Reaction5e);
+	answer.actors.push_back(pc->GetGlobalID());
+	answer.ints[0] = int32_t(prompt.id);
+	answer.ints[1] = 0;
+	EXPECT_TRUE(ApplyCommand(*game, answer));
+	EXPECT_TRUE(game->reactionPrompts5e.empty());
+	EXPECT_TRUE(Combat5e::HasReaction(*pc));
+	EXPECT_FALSE(ApplyCommand(*game, answer)) << "already answered";
+
+	// asked again and taken (the attacker still threatens)
+	enemy->SetPosition(old, false);
+	enemy->SetPosition(Away(), false);
+	Combat5e::AfterStep(*enemy, old);
+	ASSERT_EQ(game->reactionPrompts5e.size(), 1u);
+	answer.ints[0] = int32_t(game->reactionPrompts5e[0].id);
+	answer.ints[1] = 1;
+	EXPECT_TRUE(ApplyCommand(*game, answer));
+	EXPECT_FALSE(Combat5e::HasReaction(*pc));
+
+	// a prompt the game ran past (unpaused) counts as declined
+	NextRound();
+	Combat5e::Ask(*game, *pc, Combat5e::OpportunityAttack, *enemy);
+	ASSERT_EQ(game->reactionPrompts5e.size(), 1u);
+	Combat5e::DropStalePrompts(*game);
+	EXPECT_EQ(game->reactionPrompts5e.size(), 1u) << "the same tick";
+	++game->RealTime;
+	Combat5e::DropStalePrompts(*game);
+	EXPECT_TRUE(game->reactionPrompts5e.empty());
+}
+
+TEST_F(Combat5eTest, CreaturesAvoidProvoking)
+{
+	SwitchOn();
+	// another party member, far away: the enemy fights the one at hand instead of walking off
+	Actor* far = live->SpawnActor(2, PathMapFlags::PC, Away());
+	ASSERT_NE(far, nullptr);
+	far->SetBase(IE_EA, EA_PC);
+	far->RefreshEffects();
+	ASSERT_TRUE(Combat5e::InReach(*pc, *enemy, enemy->Pos));
+	EXPECT_EQ(Combat5e::AvoidProvoking(*enemy, far), pc);
+	EXPECT_EQ(Combat5e::AvoidProvoking(*enemy, pc), nullptr) << "its target is at hand";
+	EXPECT_EQ(Combat5e::AvoidProvoking(*pc, enemy), nullptr) << "players decide for themselves";
+	// nobody threatening it: nothing to avoid
+	EXPECT_EQ(Combat5e::AvoidProvoking(*far, pc), nullptr);
+}
+
+TEST_F(Combat5eTest, OneSlottedSpellPerRound)
+{
+	FifthEditionRules& rules = SwitchOn();
+	// innates and cantrips never count; IsSlotted reads the SPL
+	EXPECT_FALSE(Combat5e::IsSlotted(ResRef("nosuchsp")));
+	pc->combat5e.slottedRound = Combat5e::Round();
+	rules.oneSlottedSpell = false;
+	EXPECT_FALSE(Combat5e::SlottedSpellBlocked(*pc, ResRef("nosuchsp")));
+	// bonus-action spells are marked in 5espells.2da
+	rules.spells[ResRef("tstbonus")].action = FifthEditionRules::SpellRules::Action::Bonus;
+	EXPECT_TRUE(Combat5e::IsBonusActionSpell(ResRef("tstbonus")));
+	EXPECT_FALSE(Combat5e::IsBonusActionSpell(ResRef("tstother")));
+}
+
+TEST_F(Combat5eTest, Concentration)
+{
+	FifthEditionRules& rules = SwitchOn();
+	rules.concentration = true;
+	const ResRef first = "tstconc1";
+	const ResRef second = "tstconc2";
+	rules.spells[first].concentration = true;
+	rules.spells[second].concentration = true;
+	EXPECT_EQ(Combat5e::ConcentrationDC(4), 10);
+	EXPECT_EQ(Combat5e::ConcentrationDC(31), 15);
+
+	// a lasting effect of the spell on the enemy (the demo maps few opcodes; it is not applied)
+	static EffectRef damageRef = { "Damage", -1 };
+	auto addEffect = [this](const ResRef& spell) {
+		std::unique_ptr<Effect> fx = EffectQueue::CreateEffect(damageRef, 0, 0, FX_DURATION_INSTANT_LIMITED);
+		ASSERT_NE(fx, nullptr);
+		fx->Duration = game->GameTime + 1000;
+		fx->SourceRef = spell;
+		fx->CasterID = pc->GetGlobalID();
+		enemy->fxqueue.AddEffect(std::move(fx));
+	};
+	auto liveEffects = [this](const ResRef& spell) {
+		int count = 0;
+		auto it = enemy->fxqueue.GetFirstEffect();
+		while (const Effect* fx = enemy->fxqueue.GetNextEffect(it)) {
+			if (fx->SourceRef == spell && fx->TimingMode == FX_DURATION_INSTANT_LIMITED) ++count;
+		}
+		return count;
+	};
+	Combat5e::NoteSpellCast(*pc, first);
+	addEffect(first);
+	EXPECT_EQ(pc->combat5e.concentration, first);
+	EXPECT_EQ(liveEffects(first), 1);
+	Combat5e::ExpireConcentration(*pc);
+	EXPECT_EQ(pc->combat5e.concentration, first) << "its effect lasts";
+
+	// a second concentration spell ends the first
+	Combat5e::NoteSpellCast(*pc, second);
+	addEffect(second);
+	EXPECT_EQ(pc->combat5e.concentration, second);
+	EXPECT_EQ(liveEffects(first), 0);
+	EXPECT_EQ(liveEffects(second), 1);
+
+	// damage no save can beat (DC 100) breaks it
+	Combat5e::ConcentrationCheck(*pc, 200);
+	EXPECT_TRUE(pc->combat5e.concentration.IsEmpty());
+	EXPECT_EQ(liveEffects(second), 0);
+
+	// with the switch off nothing is tracked
+	rules.concentration = false;
+	Combat5e::NoteSpellCast(*pc, first);
+	EXPECT_TRUE(pc->combat5e.concentration.IsEmpty());
+}
+
+TEST_F(Combat5eTest, SpellAttackRollsAndCriticals)
+{
+	FifthEditionRules& rules = SwitchOn();
+	const ResRef bolt = "tstbolt";
+	rules.spells[bolt].attack = FifthEditionRules::SpellRules::Attack::Ranged;
+	static EffectRef damageRef = { "Damage", -1 };
+	int hits = 0, misses = 0, crits = 0;
+	for (int i = 0; i < 300; ++i) {
+		Projectile projectile;
+		std::unique_ptr<Effect> fx = EffectQueue::CreateEffect(damageRef, 0, 0, FX_DURATION_INSTANT_PERMANENT);
+		ASSERT_NE(fx, nullptr);
+		fx->DiceThrown = 1;
+		fx->DiceSides = 10;
+		projectile.GetEffects().AddEffect(std::move(fx));
+		const bool hit = Combat5e::ModifySpellProjectile(*pc, bolt, projectile, enemy->GetGlobalID());
+		const EffectQueue& effects = projectile.GetEffects();
+		if (!hit) {
+			++misses;
+			EXPECT_EQ(effects.GetEffectsCount(), 0u) << "a miss carries no effects";
+			continue;
+		}
+		++hits;
+		auto it = effects.GetFirstEffect();
+		const Effect* landed = effects.GetNextEffect(it);
+		ASSERT_NE(landed, nullptr);
+		EXPECT_TRUE(landed->DiceThrown == 1 || landed->DiceThrown == 2);
+		if (landed->DiceThrown == 2) ++crits;
+	}
+	EXPECT_GT(hits, 0);
+	EXPECT_GT(misses, 0);
+	EXPECT_GT(crits, 0) << "a natural 20 doubles the dice";
+	EXPECT_LT(crits, hits);
+
+	// unmarked spells roll nothing
+	Projectile plain;
+	EXPECT_TRUE(Combat5e::ModifySpellProjectile(*pc, ResRef("tstplain"), plain, enemy->GetGlobalID()));
+}
+
+TEST_F(Combat5eTest, UpcastingAddsDiceAndRepeats)
+{
+	FifthEditionRules& rules = SwitchOn();
+	rules.upcasting = true;
+	const ResRef burn = "tstburn";
+	const ResRef missiles = "tstmiss";
+	rules.spells[burn].upcastDice = 1;
+	rules.spells[burn].upcastSides = 6;
+	rules.spells[missiles].upcastRepeat = 1;
+	static EffectRef damageRef = { "Damage", -1 };
+	auto cast = [&](const ResRef& spell, Projectile& projectile) {
+		std::unique_ptr<Effect> fx = EffectQueue::CreateEffect(damageRef, 0, 0, FX_DURATION_INSTANT_PERMANENT);
+		fx->DiceThrown = 3;
+		fx->DiceSides = 6;
+		projectile.GetEffects().AddEffect(std::move(fx));
+		Combat5e::ModifySpellProjectile(*pc, spell, projectile, 0);
+	};
+
+	Combat5e::SetUpcast(*pc, burn, 2);
+	Projectile raised;
+	cast(burn, raised);
+	auto it = raised.GetEffects().GetFirstEffect();
+	EXPECT_EQ(raised.GetEffects().GetNextEffect(it)->DiceThrown, 5u) << "3d6 + 1d6 per level";
+
+	// only the spell it was set for
+	Projectile other;
+	cast(missiles, other);
+	EXPECT_EQ(other.GetEffects().GetEffectsCount(), 1u);
+
+	Combat5e::SetUpcast(*pc, missiles, 2);
+	Projectile more;
+	cast(missiles, more);
+	EXPECT_EQ(more.GetEffects().GetEffectsCount(), 3u) << "one more missile per level";
+
+	Combat5e::SetUpcast(*pc, ResRef(), 0);
+	EXPECT_TRUE(pc->combat5e.upcastSpell.IsEmpty());
+}
+
+TEST_F(Combat5eTest, ReactionSpellOnHit)
+{
+	FifthEditionRules& rules = SwitchOn();
+	const ResRef shield = "tstshld";
+	auto& spell = rules.spells[shield];
+	spell.action = FifthEditionRules::SpellRules::Action::Reaction;
+	spell.trigger = FifthEditionRules::SpellRules::Trigger::Hit;
+	spell.reactionAC = 5;
+	// not ready: no reaction
+	EXPECT_TRUE(Combat5e::ReadyReactionSpell(*pc, int(FifthEditionRules::SpellRules::Trigger::Hit)).IsEmpty());
+	EXPECT_EQ(Combat5e::ReactToHit(*pc, *enemy, 1), 0);
+	EXPECT_TRUE(Combat5e::HasReaction(*pc));
+}
+
+TEST_F(Combat5eTest, PerSaveAdvantage)
+{
+	FifthEditionRules& rules = game->rules5e;
+	constexpr ieDword poisonState = 5;
+	rules.advantageSaveTypeState[2] = int(poisonState); // death: poison
+	EXPECT_EQ(rules.SaveAdvantage(*pc, 2), 0);
+	pc->SetSpellState(poisonState);
+	EXPECT_EQ(rules.SaveAdvantage(*pc, 2), 1);
+	EXPECT_EQ(rules.SaveAdvantage(*pc, 0), 0) << "only against poison";
+	rules.disadvantageSaveState = int(poisonState + 1);
+	pc->SetSpellState(poisonState + 1);
+	EXPECT_EQ(rules.SaveAdvantage(*pc, 2), 0) << "any advantage and any disadvantage cancel";
+	EXPECT_EQ(rules.SaveAdvantage(*pc, 0), -1);
+	pc->RefreshEffects();
+}
+
+TEST_F(Combat5eTest, ConditionsGiveAttackAdvantage)
+{
+	FifthEditionRules& rules = game->rules5e;
+	EXPECT_EQ(rules.AttackAdvantage(*pc, enemy), 0);
+	pc->SetBaseBit(IE_STATE_ID, STATE_BLIND, true);
+	pc->RefreshEffects();
+	EXPECT_EQ(rules.AttackAdvantage(*pc, enemy), 0) << "off without CONDITION_ADVANTAGE";
+	rules.conditionAdvantage = true;
+	EXPECT_EQ(rules.AttackAdvantage(*pc, enemy), -1) << "a blind attacker";
+	enemy->SetBaseBit(IE_STATE_ID, STATE_SLEEP, true);
+	enemy->RefreshEffects();
+	EXPECT_EQ(rules.AttackAdvantage(*pc, enemy), 0) << "against a sleeper: cancelled";
+	pc->SetBaseBit(IE_STATE_ID, STATE_BLIND, false);
+	pc->RefreshEffects();
+	EXPECT_EQ(rules.AttackAdvantage(*pc, enemy), 1);
+	enemy->SetBaseBit(IE_STATE_ID, STATE_SLEEP, false);
+	enemy->RefreshEffects();
+	// a ranged attack with an enemy at hand
+	ASSERT_TRUE(Combat5e::InReach(*enemy, *pc, pc->Pos));
+	game->rules5e.actionEconomy = true;
+	EXPECT_EQ(rules.AttackAdvantage(*pc, enemy, true), -1);
+	EXPECT_EQ(rules.AttackAdvantage(*pc, enemy, false), 0);
+}
+
+TEST_F(Combat5eTest, HostOptions)
+{
+	FifthEditionRules::HostOptions options;
+	EXPECT_TRUE(options.Set("ONE_SLOTTED_SPELL", 1));
+	EXPECT_TRUE(options.Set("CHARACTER_LEVEL_CAP", 30));
+	EXPECT_TRUE(options.Set("ABILITY_SCORES", 2));
+	EXPECT_FALSE(options.Set("ABILITY_SCORES", 3));
+	EXPECT_FALSE(options.Set("MULTICLASS_XP_PERCENT", 0));
+	EXPECT_FALSE(options.Set("NO_SUCH_OPTION", 0));
+	const std::string text = options.Encode();
+	FifthEditionRules::HostOptions decoded;
+	EXPECT_TRUE(decoded.Decode(text));
+	EXPECT_EQ(decoded, options);
+	FifthEditionRules::HostOptions untouched;
+	EXPECT_FALSE(untouched.Decode("ONE_SLOTTED_SPELL=1;BOGUS=2"));
+	EXPECT_EQ(untouched, FifthEditionRules::HostOptions()) << "nothing set from a bad text";
+	EXPECT_FALSE(untouched.Decode("ONE_SLOTTED_SPELL=x"));
+	EXPECT_TRUE(untouched.Decode(""));
+
+	// the host's command sets the game's options and the rules follow
+	game->rules5e.loaded = true;
+	Command cmd(CommandVerb::GameOption5e);
+	cmd.text = "OPPORTUNITY_ATTACKS";
+	cmd.ints[0] = 1;
+	cmd.seat = game->GetCommandQueue().hostSeat;
+	EXPECT_TRUE(ApplyCommand(*game, cmd));
+	EXPECT_TRUE(game->options5e.opportunityAttacks);
+	EXPECT_TRUE(game->rules5e.opportunityAttacks);
+	cmd.ints[0] = 7;
+	EXPECT_FALSE(ApplyCommand(*game, cmd)) << "out of range";
+	// another seat may not
+	cmd.ints[0] = 0;
+	cmd.seat = uint8_t(game->GetCommandQueue().hostSeat + 1);
+	std::string reason;
+	EXPECT_FALSE(CheckPeerCommand(*game, cmd, &reason));
+	EXPECT_FALSE(ApplyCommand(*game, cmd));
+	EXPECT_TRUE(game->options5e.opportunityAttacks);
+}
+
+TEST_F(Combat5eTest, StateIsHashedOnlyWhenUsed)
+{
+	const uint64_t before = ComputeStateHash(*game);
+	SwitchOn();
+	game->rules5e.loaded = false;
+	EXPECT_EQ(ComputeStateHash(*game), before) << "switches are not state; unused tokens hash nothing";
+	Combat5e::UseReaction(*pc);
+	const uint64_t used = ComputeStateHash(*game);
+	EXPECT_NE(used, before);
+	pc->combat5e = ActorCombat5e();
+	EXPECT_EQ(ComputeStateHash(*game), before);
+	game->rules5e.loaded = true;
+	EXPECT_NE(ComputeStateHash(*game), before) << "a 5e game hashes its host options";
+}
+
+TEST_F(Combat5eTest, SidecarKeepsOptionsPromptsAndPartyState)
+{
+	FifthEditionRules& rules = SwitchOn();
+	// the sidecar keeps party members by their place (area actors by ID, applied with the area)
+	Actor* member = game->GetPC(0, false);
+	bool joined = false;
+	if (!member) {
+		member = gamedata->GetCreature(ResRef("protagon"));
+		ASSERT_NE(member, nullptr);
+		game->JoinParty(member, JP_JOIN);
+		joined = true;
+	}
+	Actor* pc = member;
+	Combat5e::UseBonusAction(*pc);
+	Combat5e::SetSetting(*pc, Combat5e::OpportunityAttack, ActorCombat5e::Setting::Never);
+	pc->combat5e.concentration = "tstconc1";
+	FifthEditionRules::HostOptions options = game->options5e;
+	options.Set("ONE_SLOTTED_SPELL", 1);
+	options.Set("CHARACTER_LEVEL_CAP", 12);
+	game->SetHostOptions5e(options);
+	Combat5e::Ask(*game, *pc, Combat5e::OpportunityAttack, *enemy);
+	ASSERT_EQ(game->reactionPrompts5e.size(), 1u);
+	const ActorCombat5e state = pc->combat5e;
+	const std::vector<ReactionPrompt5e> prompts = game->reactionPrompts5e;
+	const uint32_t nextPrompt = game->nextReactionPrompt5e;
+
+	const path_t folder = PathJoin(path_t(testing::TempDir()), fmt::format("gemrb-combat5e-{}", getpid()));
+	DelTree(folder, false);
+	ASSERT_TRUE(MakeDirectories(folder));
+	ASSERT_TRUE(SimulationSave::Write(folder, *game));
+
+	pc->combat5e = ActorCombat5e();
+	game->reactionPrompts5e.clear();
+	game->nextReactionPrompt5e = 1;
+	game->SetHostOptions5e(FifthEditionRules::HostOptions());
+	EXPECT_FALSE(rules.oneSlottedSpell);
+	SimulationSave::ApplyRulesState(folder, *game);
+	EXPECT_EQ(pc->combat5e, state);
+	EXPECT_EQ(game->options5e, options);
+	EXPECT_TRUE(game->rules5e.oneSlottedSpell);
+	ASSERT_EQ(game->reactionPrompts5e.size(), prompts.size());
+	EXPECT_EQ(game->reactionPrompts5e[0].id, prompts[0].id);
+	EXPECT_EQ(game->reactionPrompts5e[0].reaction, prompts[0].reaction);
+	EXPECT_EQ(game->nextReactionPrompt5e, nextPrompt);
+	DelTree(folder, false);
+	RemoveDirectory(folder);
+	pc->combat5e = ActorCombat5e();
+	if (joined) game->LeaveParty(pc);
+}
+
+}
+
+#endif

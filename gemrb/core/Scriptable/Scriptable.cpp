@@ -7,6 +7,7 @@
 #include "ie_stats.h"
 #include "strrefs.h"
 
+#include "Combat5e.h"
 #include "DialogHandler.h"
 #include "DisplayMessage.h"
 #include "Game.h"
@@ -872,6 +873,8 @@ void Scriptable::CreateProjectile(const ResRef& spellResRef, ieDword tgt, int le
 		assert(pro);
 		if (caster) {
 			ModifyProjectile(pro, &spl, tgt, level);
+			// 5e spell attack rolls and upcasting (5espells.2da)
+			Combat5e::ModifySpellProjectile(*caster, spellResRef, *pro, tgt);
 		}
 		// only one wall of the same type can be up at the same time
 		if (pro->ExtFlags & PEF_WALL && !area->IsProjectileUnique(pro->GetType())) {
@@ -884,6 +887,12 @@ void Scriptable::CreateProjectile(const ResRef& spellResRef, ieDword tgt, int le
 		} else {
 			area->AddProjectile(std::move(pro), origin, objects.LastTargetPos);
 		}
+	}
+
+	if (caster) {
+		// 5e: the round's slotted spell, concentration; an upcast is spent
+		Combat5e::NoteSpellCast(*caster, spellResRef);
+		if (caster->combat5e.upcastSpell == spellResRef) Combat5e::SetUpcast(*caster, ResRef(), 0);
 	}
 
 	ieDword spellnum = ResolveSpellNumber(spellResRef);
@@ -1317,6 +1326,8 @@ int Scriptable::CastSpellPoint(const Point& target, bool deplete, bool instant, 
 	if (!instant && duration) {
 		SpellcraftCheck(actor, SpellResRef);
 		if (actor) actor->CureInvisibility();
+		// 5e: enemies may counter it (a SPELL reaction)
+		if (actor && Combat5e::Enabled()) Combat5e::ReactToSpell(*actor);
 	}
 	return duration;
 }
@@ -1361,6 +1372,8 @@ int Scriptable::CastSpell(Scriptable* target, bool deplete, bool instant, bool n
 		SpellcraftCheck(actor, SpellResRef);
 		// self-targeted spells that are not hostile maintain invisibility
 		if (actor && target != this) actor->CureInvisibility();
+		// 5e: enemies may counter it (a SPELL reaction)
+		if (actor && Combat5e::Enabled()) Combat5e::ReactToSpell(*actor);
 	}
 	return duration;
 }

@@ -11,6 +11,7 @@
 #include "strrefs.h"
 #include "versions.h"
 
+#include "Combat5e.h"
 #include "CombatInfo.h"
 #include "EffectQueue.h"
 #include "Game.h"
@@ -458,6 +459,9 @@ public:
 	// IE_CLASS stays the first class and IE_LEVEL is the character level (their sum). Not in the CRE: the
 	// save sidecar keeps it (SimulationSave), the state hash covers it.
 	ClassLevels5e classLevels5e;
+	// 5e action economy, concentration and reaction settings (core/Combat5e.h): game state, hashed with the
+	// actor and kept in the save sidecar (chunk C5EA)
+	ActorCombat5e combat5e;
 
 	ResRef BardSong; //custom bard song (updated by fx)
 
@@ -524,6 +528,7 @@ public:
 	WeaponInfo weaponInfo[2] {};
 	int attackcount = 0; // how many attacks left in this round, must be public for cleave opcode
 	bool usedLeftHand = false; // which weaponInfo index was used in an attack last
+	bool offhandBonus5e = false; // 5e OFFHAND_BONUS_ACTION: this round's last attack is the off-hand's bonus action
 	int LastDamageType = 0;
 	int LastDamage = 0;
 	ResRef BackstabResRef = "*"; // apply on successful backstab
@@ -889,6 +894,14 @@ public:
 			      int& DamageBonus, int& speed, int& CriticalBonus, int& style, const Actor* target);
 	/* performs attack against target */
 	void PerformAttack(ieDword gameTime);
+	/* 5e: one melee attack outside the round's attacks (an opportunity attack); false if none could be made */
+	bool OpportunityAttack5e(Actor* target);
+
+private:
+	/* the attack roll and its outcome (damage, criticals, feedback) of an attack that was made */
+	void ResolveAttack(Actor* target, const WeaponInfo& wi, int tohit, int DamageBonus, int CriticalBonus, std::string& buffer);
+
+public:
 	/* returns the adjusted weapon range, since items have odd values stored */
 	unsigned int GetWeaponRange(bool leftOrRight) const;
 	/* filter out any damage reduction that is cancelled by high weapon enchantment and return the resulting resistance */

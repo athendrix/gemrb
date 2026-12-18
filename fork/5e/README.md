@@ -40,6 +40,25 @@ spell states). Unknown rows are logged and ignored.
 | `DISADV_AGAINST` | spell state | Attack rolls against the actor have disadvantage (for example a dodging target). | engine |
 | `ADV_SAVE` | spell state | The actor's saving throws have advantage. Needs `SAVES`. | engine |
 | `DISADV_SAVE` | spell state | The actor's saving throws have disadvantage. Needs `SAVES`. | engine |
+| `ADV_SAVE_SPELL` ... `ADV_SAVE_POLY` | spell state | Advantage on one engine save type only (`SPELL`, `BREATH`, `DEATH`, `WANDS`, `POLY`): a dwarf's `ADV_SAVE_DEATH` is advantage against poison. | engine |
+| `DISADV_SAVE_SPELL` ... `DISADV_SAVE_POLY` | spell state | Disadvantage on one save type. | engine |
+| `CONDITION_ADVANTAGE` | 0/1 | Conditions give attack advantage (below): blinded attackers have disadvantage, attacks against blinded, helpless or sleeping targets advantage, unseen attackers advantage, ranged attacks with a hostile at hand (5 ft) disadvantage. | engine |
+| `ACTION_ECONOMY` | 0/1 | Bonus actions and reactions (below); needed by the rows after it. | engine |
+| `OFFHAND_BONUS_ACTION` | 0/1 | The off-hand attack is the bonus action, not one of the round's attacks. | engine |
+| `CONCENTRATION` | 0/1 | One concentration spell (`CONC` in `5espells.2da`) at a time, broken by damage. | engine |
+| `UPCASTING` | 0/1 | Spells cast from a higher slot scale by their `UPDICE`/`UPREPEAT` (spontaneous books). | engine + GUI |
+| `ONE_SLOTTED_SPELL` | 0/1, host option | One spell that uses a slot (level 1+) per round, the 2024 rule. Cantrips, innate abilities and reactions are free. | engine |
+| `OPPORTUNITY_ATTACKS` | 0/1, host option | Leaving a hostile's melee reach provokes an attack (its reaction). | engine |
+| `TURN_BASED` | 0, host option | Placeholder: nothing reads it yet. | - |
+| `ABILITY_SCORES` | 0 rolled, 1 point buy, 2 standard array; host option | Stored with the game for character generation; the chargen screens still roll. | (GUI) |
+| `LEVELUP_HP` | 0 average, 1 rolled; host option | Stored with the game; level-ups still use the tables (the mod's are the 5e average). | (GUI) |
+
+The rows marked *host option* (and `CHARACTER_LEVEL_CAP`, `XP_PER_LEVEL_ABOVE_20`,
+`MULTICLASS_XP_PERCENT`) are only the defaults: the host chooses them once at a new game (the
+Valhalla lobby, `ValhallaStart.py`, or the single-player new game, `bg2/Start2.py`, both through
+`GameOptions5e.py`). The game keeps them (`Game::options5e`, saved in the sidecar and hashed) and
+the rules read the game's values. `GemRB.SetGameOption5e` changes one later: a host-only command
+(`GameOption5e`).
 
 Spell states are `SPLSTATE.IDS` values (the mod appends its own states and writes the numbers
 into this table at install time). They are set with opcode 328 (Set spell state), so any spell,
@@ -68,6 +87,20 @@ Rows `0`–`9` (spell level), column `DC`. The save DC of effects whose caster h
 ability: traps, items, monsters, scripts. The default (without the table) is the sample:
 12 13 14 15 16 17 18 18 19 19, the DC of a typical 5e caster of the level that casts that spell
 (8 + proficiency + 4 or 5).
+
+### `5espells.2da`: the 5e rules of spells
+
+Rows are SPL resrefs; a spell without a row is an ordinary action. Columns:
+
+| Column | Values | Used for |
+|---|---|---|
+| `ACTION` | `A` (action, default), `B` bonus action, `R` reaction | With `ACTION_ECONOMY`. |
+| `TRIGGER` | `HIT`, `DAMAGED`, `SPELL` | What fires a reaction spell: being hit by an attack (Shield), being damaged by a creature (Hellish Rebuke: cast at it), an enemy in sight starting to cast (Counterspell: its spell fails). |
+| `HITAC` | AC bonus | A `HIT` reaction's AC bonus: the hit is checked again with it. |
+| `CONC` | 0/1 | A concentration spell. |
+| `ATTACK` | `MELEE`, `RANGED` or `*` | A spell attack roll against an actor target: d20 + proficiency + casting ability modifier against AC (`20 − AC`); a natural 20 doubles the damage dice, a natural 1 misses; a miss carries no effects. Use it on spells without a save. |
+| `UPDICE` | `XdY` or `*` | Per slot level above the spell's: X more dice on its damage (opcode 12) and healing (opcode 17) effects. |
+| `UPREPEAT` | count | Per slot level above: its effects once more each (one more missile). |
 
 ### Known spells tables
 
@@ -110,6 +143,64 @@ Attack rolls (`Actor::PerformAttack`) roll the d20 twice and keep the higher (ad
 lower (disadvantage); saves use the second die rolled with the first. Both draw from the
 simulation RNG only, so deterministic games stay deterministic. Without these rows no extra
 die is drawn and the random sequence is unchanged.
+
+### Action economy (`ACTION_ECONOMY`, `OFFHAND_BONUS_ACTION`, `ONE_SLOTTED_SPELL`)
+
+Every creature has a bonus action and a reaction each round (6 seconds of game time: the round
+is `GameTime / round size`, the same for everyone, so nothing has to refresh them; each stores
+the round it last used them, `ActorCombat5e`, saved in the sidecar and hashed only when used).
+
+- **Bonus-action spells** (`ACTION B`): while the bonus action is unused the spell is cast at
+  once, without casting time, and the creature's current action (an attack, a spell being cast,
+  walking) goes on. A player's cast goes through the same `Action` command as any cast
+  (`ApplyBonusActionSpell`); a script's `Spell()` through `SpellCore`. Once the bonus action is
+  spent, it is an ordinary cast.
+- **Off-hand attacks** (`OFFHAND_BONUS_ACTION`): `Actor::InitRound` takes the off-hand attack out
+  of the round's attacks and gives it back as the bonus action, the last attack of the round.
+  Spent bonus actions (a bonus-action spell) mean no off-hand attack.
+- **One slotted spell per round** (`ONE_SLOTTED_SPELL`): a creature that cast a level 1+ wizard
+  or priest spell this round waits for the next round to cast another. Reaction spells don't
+  count.
+- **Reactions**: an opportunity attack or a reaction spell (`ACTION R`). Each creature has a
+  setting per reaction (`*OPPORT` for opportunity attacks, or the spell's resref): Always, Never
+  or Ask. Party members default to Always for opportunity attacks and Ask for reaction spells
+  that use a slot; creatures the players don't control always react. A `HIT` reaction set to
+  Always is only cast when it turns that hit into a miss. **Ask** pauses the game (for every
+  seat), and the reactor's player answers (`GemRB.AnswerReaction5e`, the `Reaction5e` command;
+  `Reactions5e.py` shows the question to the seat that commands the creature and tells the others
+  whom the game waits for). An opportunity attack answered yes still catches the creature that
+  left; for a `HIT` reaction the hit that asked stands and the spell protects from the following
+  attacks (the attack roll can't wait for an answer). A prompt left when the game runs on
+  unpaused counts as no. `GemRB.SetReaction5e` / `GetReactions5e` change and list the settings
+  (the `ReactionSetting5e` command).
+
+### Opportunity attacks (`OPPORTUNITY_ATTACKS`)
+
+After every step (`Map::UpdateScripts`), a creature that leaves the melee reach of a hostile
+that can see it provokes one attack from it (main-hand melee weapon, outside the round's
+attacks), which spends that hostile's reaction. The Disengage action (`GemRB.Disengage5e`, the
+`Disengage5e` command) spends the round's attacks and lets the creature walk away that round.
+
+Creatures the players don't control avoid provoking (`AttackCore`): when an enemy is in reach
+and their target is not, they fight the nearest one in reach instead (lowest global ID on a tie);
+with nobody in reach to fight, they Disengage while their round's attacks are unused. All of this
+reads only simulation state, so it is deterministic.
+
+### Spell attacks, save DCs, concentration, upcasting
+
+- **Spell attack rolls** (`ATTACK` in `5espells.2da`): rolled when the projectile is made, from
+  the simulation RNG, with the attack advantage rules (a ranged spell attack with a hostile at
+  hand has disadvantage with `CONDITION_ADVANTAGE`).
+- **Save DCs**: with `SAVES`, a caster whose class has a `CASTING` ability uses 8 + proficiency +
+  that modifier; the spell level table is only for casters without one (unchanged).
+- **Concentration** (`CONCENTRATION`, `CONC 1`): casting a concentration spell ends the previous
+  one (its effects, from that caster, on everyone in the loaded areas). Damage asks for a CON save
+  (the engine's death save, with `SAVES` its 5e modifier) against max(10, damage / 2); failing,
+  dying or being incapacitated ends it. Once its effects have all expired, it is over.
+- **Upcasting** (`UPCASTING`): `GemRB.Upcast5e` spends a higher-level slot of a spontaneous
+  book and casts the lower-level known spell from it (like `PrepareSpontaneousCast`): its
+  `UPDICE` and `UPREPEAT` apply per level of difference. Memorising casters cast the copies they
+  memorised, as before.
 
 ### Hit points (`CON_BONUS_LEVEL`)
 
@@ -260,13 +351,15 @@ of its own):
   computes the caster's DC; keep only penalties that mean something in 5e.
 - **The flat `SAVE*` tables and `SAVECNDH`/`SAVECNG`**: harmless but unused. Racial save
   advantage (Dwarf vs poison, Gnome vs magic) needs effects with `ADV_SAVE`, which applies to all
-  saves; per-save advantage isn't possible yet.
+  saves; use the per-type rows (`ADV_SAVE_DEATH` for poison).
 - **The specialist −1 slot spell (opcode 42)** of component 10: with `NO_SPECIALIST_SLOT` it would
   remove a real slot. Clearing the forbidden-school bits is unneeded with `NO_OPPOSITION`.
 - **`classes.2da` override**: unneeded with `CON_BONUS_LEVEL`.
 - **Multiclass hit point tables** (`HPFM`, ... the mean of the classes): GemRB uses each class's own
   table; with `MULTICLASS_TOGETHER` it adds them up per class level, so they are unused.
 - **Advantage stand-ins** (+4/−4 to-hit, rules-spec 2.9): replace with spell states.
+- **`5espells.2da`** for the spells it changes: bonus actions, reactions, concentration, spell
+  attacks (the attack-roll cantrips lose their stand-in save) and upcasting.
 
 ## Not done yet
 
@@ -287,7 +380,12 @@ of its own):
 - Multiclassing checked by gtest (formulas, proficiency) and demo/Tests.py (formulas) only, not
   in a running BG2.
 - Dual-classing into a prepared priest (`DualClass.py`) still learns the whole level-1 list.
-- Per-save-type advantage, and advantage on ability checks.
+- Advantage on ability checks.
+- Combat rules (action economy, reactions, opportunity attacks, concentration, spell attacks,
+  upcasting): checked by gtest (`Test_Combat5e.cpp`) and the real-data suite's table checks, not
+  in a running BG2 yet. The `ABILITY_SCORES` and `LEVELUP_HP` host options are stored only. No
+  GUI yet for the reaction settings (the Python calls exist), Disengage or upcasting; the Ask
+  prompt in a Valhalla client needs the client to see the game's prompts.
 - 5e monster save proficiencies (creatures without a class row get none).
 - The priest choice reuses the level-up mage spell window (`GUIREC` window 8); its title still
   says mage spells. Checked for syntax and logic only, not in a running BG2.

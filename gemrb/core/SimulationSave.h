@@ -75,6 +75,17 @@ class Game;
  *         seat and scripting name. Applied in every mode with NOTE and CLSL; a slot whose
  *         member is no longer that one goes back to the host.
  *
+ *   C5EG  (only in games with 5erules.2da, or with open reaction questions) the 5e host options
+ *         (Game::options5e): count, then name and value per option (FifthEditionRules::HostOptions
+ *         names); then the next prompt ID and the open reaction prompts (Game::reactionPrompts5e):
+ *         count, then ID, actor, reaction, source and tick. Applied in every mode.
+ *   C5EA  (only when some actor has any) the 5e combat state (Actor::combat5e): count, then per
+ *         actor its list (0 party, 1 NPCs, 2 an area actor), index (global ID for list 2), scripting
+ *         name, the rounds of the bonus action, reaction, slotted spell, Disengage and attack, the
+ *         concentration spell, the upcast spell and levels, and the reaction settings (count, then
+ *         key and setting). Lists 0 and 1 are applied in every mode by place and name, list 2 on
+ *         Commit() by global ID and name.
+ *
  * Not kept: visual effects (no IE format stores them; effect-owned overlays are recreated by
  * their effects with fresh timing) and projectiles in flight (not saved at all), so neither
  * are their clocks. What the GAM stores (weather bits, game time in seconds, ...) is not

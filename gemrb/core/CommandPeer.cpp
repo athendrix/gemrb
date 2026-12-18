@@ -545,6 +545,12 @@ namespace {
 					CheckedBatch() = outer;
 					return ok;
 				}
+			case CommandVerb::Reaction5e:
+			case CommandVerb::ReactionSetting5e:
+			case CommandVerb::Disengage5e:
+			case CommandVerb::Upcast5e:
+			case CommandVerb::GameOption5e:
+				return CommandDetail::CheckPeerCombat5e(game, cmd, reason);
 			case CommandVerb::None:
 			case CommandVerb::Count:
 				return Refuse(reason, "unknown verb");
@@ -610,9 +616,11 @@ bool CheckSessionCommand(const Command& cmd, std::string* reason)
 		case CommandVerb::NewGame:
 			// it ends the game for every seat, as the host's start menu does
 			if (!host) return Refuse(reason, "host only");
-			if (!noObjects || cmd.ints[0] < 0 || cmd.ints[0] > 1 || cmd.ints[1] || cmd.ints[2] || cmd.ints[3] || !cmd.text.empty()) {
+			if (!noObjects || cmd.ints[0] < 0 || cmd.ints[0] > 1 || cmd.ints[1] || cmd.ints[2] || cmd.ints[3]) {
 				return Refuse(reason, "new game campaign");
 			}
+			// the 5e host options (FifthEditionRules::HostOptions::Encode)
+			if (cmd.text.size() > 512 || !FifthEditionRules::HostOptions().Decode(cmd.text)) return Refuse(reason, "new game options");
 			return true;
 		case CommandVerb::StartGame:
 			if (!host) return Refuse(reason, "host only");

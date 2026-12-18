@@ -9,6 +9,7 @@
 #include "strrefs.h"
 
 #include "CharAnimations.h"
+#include "Combat5e.h"
 #include "DialogHandler.h"
 #include "DisplayMessage.h"
 #include "Game.h"
@@ -1636,6 +1637,14 @@ void AttackCore(Scriptable* Sender, Scriptable* target, int flags)
 	    !WithinPersonalRange(attacker, target, weaponRange) ||
 	    !attacker->GetCurrentArea()->IsVisibleLOS(attacker->Pos, target->Pos) ||
 	    !CanSee(attacker, target, true, 0)) {
+		// 5e AI: walking off would provoke opportunity attacks; fight an enemy in reach instead, or Disengage
+		Actor* engaged = Combat5e::AvoidProvoking(*attacker, target);
+		if (engaged) {
+			attacker->FaceTarget(engaged);
+			Sender->objects.LastTarget = engaged->GetGlobalID();
+			attacker->PerformAttack(core->GetGame()->GameTime);
+			return;
+		}
 		MoveNearerTo(attacker, target, Feet2Pixels(weaponRange, angle));
 		return;
 	} else if (target->Type == ST_DOOR || target->Type == ST_CONTAINER) {
@@ -2284,6 +2293,28 @@ static bool InterruptSpellcasting(Scriptable* Sender)
 	return false;
 }
 
+// 5e (core/Combat5e.h): whether a cast may start now (ONE_SLOTTED_SPELL waits for the next round),
+// and whether it takes the bonus action instead (cast at once, without casting time)
+static bool StartCast5e(Scriptable* Sender, int& flags, bool& bonus)
+{
+	bonus = false;
+	Actor* act = Scriptable::As<Actor>(Sender);
+	if (!act || (flags & SC_NOINTERRUPT) || !Combat5e::Enabled()) return true;
+	if (Combat5e::IsBonusActionSpell(Sender->SpellResRef) && Combat5e::HasBonusAction(*act) &&
+	    !Combat5e::SlottedSpellBlocked(*act, Sender->SpellResRef)) {
+		bonus = true;
+		flags |= SC_INSTANT;
+		return true;
+	}
+	if (Combat5e::SlottedSpellBlocked(*act, Sender->SpellResRef)) {
+		if (!Sender->CurrentActionTicks) {
+			Log(COMBAT, "GameScript", "{}: one slotted spell per round, waiting", fmt::WideToChar { act->GetShortName() });
+		}
+		return false;
+	}
+	return true;
+}
+
 // shared spellcasting action code for casting on scriptables
 void SpellCore(Scriptable* Sender, Holder<Action>parameters, int flags)
 {
@@ -2416,7 +2447,10 @@ void SpellCore(Scriptable* Sender, Holder<Action>parameters, int flags)
 	if (!parameters->int2Parameter) {
 		duration = Sender->CurrentActionState--;
 	} else {
+		bool bonus = false;
+		if (!StartCast5e(Sender, flags, bonus)) return;
 		duration = Sender->CastSpell(tar, flags & SC_DEPLETE, flags & SC_INSTANT, flags & SC_NOINTERRUPT, level);
+		if (bonus && duration != -1) Combat5e::UseBonusAction(*static_cast<Actor*>(Sender));
 	}
 	if (Sender->Type == ST_DOOR) duration = 0;
 	if (duration == -1) {
@@ -2537,7 +2571,10 @@ void SpellPointCore(Scriptable* Sender, Holder<Action>parameters, int flags)
 	if (!parameters->int2Parameter) {
 		duration = Sender->CurrentActionState--;
 	} else {
+		bool bonus = false;
+		if (!StartCast5e(Sender, flags, bonus)) return;
 		duration = Sender->CastSpellPoint(parameters->pointParameter, flags & SC_DEPLETE, flags & SC_INSTANT, flags & SC_NOINTERRUPT, level);
+		if (bonus && duration != -1) Combat5e::UseBonusAction(*static_cast<Actor*>(Sender));
 	}
 	if (Sender->Type == ST_DOOR) duration = 0;
 	if (duration == -1) {

@@ -114,6 +114,101 @@ struct GEM_EXPORT FifthEditionRules {
 	int advantageSaveState = -1; // ADV_SAVE: the actor's saving throws
 	int disadvantageSaveState = -1; // DISADV_SAVE
 
+	// per-save type advantage (ADV_SAVE_SPELL ... DISADV_SAVE_POLY): spell states by engine save type
+	// (0 spell, 1 breath, 2 death, 3 wands, 4 polymorph); -1 for none. A dwarf's advantage against poison
+	// is the death save's.
+	std::array<int, 5> advantageSaveTypeState { -1, -1, -1, -1, -1 };
+	std::array<int, 5> disadvantageSaveTypeState { -1, -1, -1, -1, -1 };
+	// CONDITION_ADVANTAGE: the engine's own conditions give attack advantage and disadvantage (an unseen
+	// attacker, a blinded attacker or target, a helpless target, a ranged attack with an enemy in reach)
+	bool conditionAdvantage = false;
+
+	// --- the action economy (rules-spec 7a; core/Combat5e.h) ---
+	// ACTION_ECONOMY: a bonus action and a reaction per 6-second round; 5espells.2da marks the spells
+	bool actionEconomy = false;
+	// OFFHAND_BONUS_ACTION: the off-hand attack leaves the attack count and takes the bonus action
+	bool offhandBonusAction = false;
+	// CONCENTRATION: one concentration spell at a time, kept by CON saves when damaged
+	bool concentration = false;
+	// UPCASTING: a spell cast from a higher slot scales by its 5espells.2da UPDICE and UPREPEAT
+	bool upcasting = false;
+
+	/**
+	 * The rules the host chooses for a game (rules-spec 7b): the defaults come from 5erules.2da, the
+	 * game keeps the chosen ones (Game::options5e: hashed and saved) and copies them here
+	 * (ApplyHostOptions), so the rules read them like any switch.
+	 */
+	struct HostOptions {
+		bool oneSlottedSpell = false; // ONE_SLOTTED_SPELL: one slotted spell per round (2024)
+		bool opportunityAttacks = false; // OPPORTUNITY_ATTACKS
+		bool turnBased = false; // TURN_BASED: placeholder, nothing reads it yet
+		int characterLevelCap = 20; // CHARACTER_LEVEL_CAP
+		int xpPerLevelAbove20 = 0; // XP_PER_LEVEL_ABOVE_20
+		int multiclassXPPercent = 75; // MULTICLASS_XP_PERCENT
+		int abilityScores = 0; // ABILITY_SCORES: 0 rolled, 1 point buy, 2 standard array
+		int levelUpHP = 0; // LEVELUP_HP: 0 the fixed average, 1 rolled
+
+		bool operator==(const HostOptions& o) const
+		{
+			return oneSlottedSpell == o.oneSlottedSpell && opportunityAttacks == o.opportunityAttacks && turnBased == o.turnBased &&
+				characterLevelCap == o.characterLevelCap && xpPerLevelAbove20 == o.xpPerLevelAbove20 &&
+				multiclassXPPercent == o.multiclassXPPercent && abilityScores == o.abilityScores && levelUpHP == o.levelUpHP;
+		}
+		bool operator!=(const HostOptions& o) const { return !(*this == o); }
+		/** Sets an option by its 5erules.2da row name; false for an unknown name or a value out of range. */
+		bool Set(const std::string& name, int value);
+		/** The value of an option by row name; false for an unknown name. */
+		bool Get(const std::string& name, int& value) const;
+		/** The option row names, in a fixed order. */
+		static const std::vector<std::string>& Names();
+		/** "NAME=VALUE;..." of every option (a NewGame command's text). */
+		std::string Encode() const;
+		/** Sets the options of an Encode() text; false (and nothing set) if any is unknown or invalid. */
+		bool Decode(const std::string& text);
+	};
+	bool oneSlottedSpell = false;
+	bool opportunityAttacks = false;
+	bool turnBased = false;
+	int abilityScoreMethod = 0;
+	int levelUpHPRolled = 0;
+	/** The host options as the tables (or the last ApplyHostOptions) set them. */
+	HostOptions GetHostOptions() const;
+	void ApplyHostOptions(const HostOptions& options);
+
+	/** A spell's 5e rules, from 5espells.2da (rows: SPL resrefs). */
+	struct SpellRules {
+		enum class Action : uint8_t {
+			Action,
+			Bonus,
+			Reaction
+		};
+		// what fires a reaction spell
+		enum class Trigger : uint8_t {
+			None,
+			Hit,
+			Damaged,
+			EnemySpell
+		};
+		enum class Attack : uint8_t {
+			None,
+			Melee,
+			Ranged
+		};
+		Action action = Action::Action; // ACTION: A, B or R
+		Trigger trigger = Trigger::None; // TRIGGER: HIT (hit by an attack), DAMAGED (by a creature), SPELL (an enemy casts in sight)
+		int reactionAC = 0; // HITAC: a HIT reaction's AC bonus; the hit is checked again with it
+		bool concentration = false; // CONC: 1
+		Attack attack = Attack::None; // ATTACK: MELEE or RANGED, a spell attack roll against the target's AC
+		int upcastDice = 0; // UPDICE: XdY more damage or healing dice per slot level above the spell's
+		int upcastSides = 0;
+		int upcastRepeat = 0; // UPREPEAT: more applications of the spell's effects per slot level (darts, rays)
+	};
+	std::map<ResRef, SpellRules> spells;
+	const SpellRules* GetSpell(const ResRef& spell) const;
+
+	/** Whether 5erules.2da exists: the game plays by these rules at all (its host options are hashed and saved). */
+	bool loaded = false;
+
 	// DC by spell level (0-9) for effects whose caster has no casting class (items, traps, monsters)
 	std::array<int, 10> fallbackSaveDC { 12, 13, 14, 15, 16, 17, 18, 18, 19, 19 };
 
@@ -246,10 +341,17 @@ struct GEM_EXPORT FifthEditionRules {
 	int SaveModifier(const Actor& target, ieDword type) const;
 	/** 8 + proficiency + casting modifier of the caster, or the fallback for the spell level. */
 	int SaveDC(const Actor* caster, const Effect* fx) const;
+	/** The caster's spellcasting ability (IE_INT, ...): its class's CASTING, the best of its 5e classes; 0 for none. */
+	ieDword CastingAbility(const Actor& caster) const;
+	/** A spell attack's bonus: proficiency + casting modifier, or the fallback DC of the spell level - 8. */
+	int SpellAttackBonus(const Actor& caster, int spellLevel) const;
+	/** Advantage on a save of an engine type (0 spell ... 4 polymorph): ADV_SAVE and the per-type states. */
+	int SaveAdvantage(const Actor& actor, ieDword type) const;
 
 	/** 1 for advantage, -1 for disadvantage, 0 for neither or both. */
 	static int Combine(bool advantage, bool disadvantage);
-	int AttackAdvantage(const Actor& attacker, const Actor* target) const;
+	/** Attack advantage: the spell states, and with CONDITION_ADVANTAGE the engine's conditions (ranged: a ranged attack). */
+	int AttackAdvantage(const Actor& attacker, const Actor* target, bool ranged = false) const;
 	int SaveAdvantage(const Actor& actor) const;
 	bool HasSaveAdvantageStates() const;
 };

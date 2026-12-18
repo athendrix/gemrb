@@ -86,6 +86,7 @@ Game::Game(void)
 	ruleOptions = RuleOptions::FromConfig();
 	// like the RNG, a game being built already plays by its own rules
 	rules5e = FifthEditionRules::Load();
+	options5e = rules5e.GetHostOptions();
 	FifthEditionRules::SetActive(&rules5e);
 
 	SetScript(core->GlobalScript, 0);
@@ -1980,6 +1981,8 @@ bool Game::SimulationTick()
 		RealTime++;
 		return false;
 	}
+	// 5e reactions nobody answered while paused are declined
+	Combat5e::DropStalePrompts(*this);
 
 	// don't update scripts if we're fading in or out or shaking the screen
 	if (timer.HoldsScripts()) {
@@ -2021,6 +2024,12 @@ bool Game::SimulationTick()
 	RealTime++;
 	UpdateScripts();
 	return true;
+}
+
+void Game::SetHostOptions5e(const FifthEditionRules::HostOptions& options)
+{
+	options5e = options;
+	rules5e.ApplyHostOptions(options);
 }
 
 void Game::SetTimedEvent(EventHandler func, int count)

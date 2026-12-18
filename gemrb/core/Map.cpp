@@ -10,6 +10,7 @@
 #include "ie_stats.h"
 #include "strrefs.h"
 
+#include "Combat5e.h"
 #include "DisplayMessage.h"
 #include "Game.h"
 #include "GameData.h"
@@ -478,6 +479,7 @@ void Map::UpdateScripts()
 	}
 
 	ieDword time = game->Ticks; // make sure everything moves at the same time
+	const bool combat5e = Combat5e::Enabled();
 
 	//Run actor scripts (only for 0 priority)
 	const auto& runQueue = queue[int(Priority::RunScripts)];
@@ -534,9 +536,15 @@ void Map::UpdateScripts()
 						   actor->GetScriptName(), actor->Pos, actor->Destination);
 				actor->NewPath();
 			}
+		} else if (combat5e) {
+			const Point oldPos = actor->Pos;
+			DoStepForActor(actor, time);
+			// 5e: leaving an enemy's reach provokes opportunity attacks
+			Combat5e::AfterStep(*actor, oldPos);
 		} else {
 			DoStepForActor(actor, time);
 		}
+		if (combat5e) Combat5e::ActorTick(*actor);
 	}
 
 	//clean up effects on dead actors too

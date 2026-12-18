@@ -10,6 +10,7 @@
 #include "Effect.h"
 #include "GameData.h"
 #include "Interface.h"
+#include "Map.h"
 #include "SymbolMgr.h"
 #include "TableMgr.h"
 
@@ -88,11 +89,94 @@ static std::vector<std::vector<FifthEditionRules::AbilityMinimum>> Prerequisites
 	return alternatives;
 }
 
+// ADV_SAVE_SPELL, ... : the engine save type (0 spell ... 4 polymorph) of a per-type row; -1 for other rows
+static int SaveTypeRow(const std::string& name, const std::string& prefix)
+{
+	static const std::array<std::string, 5> types = { "SPELL", "BREATH", "DEATH", "WANDS", "POLY" };
+	if (name.compare(0, prefix.size(), prefix) != 0) return -1;
+	const std::string type = name.substr(prefix.size());
+	for (size_t i = 0; i < types.size(); ++i) {
+		if (type == types[i]) return int(i);
+	}
+	return -1;
+}
+
+// 5espells.2da: the 5e rules of the spells (rules-spec 7a, 6): rows are SPL resrefs
+static void LoadSpellRules(FifthEditionRules& rules)
+{
+	AutoTable table = gamedata->LoadTable("5espells", true);
+	if (!table) return;
+	using SpellRules = FifthEditionRules::SpellRules;
+	auto column = [&table](const char* name) { return table->GetColumnIndex(TableMgr::key_t(name)); };
+	const auto actionColumn = column("ACTION");
+	const auto triggerColumn = column("TRIGGER");
+	const auto hitACColumn = column("HITAC");
+	const auto concColumn = column("CONC");
+	const auto attackColumn = column("ATTACK");
+	const auto diceColumn = column("UPDICE");
+	const auto repeatColumn = column("UPREPEAT");
+	auto field = [&table](TableMgr::index_t row, TableMgr::index_t col) -> std::string {
+		if (col == TableMgr::npos) return "*";
+		std::string value = table->QueryField(row, col);
+		std::transform(value.begin(), value.end(), value.begin(), [](unsigned char c) { return char(toupper(c)); });
+		return value;
+	};
+	auto number = [&field](TableMgr::index_t row, TableMgr::index_t col) {
+		const std::string value = field(row, col);
+		return IsNumber(value) ? atoi(value.c_str()) : 0;
+	};
+	for (TableMgr::index_t row = 0; row < table->GetRowCount(); ++row) {
+		const std::string& name = table->GetRowName(row);
+		if (name.empty() || name.size() > 8) {
+			Log(WARNING, "Rules5e", "Bad spell '{}' in 5espells.2da", name);
+			continue;
+		}
+		SpellRules spell;
+		const std::string action = field(row, actionColumn);
+		if (action == "B") {
+			spell.action = SpellRules::Action::Bonus;
+		} else if (action == "R") {
+			spell.action = SpellRules::Action::Reaction;
+		}
+		const std::string trigger = field(row, triggerColumn);
+		if (trigger == "HIT") {
+			spell.trigger = SpellRules::Trigger::Hit;
+		} else if (trigger == "DAMAGED") {
+			spell.trigger = SpellRules::Trigger::Damaged;
+		} else if (trigger == "SPELL") {
+			spell.trigger = SpellRules::Trigger::EnemySpell;
+		}
+		if (spell.action == SpellRules::Action::Reaction && spell.trigger == SpellRules::Trigger::None) {
+			Log(WARNING, "Rules5e", "Reaction spell '{}' in 5espells.2da has no TRIGGER", name);
+		}
+		spell.reactionAC = std::max(0, number(row, hitACColumn));
+		spell.concentration = number(row, concColumn) != 0;
+		const std::string attack = field(row, attackColumn);
+		if (attack == "MELEE") {
+			spell.attack = SpellRules::Attack::Melee;
+		} else if (attack == "RANGED") {
+			spell.attack = SpellRules::Attack::Ranged;
+		}
+		// XdY
+		const std::string dice = field(row, diceColumn);
+		const size_t d = dice.find('D');
+		if (d != std::string::npos && IsNumber(dice.substr(0, d)) && IsNumber(dice.substr(d + 1))) {
+			spell.upcastDice = Clamp(atoi(dice.substr(0, d).c_str()), 0, 20);
+			spell.upcastSides = Clamp(atoi(dice.substr(d + 1).c_str()), 0, 100);
+		} else if (dice != "*" && !dice.empty()) {
+			Log(WARNING, "Rules5e", "Bad UPDICE '{}' of '{}' in 5espells.2da", dice, name);
+		}
+		spell.upcastRepeat = Clamp(number(row, repeatColumn), 0, 10);
+		rules.spells[ResRef(name)] = spell;
+	}
+}
+
 FifthEditionRules FifthEditionRules::Load()
 {
 	FifthEditionRules rules;
 	AutoTable switches = gamedata->LoadTable("5erules", true);
 	if (!switches) return rules;
+	rules.loaded = true;
 
 	for (TableMgr::index_t row = 0; row < switches->GetRowCount(); ++row) {
 		const std::string& name = switches->GetRowName(row);
@@ -141,6 +225,30 @@ FifthEditionRules FifthEditionRules::Load()
 			rules.advantageSaveState = value;
 		} else if (name == "DISADV_SAVE") {
 			rules.disadvantageSaveState = value;
+		} else if (SaveTypeRow(name, "ADV_SAVE_") >= 0) {
+			rules.advantageSaveTypeState[size_t(SaveTypeRow(name, "ADV_SAVE_"))] = value;
+		} else if (SaveTypeRow(name, "DISADV_SAVE_") >= 0) {
+			rules.disadvantageSaveTypeState[size_t(SaveTypeRow(name, "DISADV_SAVE_"))] = value;
+		} else if (name == "CONDITION_ADVANTAGE") {
+			rules.conditionAdvantage = value != 0;
+		} else if (name == "ACTION_ECONOMY") {
+			rules.actionEconomy = value != 0;
+		} else if (name == "OFFHAND_BONUS_ACTION") {
+			rules.offhandBonusAction = value != 0;
+		} else if (name == "CONCENTRATION") {
+			rules.concentration = value != 0;
+		} else if (name == "UPCASTING") {
+			rules.upcasting = value != 0;
+		} else if (name == "ONE_SLOTTED_SPELL") {
+			rules.oneSlottedSpell = value != 0;
+		} else if (name == "OPPORTUNITY_ATTACKS") {
+			rules.opportunityAttacks = value != 0;
+		} else if (name == "TURN_BASED") {
+			rules.turnBased = value != 0;
+		} else if (name == "ABILITY_SCORES") {
+			rules.abilityScoreMethod = Clamp(value, 0, 2);
+		} else if (name == "LEVELUP_HP") {
+			rules.levelUpHPRolled = value != 0 ? 1 : 0;
 		} else {
 			Log(WARNING, "Rules5e", "Unknown switch '{}' in 5erules.2da", name);
 		}
@@ -171,6 +279,8 @@ FifthEditionRules FifthEditionRules::Load()
 			}
 		}
 	}
+
+	LoadSpellRules(rules);
 
 	AutoTable dcTable = gamedata->LoadTable("5esavedc", true);
 	if (dcTable) {
@@ -541,25 +651,144 @@ int FifthEditionRules::SaveModifier(const Actor& target, ieDword type) const
 	return modifier;
 }
 
-int FifthEditionRules::SaveDC(const Actor* caster, const Effect* fx) const
+ieDword FifthEditionRules::CastingAbility(const Actor& caster) const
 {
-	const ClassRules* cls = caster ? GetClass(caster->GetBase(IE_CLASS)) : nullptr;
+	const ClassRules* cls = GetClass(caster.GetBase(IE_CLASS));
 	ieDword castingStat = cls ? cls->castingStat : 0;
 	// per-class levels: the best casting ability of the classes taken (the spell's class isn't known here)
-	if (caster && !caster->classLevels5e.Empty()) {
-		for (const auto& taken : caster->classLevels5e.Taken()) {
+	if (!caster.classLevels5e.Empty()) {
+		for (const auto& taken : caster.classLevels5e.Taken()) {
 			const ClassRules* other = GetClass(taken.first);
 			if (!other || !other->castingStat) continue;
-			if (!castingStat || caster->GetStat(other->castingStat) > caster->GetStat(castingStat)) {
+			if (!castingStat || caster.GetStat(other->castingStat) > caster.GetStat(castingStat)) {
 				castingStat = other->castingStat;
 			}
 		}
 	}
+	return castingStat;
+}
+
+int FifthEditionRules::SaveDC(const Actor* caster, const Effect* fx) const
+{
+	const ieDword castingStat = caster ? CastingAbility(*caster) : 0;
 	if (castingStat) {
 		return 8 + ProficiencyBonus(ProficiencyLevel(*caster)) + AbilityModifier(int(caster->GetStat(castingStat)));
 	}
 	size_t level = fx ? std::min<size_t>(fx->SpellLevel, fallbackSaveDC.size() - 1) : 0;
 	return fallbackSaveDC[level];
+}
+
+int FifthEditionRules::SpellAttackBonus(const Actor& caster, int spellLevel) const
+{
+	const ieDword castingStat = CastingAbility(caster);
+	if (castingStat) {
+		return ProficiencyBonus(ProficiencyLevel(caster)) + AbilityModifier(int(caster.GetStat(castingStat)));
+	}
+	// a monster's (or item's) attack spell: the bonus of a caster with the fallback DC
+	return fallbackSaveDC[size_t(Clamp<int>(spellLevel, 0, int(fallbackSaveDC.size()) - 1))] - 8;
+}
+
+const FifthEditionRules::SpellRules* FifthEditionRules::GetSpell(const ResRef& spell) const
+{
+	if (spells.empty() || spell.IsEmpty()) return nullptr;
+	auto it = spells.find(spell);
+	return it == spells.end() ? nullptr : &it->second;
+}
+
+FifthEditionRules::HostOptions FifthEditionRules::GetHostOptions() const
+{
+	HostOptions options;
+	options.oneSlottedSpell = oneSlottedSpell;
+	options.opportunityAttacks = opportunityAttacks;
+	options.turnBased = turnBased;
+	options.characterLevelCap = characterLevelCap;
+	options.xpPerLevelAbove20 = xpPerLevelAbove20;
+	options.multiclassXPPercent = multiclassXPPercent;
+	options.abilityScores = abilityScoreMethod;
+	options.levelUpHP = levelUpHPRolled;
+	return options;
+}
+
+void FifthEditionRules::ApplyHostOptions(const HostOptions& options)
+{
+	oneSlottedSpell = options.oneSlottedSpell;
+	opportunityAttacks = options.opportunityAttacks;
+	turnBased = options.turnBased;
+	characterLevelCap = options.characterLevelCap;
+	xpPerLevelAbove20 = options.xpPerLevelAbove20;
+	multiclassXPPercent = options.multiclassXPPercent;
+	abilityScoreMethod = options.abilityScores;
+	levelUpHPRolled = options.levelUpHP;
+}
+
+const std::vector<std::string>& FifthEditionRules::HostOptions::Names()
+{
+	static const std::vector<std::string> names = { "ONE_SLOTTED_SPELL", "OPPORTUNITY_ATTACKS", "TURN_BASED", "CHARACTER_LEVEL_CAP",
+							"XP_PER_LEVEL_ABOVE_20", "MULTICLASS_XP_PERCENT", "ABILITY_SCORES", "LEVELUP_HP" };
+	return names;
+}
+
+bool FifthEditionRules::HostOptions::Set(const std::string& name, int value)
+{
+	if (name == "ONE_SLOTTED_SPELL" && (value == 0 || value == 1)) {
+		oneSlottedSpell = value != 0;
+	} else if (name == "OPPORTUNITY_ATTACKS" && (value == 0 || value == 1)) {
+		opportunityAttacks = value != 0;
+	} else if (name == "TURN_BASED" && (value == 0 || value == 1)) {
+		turnBased = value != 0;
+	} else if (name == "CHARACTER_LEVEL_CAP" && value >= 0 && value <= 60) {
+		characterLevelCap = value;
+	} else if (name == "XP_PER_LEVEL_ABOVE_20" && value >= 0 && value <= 100000000) {
+		xpPerLevelAbove20 = value;
+	} else if (name == "MULTICLASS_XP_PERCENT" && value >= 1 && value <= 1000) {
+		multiclassXPPercent = value;
+	} else if (name == "ABILITY_SCORES" && value >= 0 && value <= 2) {
+		abilityScores = value;
+	} else if (name == "LEVELUP_HP" && (value == 0 || value == 1)) {
+		levelUpHP = value;
+	} else {
+		return false;
+	}
+	return true;
+}
+
+std::string FifthEditionRules::HostOptions::Encode() const
+{
+	std::string text;
+	for (const std::string& name : Names()) {
+		int value = 0;
+		Get(name, value);
+		if (!text.empty()) text += ';';
+		text += name + "=" + std::to_string(value);
+	}
+	return text;
+}
+
+bool FifthEditionRules::HostOptions::Decode(const std::string& text)
+{
+	HostOptions decoded = *this;
+	if (text.empty()) return true;
+	for (const std::string& part : Explode<std::string, std::string>(text, ';')) {
+		const size_t eq = part.find('=');
+		if (eq == std::string::npos || !IsNumber(part.substr(eq + 1))) return false;
+		if (!decoded.Set(part.substr(0, eq), atoi(part.substr(eq + 1).c_str()))) return false;
+	}
+	*this = decoded;
+	return true;
+}
+
+bool FifthEditionRules::HostOptions::Get(const std::string& name, int& value) const
+{
+	const std::array<int, 8> values = { oneSlottedSpell, opportunityAttacks, turnBased, characterLevelCap,
+					    xpPerLevelAbove20, multiclassXPPercent, abilityScores, levelUpHP };
+	const auto& names = Names();
+	for (size_t i = 0; i < names.size(); ++i) {
+		if (names[i] == name) {
+			value = values[i];
+			return true;
+		}
+	}
+	return false;
 }
 
 int FifthEditionRules::Combine(bool advantage, bool disadvantage)
@@ -573,10 +802,38 @@ static bool InState(const Actor* actor, int state)
 	return actor && state >= 0 && actor->HasSpellState(ieDword(state));
 }
 
-int FifthEditionRules::AttackAdvantage(const Actor& attacker, const Actor* target) const
+// a hostile creature next to the actor (5 feet): ranged attacks have disadvantage
+static bool HostileInReach(const Actor& actor)
+{
+	const Map* area = actor.GetCurrentArea();
+	if (!area) return false;
+	for (const Actor* other : area->GetAllActors()) {
+		if (other == &actor || !other->ValidTarget(GA_NO_DEAD | GA_NO_UNSCHEDULED | GA_NO_HIDDEN)) continue;
+		if (EARelation(&actor, other) != EAR_HOSTILE) continue;
+		if (other->GetStat(IE_STATE_ID) & (STATE_HELPLESS | STATE_SLEEP)) continue;
+		if (WithinPersonalRange(other, &actor, 5)) return true;
+	}
+	return false;
+}
+
+int FifthEditionRules::AttackAdvantage(const Actor& attacker, const Actor* target, bool ranged) const
 {
 	bool advantage = InState(&attacker, advantageAttackState) || InState(target, advantageAgainstState);
 	bool disadvantage = InState(&attacker, disadvantageAttackState) || InState(target, disadvantageAgainstState);
+	if (conditionAdvantage) {
+		const ieDword attackerState = attacker.GetStat(IE_STATE_ID);
+		// blinded: own attacks at disadvantage, attacks against at advantage
+		if (attackerState & STATE_BLIND) disadvantage = true;
+		if (target) {
+			const ieDword targetState = target->GetStat(IE_STATE_ID);
+			if (targetState & STATE_BLIND) advantage = true;
+			// unconscious, paralysed, stunned, held
+			if (targetState & (STATE_HELPLESS | STATE_SLEEP)) advantage = true;
+			// an unseen attacker
+			if (attacker.IsInvisibleTo(target)) advantage = true;
+		}
+		if (ranged && HostileInReach(attacker)) disadvantage = true;
+	}
 	return Combine(advantage, disadvantage);
 }
 
@@ -585,9 +842,23 @@ int FifthEditionRules::SaveAdvantage(const Actor& actor) const
 	return Combine(InState(&actor, advantageSaveState), InState(&actor, disadvantageSaveState));
 }
 
+int FifthEditionRules::SaveAdvantage(const Actor& actor, ieDword type) const
+{
+	bool advantage = InState(&actor, advantageSaveState);
+	bool disadvantage = InState(&actor, disadvantageSaveState);
+	if (type < advantageSaveTypeState.size()) {
+		advantage = advantage || InState(&actor, advantageSaveTypeState[type]);
+		disadvantage = disadvantage || InState(&actor, disadvantageSaveTypeState[type]);
+	}
+	return Combine(advantage, disadvantage);
+}
+
 bool FifthEditionRules::HasSaveAdvantageStates() const
 {
-	return advantageSaveState >= 0 || disadvantageSaveState >= 0;
+	auto any = [](const std::array<int, 5>& states) {
+		return std::any_of(states.begin(), states.end(), [](int state) { return state >= 0; });
+	};
+	return advantageSaveState >= 0 || disadvantageSaveState >= 0 || any(advantageSaveTypeState) || any(disadvantageSaveTypeState);
 }
 
 }

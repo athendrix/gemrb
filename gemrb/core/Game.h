@@ -17,6 +17,7 @@
 #include "versions.h"
 
 #include "Callback.h"
+#include "Combat5e.h"
 #include "Command.h"
 #include "RNG.h"
 #include "Rules5e.h"
@@ -351,6 +352,13 @@ public:
 	RuleOptions ruleOptions;
 	// optional 5e rules, from game data (core/Rules5e.h, fork/5e/README.md)
 	FifthEditionRules rules5e;
+	// the host's 5e game options (rules-spec 7b): game state, hashed and saved (chunk C5EG); their
+	// defaults are 5erules.2da's. Change them with SetHostOptions5e, which applies them to rules5e.
+	FifthEditionRules::HostOptions options5e;
+	// 5e reactions waiting for their player's answer (core/Combat5e.h), and the next prompt's ID
+	std::vector<ReactionPrompt5e> reactionPrompts5e;
+	uint32_t nextReactionPrompt5e = 1;
+	void SetHostOptions5e(const FifthEditionRules::HostOptions& options);
 
 	std::unique_ptr<Particles> weather;
 	int eventTimer = 0;

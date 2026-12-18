@@ -19,6 +19,7 @@ FILE(GLOB gemrb_core_LIB_SRCS
 	CharAnimations.cpp
 	Command.cpp
 	CommandApply.cpp
+	CommandCombat5e.cpp
 	CommandEffects.cpp
 	CommandSpells.cpp
 	CommandGame.cpp
@@ -75,6 +76,7 @@ FILE(GLOB gemrb_core_LIB_SRCS
 	ResourceDesc.cpp
 	ResourceManager.cpp
 	Rules5e.cpp
+	Combat5e.cpp
 	SaveGameAREExtractor.cpp
 	SaveGameIterator.cpp
 	SessionCharGen.cpp

@@ -102,6 +102,7 @@ namespace SimulationSave {
 			bool hasOptions = false;
 			std::map<ieDword, ActorClock> actorClocks; // by global ID
 			std::map<ieDword, ScriptClock> scriptClocks; // by global ID
+			std::map<ieDword, std::pair<std::string, ActorCombat5e>> combat5e; // by global ID: scripting name, state
 		};
 		Pending pending;
 
@@ -664,6 +665,172 @@ namespace SimulationSave {
 		}
 	}
 
+	namespace {
+		// --- 5e combat state (core/Combat5e.h): C5EG the game's, C5EA the actors' ---
+
+		void WriteCombat5eFields(Writer& w, const ActorCombat5e& c)
+		{
+			w.U32(c.bonusRound);
+			w.U32(c.reactionRound);
+			w.U32(c.slottedRound);
+			w.U32(c.disengageRound);
+			w.U32(c.attackRound);
+			w.Name(c.concentration.c_str(), c.concentration.length());
+			w.Name(c.upcastSpell.c_str(), c.upcastSpell.length());
+			w.U32(c.upcastLevels);
+			w.U32(uint32_t(c.reactionSettings.size()));
+			for (const auto& setting : c.reactionSettings) {
+				w.Name(setting.first.c_str(), setting.first.length());
+				w.U32(setting.second);
+			}
+		}
+
+		ActorCombat5e ReadCombat5eFields(Reader& r)
+		{
+			ActorCombat5e c;
+			c.bonusRound = r.U32();
+			c.reactionRound = r.U32();
+			c.slottedRound = r.U32();
+			c.disengageRound = r.U32();
+			c.attackRound = r.U32();
+			c.concentration = ResRef(r.Name().substr(0, 8).c_str());
+			c.upcastSpell = ResRef(r.Name().substr(0, 8).c_str());
+			c.upcastLevels = uint8_t(std::min<uint32_t>(r.U32(), 9));
+			const uint32_t settings = r.U32();
+			for (uint32_t i = 0; i < settings && i < 256 && !r.Failed(); ++i) {
+				const std::string key = r.Name();
+				const uint32_t value = r.U32();
+				if (!key.empty() && key.size() <= 8 && value <= 2) c.reactionSettings[ResRef(key.c_str())] = uint8_t(value);
+			}
+			return c;
+		}
+
+		// the game's: host options and open reaction questions; only in games with 5erules.2da (or questions)
+		void WriteCombat5eGame(Writer& w, const Game& game)
+		{
+			if (!game.rules5e.loaded && game.reactionPrompts5e.empty()) return;
+			const size_t chunk = w.BeginChunk("C5EG");
+			const auto& names = FifthEditionRules::HostOptions::Names();
+			w.U32(uint32_t(names.size()));
+			for (const std::string& name : names) {
+				int value = 0;
+				game.options5e.Get(name, value);
+				w.Name(name.c_str(), name.size());
+				w.U32(uint32_t(value));
+			}
+			w.U32(game.nextReactionPrompt5e);
+			w.U32(uint32_t(game.reactionPrompts5e.size()));
+			for (const ReactionPrompt5e& prompt : game.reactionPrompts5e) {
+				w.U32(prompt.id);
+				w.U32(prompt.actor);
+				w.Name(prompt.reaction.c_str(), prompt.reaction.length());
+				w.U32(prompt.source);
+				w.U32(prompt.tick);
+			}
+			w.EndChunk(chunk);
+		}
+
+		size_t ReadCombat5eGame(Reader& r, Game& game)
+		{
+			FifthEditionRules::HostOptions options = game.options5e;
+			const uint32_t count = r.U32();
+			for (uint32_t i = 0; i < count && i < 64 && !r.Failed(); ++i) {
+				const std::string name = r.Name();
+				const int value = int(r.U32());
+				if (!r.Failed() && !options.Set(name, value)) {
+					Log(WARNING, "SimulationSave", "Unknown or invalid 5e game option {} = {}, ignored", name, value);
+				}
+			}
+			if (r.Failed()) return 0;
+			game.SetHostOptions5e(options);
+			const uint32_t next = r.U32();
+			std::vector<ReactionPrompt5e> prompts;
+			const uint32_t promptCount = r.U32();
+			for (uint32_t i = 0; i < promptCount && i < 256 && !r.Failed(); ++i) {
+				ReactionPrompt5e prompt;
+				prompt.id = r.U32();
+				prompt.actor = r.U32();
+				prompt.reaction = ResRef(r.Name().substr(0, 8).c_str());
+				prompt.source = r.U32();
+				prompt.tick = r.U32();
+				prompts.push_back(prompt);
+			}
+			if (!r.Failed()) {
+				game.nextReactionPrompt5e = std::max<uint32_t>(next, 1);
+				game.reactionPrompts5e = std::move(prompts);
+			}
+			return 1;
+		}
+
+		// the actors': the party and the global NPCs by list and index (applied in every mode, as CLSL),
+		// the other actors of the loaded areas by global ID (deterministic mode, on Commit)
+		void WriteCombat5eActors(Writer& w, const Game& game)
+		{
+			uint32_t count = 0;
+			ForEachGlobalActor(game, [&count](const Actor& actor, uint32_t, uint32_t) {
+				if (!actor.combat5e.Empty()) ++count;
+			});
+			ForEachActor(game, [&count](const Actor& actor) {
+				if (!actor.InParty && !actor.combat5e.Empty()) ++count;
+			});
+			if (!count) return;
+			const size_t chunk = w.BeginChunk("C5EA");
+			w.U32(count);
+			ForEachGlobalActor(game, [&w](const Actor& actor, uint32_t list, uint32_t index) {
+				if (actor.combat5e.Empty()) return;
+				w.U32(list);
+				w.U32(index);
+				const auto& name = actor.GetScriptName();
+				w.Name(name.c_str(), name.length());
+				WriteCombat5eFields(w, actor.combat5e);
+			});
+			ForEachActor(game, [&w](const Actor& actor) {
+				if (actor.InParty || actor.combat5e.Empty()) return;
+				w.U32(2);
+				w.U32(actor.GetGlobalID());
+				const auto& name = actor.GetScriptName();
+				w.Name(name.c_str(), name.length());
+				WriteCombat5eFields(w, actor.combat5e);
+			});
+			w.EndChunk(chunk);
+		}
+
+		struct Combat5eEntry {
+			uint32_t list = 0;
+			uint32_t index = 0;
+			std::string name;
+			ActorCombat5e state;
+		};
+
+		std::vector<Combat5eEntry> ReadCombat5eActors(Reader& r)
+		{
+			std::vector<Combat5eEntry> entries;
+			const uint32_t count = r.U32();
+			for (uint32_t i = 0; i < count && !r.Failed(); ++i) {
+				Combat5eEntry entry;
+				entry.list = r.U32();
+				entry.index = r.U32();
+				entry.name = r.Name();
+				entry.state = ReadCombat5eFields(r);
+				if (!r.Failed()) entries.push_back(std::move(entry));
+			}
+			return entries;
+		}
+
+		size_t ApplyCombat5eGlobal(const std::vector<Combat5eEntry>& entries, Game& game)
+		{
+			size_t applied = 0;
+			for (const Combat5eEntry& entry : entries) {
+				if (entry.list > 1) continue;
+				Actor* actor = entry.list == 0 ? game.GetPC(entry.index, false) : game.GetNPC(entry.index);
+				if (!actor || !SameName(*actor, entry.name)) continue;
+				actor->combat5e = entry.state;
+				++applied;
+			}
+			return applied;
+		}
+	}
+
 	size_t ApplyRulesState(const path_t& folder, Game& game)
 	{
 		if (folder.empty()) return 0;
@@ -693,6 +860,12 @@ namespace SimulationSave {
 			} else if (std::memcmp(tag, "SEAT", 4) == 0) {
 				Reader r(data.data() + V1Size + chunks.Pos(), chunkSize);
 				applied += ReadSeatAssignments(r, game);
+			} else if (std::memcmp(tag, "C5EG", 4) == 0) {
+				Reader r(data.data() + V1Size + chunks.Pos(), chunkSize);
+				applied += ReadCombat5eGame(r, game);
+			} else if (std::memcmp(tag, "C5EA", 4) == 0) {
+				Reader r(data.data() + V1Size + chunks.Pos(), chunkSize);
+				applied += ApplyCombat5eGlobal(ReadCombat5eActors(r), game);
 			}
 			chunks.Skip(chunkSize);
 		}
@@ -726,6 +899,8 @@ namespace SimulationSave {
 		WritePlayerNotes(w, game);
 		WriteTextScreen(w, game);
 		WriteSeatAssignments(w, game);
+		WriteCombat5eGame(w, game);
+		WriteCombat5eActors(w, game);
 
 		FileStream str;
 		const path_t path = PathJoin(folder, FileName);
@@ -825,6 +1000,10 @@ namespace SimulationSave {
 					ReadHeldItems(r2, game);
 				} else if (std::memcmp(tag, "TXSC", 4) == 0) {
 					ReadTextScreen(r2, game);
+				} else if (std::memcmp(tag, "C5EA", 4) == 0) {
+					for (Combat5eEntry& entry : ReadCombat5eActors(r2)) {
+						if (entry.list == 2) pending.combat5e[entry.index] = std::make_pair(std::move(entry.name), entry.state);
+					}
 				}
 				chunks.Skip(chunkSize);
 			}
@@ -851,6 +1030,12 @@ namespace SimulationSave {
 			const auto& name = actor.GetScriptName();
 			if (it->second.name != std::string(name.c_str(), name.length())) return;
 			actor.SetStanceTicks(it->second.stanceTicks);
+		});
+		// the 5e combat state of the area actors (the party's was applied with the rules state)
+		ForEachActor(game, [](Actor& actor) {
+			const auto it = pending.combat5e.find(actor.GetGlobalID());
+			if (it == pending.combat5e.end() || actor.InParty || !SameName(actor, it->second.first)) return;
+			actor.combat5e = it->second.second;
 		});
 		// and every object's scripting clocks: when its scripts run (Ticks against the global
 		// ID staggers them), waits and script timers

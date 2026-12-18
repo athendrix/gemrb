@@ -288,6 +288,29 @@ enum class CommandVerb : uint8_t {
 	 */
 	CharacterAsset = 54,
 
+	// --- 5e combat (core/Combat5e.h, fork/5e/README.md) ---------------------------------------
+
+	/**
+	 * The answer to the 5e reaction prompt ints[0] (Game::reactionPrompts5e) of actors[0]: take the
+	 * reaction (ints[1] = 1) or not (0). The seat commanding that actor, or the host.
+	 */
+	Reaction5e = 55,
+	/**
+	 * actors[0]'s setting for the reaction text (Combat5e::OpportunityAttack "*OPPORT", or a reaction
+	 * spell's resref) becomes ints[0] (ActorCombat5e::Setting: 0 always, 1 never, 2 ask).
+	 */
+	ReactionSetting5e = 56,
+	/** actors[0] takes the Disengage action: no opportunity attacks against it this round; its attacks are spent. */
+	Disengage5e = 57,
+	/**
+	 * Upcasting: actors[0]'s ready memorisation resref of book type ints[0], at level ints[1] (0-based), is
+	 * depleted, and the actor's next cast of the known spell text (a lower level ints[2]) is upcast by the
+	 * difference. The GUI then casts text without depleting it, as for PrepareSpontaneousCast. Result: 1 when done.
+	 */
+	Upcast5e = 58,
+	/** The host's 5e game option text (a 5erules.2da row, FifthEditionRules::HostOptions) becomes ints[0]. Host only. */
+	GameOption5e = 59,
+
 	Count
 };
 

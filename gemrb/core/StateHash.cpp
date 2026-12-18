@@ -378,6 +378,24 @@ namespace {
 				h.Add8(level);
 			}
 		}
+		// 5e combat state, only when there is any (so other actors hash as before)
+		if (!actor.combat5e.Empty()) {
+			const ActorCombat5e& c = actor.combat5e;
+			h.Add8(0xCB);
+			h.Add32(c.bonusRound);
+			h.Add32(c.reactionRound);
+			h.Add32(c.slottedRound);
+			h.Add32(c.disengageRound);
+			h.Add32(c.attackRound);
+			AddName(h, c.concentration);
+			AddName(h, c.upcastSpell);
+			h.Add8(c.upcastLevels);
+			h.Add32(uint32_t(c.reactionSettings.size()));
+			for (const auto& setting : c.reactionSettings) {
+				AddName(h, setting.first);
+				h.Add8(setting.second);
+			}
+		}
 		h.Add64(actor.fxqueue.GetEffectsCount());
 		auto fxIter = actor.fxqueue.GetFirstEffect();
 		while (const Effect* fx = actor.fxqueue.GetNextEffect(fxIter)) {
@@ -818,6 +836,25 @@ uint64_t ComputeStateHash(const Game& game, std::vector<StateHashSection>* secti
 		sec.Part(g, "game/journal", [&](StateHasher& p) { AddJournal(p, game); });
 		sec.Part(g, "game/worldmap", [&](StateHasher& p) { AddWorldMaps(p); });
 		sec.Part(g, "game/stores", [&](StateHasher& p) { AddStores(p); });
+		// the 5e host options and open reaction questions (only in games with 5erules.2da: others hash as before)
+		if (game.rules5e.loaded || !game.reactionPrompts5e.empty()) {
+			sec.Part(g, "game/5e", [&](StateHasher& p) {
+				for (const std::string& name : FifthEditionRules::HostOptions::Names()) {
+					int value = 0;
+					game.options5e.Get(name, value);
+					p.AddSigned(value);
+				}
+				p.Add32(game.nextReactionPrompt5e);
+				p.Add32(uint32_t(game.reactionPrompts5e.size()));
+				for (const ReactionPrompt5e& prompt : game.reactionPrompts5e) {
+					p.Add32(prompt.id);
+					p.Add32(prompt.actor);
+					AddName(p, prompt.reaction);
+					p.Add32(prompt.source);
+					p.Add32(prompt.tick);
+				}
+			});
+		}
 		// which seat commands which party member (only when any is not the host's: single
 		// player and older hashes stay valid)
 		if (!game.GetSeatAssignments().empty()) {

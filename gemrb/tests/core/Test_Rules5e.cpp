@@ -424,6 +424,41 @@ TEST_F(Rules5eSampleTablesTest, SamplesParse)
 	EXPECT_EQ(rules.GetClass(2)->saveProficiencies, 16u | 4u); // poly, death
 	EXPECT_EQ(rules.GetClass(12)->saveProficiencies, 16u | 2u); // poly, breath
 	EXPECT_EQ(rules.GetClass(19)->saveProficiencies, 4u | 8u); // death, wands
+
+	// the combat rules (core/Combat5e.h) and the host options
+	EXPECT_TRUE(rules.conditionAdvantage);
+	EXPECT_TRUE(rules.actionEconomy);
+	EXPECT_TRUE(rules.offhandBonusAction);
+	EXPECT_TRUE(rules.concentration);
+	EXPECT_TRUE(rules.upcasting);
+	EXPECT_TRUE(rules.oneSlottedSpell);
+	EXPECT_TRUE(rules.opportunityAttacks);
+	EXPECT_FALSE(rules.turnBased);
+	EXPECT_EQ(rules.abilityScoreMethod, 1);
+	EXPECT_EQ(rules.levelUpHPRolled, 0);
+	EXPECT_EQ(rules.advantageSaveTypeState[2], -1);
+	const FifthEditionRules::HostOptions options = rules.GetHostOptions();
+	EXPECT_TRUE(options.oneSlottedSpell);
+	EXPECT_EQ(options.characterLevelCap, 20);
+	EXPECT_EQ(options.multiclassXPPercent, 75);
+
+	// 5espells.2da
+	using SpellRules = FifthEditionRules::SpellRules;
+	const SpellRules* shield = rules.GetSpell(ResRef("SPWI114"));
+	ASSERT_NE(shield, nullptr);
+	EXPECT_EQ(shield->action, SpellRules::Action::Reaction);
+	EXPECT_EQ(shield->trigger, SpellRules::Trigger::Hit);
+	EXPECT_EQ(shield->reactionAC, 5);
+	const SpellRules* burningHands = rules.GetSpell(ResRef("SPWI103"));
+	ASSERT_NE(burningHands, nullptr);
+	EXPECT_EQ(burningHands->action, SpellRules::Action::Action);
+	EXPECT_EQ(burningHands->upcastDice, 1);
+	EXPECT_EQ(burningHands->upcastSides, 6);
+	EXPECT_EQ(rules.GetSpell(ResRef("SPWI112"))->upcastRepeat, 1);
+	EXPECT_EQ(rules.GetSpell(ResRef("SPWI118"))->attack, SpellRules::Attack::Ranged);
+	EXPECT_EQ(rules.GetSpell(ResRef("SPWI115"))->attack, SpellRules::Attack::Melee);
+	EXPECT_TRUE(rules.GetSpell(ResRef("SPPR101"))->concentration);
+	EXPECT_EQ(rules.GetSpell(ResRef("SPWI101")), nullptr);
 }
 }
 
