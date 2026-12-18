@@ -25,19 +25,26 @@ def OnLoad():
 	MyChar = GemRB.GetVar ("Slot")
 	RaceCount = CommonTables.Races.GetRowCount()
 
-	# the window has buttons 2-8 for the seven races and Back as 10; races past those (the 5e mod's
-	# Goliath, racetext.2da row 8) get new buttons below the last one
+	# the window has buttons 2-8 for the seven races and Back as 10. The playable races are the first
+	# seven rows (the EEs' later rows, VAMPIRE and TIEFLING, are not) and the 5e mod's species of
+	# 5erace.2da (the Goliath), which get new buttons sharing the column
+	Rows = list (range (min (RaceCount, 7)))
+	Species = GemRB.LoadTable ("5erace", True, True) if GameCheck.IsBG2OrEE () else None
+	if Species:
+		for Row in range (7, RaceCount):
+			if Species.GetRowIndex (CommonTables.Races.GetRowName (Row)) is not None:
+				Rows.append (Row)
 	Buttons = []
 	for i in range(2, 9):
 		Button = RaceWindow.GetControl(i)
 		if not Button:
 			break
 		Buttons.append (Button)
-	if len (Buttons) >= 2 and RaceCount > len (Buttons) and GameCheck.IsBG2 ():
+	if len (Buttons) >= 2 and len (Rows) > len (Buttons):
 		First = Buttons[0].GetFrame ()
 		Last = Buttons[-1].GetFrame ()
 		Gap = max (Last["y"] - Buttons[-2].GetFrame ()["y"] - Last["h"], 2)
-		Total = RaceCount
+		Total = len (Rows)
 		# the same column, shared by every race: shorter buttons
 		Span = Last["y"] + Last["h"] - First["y"]
 		Height = max ((Span - (Total - 1) * Gap) // Total, 16)
@@ -53,18 +60,18 @@ def OnLoad():
 				Buttons.append (Button)
 			Button.SetFrame ({"x": Last["x"], "y": y, "w": Last["w"], "h": Height})
 			y += Height + Gap
-	RaceCount = min (RaceCount, len (Buttons))
+	Rows = Rows[:len (Buttons)]
 	for Button in Buttons:
 		Button.SetFlags(IE_GUI_BUTTON_RADIOBUTTON,OP_OR)
 
 	GemRB.SetVar ("Race", None)
-	for i in range(RaceCount):
+	for i, Row in enumerate (Rows):
 		Button = Buttons[i]
-		RaceName = CommonTables.Races.GetRowName (i)
+		RaceName = CommonTables.Races.GetRowName (Row)
 		Button.SetText (CommonTables.Races.GetValue (RaceName, "NAME"))
 		Button.SetState(IE_GUI_BUTTON_ENABLED)
 		Button.OnPress (RacePress)
-		Button.SetVarAssoc("Race", i)
+		Button.SetVarAssoc("Race", Row)
 
 	BackButton = RaceWindow.GetControl(10)
 	BackButton.SetText(15416)

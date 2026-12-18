@@ -1057,7 +1057,8 @@ PyDoc_STRVAR(GemRB_SessionCharacterFiles__doc,
 \n\
 **Description:** The characters a session may import: the .chr files of the \n\
 game's own characters folder (which the session's server reads too; not the \n\
-user's profile), with names of at most 8 letters, digits, _, - or #.\n\
+user's profile), with names of at most 8 letters, digits, _, - or #, and the \n\
+player's own files picked or pre-generated in this run (sent with the character).\n\
 \n\
 **Parameters:** N/A\n\
 \n\
@@ -1068,6 +1069,12 @@ static PyObject* GemRB_SessionCharacterFiles(PyObject* /*self*/, PyObject* /*arg
 	PyObject* list = PyList_New(0);
 	for (const std::string& name : SessionCharGen::CharacterFiles()) {
 		PyObject* item = SessionText(name);
+		PyList_Append(list, item);
+		Py_DECREF(item);
+	}
+	// the player's own files picked or pre-generated in this run (SavePregenerated5e)
+	for (const auto& picked : Picked().characters) {
+		PyObject* item = SessionText(picked.first);
 		PyList_Append(list, item);
 		Py_DECREF(item);
 	}
@@ -12333,7 +12340,13 @@ static PyObject* GemRB_SavePregenerated5e(PyObject* /*self*/, PyObject* args)
 	Chargen5e::Record record;
 	if (Chargen5e::ParseChoice(MBStringFromString(PyString_AsStringObj(text)), choice, &why) &&
 	    Chargen5e::MakeRecord(*actor, MBStringFromString(PyString_AsStringObj(cls)), choice, record, &why)) {
-		Chargen5e::SavePregenerated(*actor, MBStringFromString(PyString_AsStringObj(name)), record, &why);
+		std::vector<uint8_t> bytes;
+		if (Chargen5e::SavePregenerated(*actor, MBStringFromString(PyString_AsStringObj(name)), record, &why, &bytes) && core->GetPresentationClient() &&
+		    SessionAssets::CheckCharacterFile(bytes.data(), bytes.size(), nullptr)) {
+			// a session's client (the Valhalla lobby): one of the player's own files from now on, which an
+			// import sends to the server (SessionCharacterFiles, CharacterAsset), as a picked file
+			Picked().characters[SessionAssets::CharacterFileName(bytes)] = std::move(bytes);
+		}
 	}
 	return PyString_FromStringObj(StringFromUtf8(why.c_str()));
 }
@@ -12357,7 +12370,7 @@ static PyObject* GemRB_CheckImport5e(PyObject* /*self*/, PyObject* args)
 	std::string why;
 	if (FifthEditionRules::Active().loaded) {
 		SessionCharGen::Description file;
-		if (SessionCharGen::ReadCharacterFile(MBStringFromString(PyString_AsStringObj(name)), file, &why)) {
+		if (SessionCharGen::ReadCharacterFile(MBStringFromString(PyString_AsStringObj(name)), file, &why, nullptr, true)) {
 			SessionCharGen::ValidateImport5e(file, &why);
 		}
 	}
@@ -12432,10 +12445,12 @@ static PyObject* GemRB_GetGameOptions5e(PyObject* /*self*/, PyObject* args)
 PyDoc_STRVAR(GemRB_SetGameOption5e__doc,
 	     "===== SetGameOption5e =====\n\
 \n\
-**Prototype:** GemRB.SetGameOption5e (name, value)\n\
+**Prototype:** GemRB.SetGameOption5e (name, value[, local])\n\
 \n\
 **Description:** The host sets a 5e game option of the running game (see \n\
-GetGameOptions5e). A command; other seats' are refused.\n\
+GetGameOptions5e). A command; other seats' are refused. With local 1 (a \n\
+pre-generated character's scratch game, also in a session's client) the option \n\
+is set on this machine's game only, never sent.\n\
 \n\
 **Return value:** N/A");
 
@@ -12443,13 +12458,19 @@ static PyObject* GemRB_SetGameOption5e(PyObject* /*self*/, PyObject* args)
 {
 	const char* name = nullptr;
 	int value = 0;
-	PARSE_ARGS(args, "si", &name, &value);
+	int local = 0;
+	PARSE_ARGS(args, "si|i", &name, &value, &local);
 	GET_GAME();
 	FifthEditionRules::HostOptions check;
 	if (!check.Set(name, value)) return RuntimeError("unknown 5e game option or value");
 	Command cmd(CommandVerb::GameOption5e);
 	cmd.text = name;
 	cmd.ints[0] = value;
+	if (local) {
+		cmd.seat = game->GetCommandQueue().hostSeat;
+		ApplyCommand(*game, cmd);
+		Py_RETURN_NONE;
+	}
 	RunPlayerCommand(std::move(cmd));
 	Py_RETURN_NONE;
 }

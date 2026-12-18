@@ -59,6 +59,12 @@ def DonePress():
 			return
 		SessionImport (FileName, Slot)
 		return
+	# a 5e game (fork/5e/README.md "Pre-generated characters"): a pre-generated character whose record
+	# matches the game's ability score method and rules
+	Why = GemRB.CheckImport5e (FileName)
+	if Why:
+		ImportWindow.GetControl (4).SetText (Why)
+		return
 	GemRB.CreatePlayer(FileName, Slot| 0x8000, 1, 11) # 11 = force bg2
 	GemRB.SetToken ("CHARNAME", GemRB.GetPlayerName (Slot))
 	if ImportWindow:

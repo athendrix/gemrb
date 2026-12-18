@@ -20,6 +20,11 @@ def OnLoad():
 	# set my character up
 	MyChar = GemRB.GetVar ("Slot")
 
+	# the 5e options chosen for this new game (single player, a pre-generated character)
+	import GameOptions5e
+	GameOptions5e.ApplyPending ()
+	GameOptions5e.ClearPending ()
+
 	# a session client (fork/VALHALLA.md, "A new game"): its server finishes the character
 	# (hit points, gold, abilities, equipment) for every seat alike, from this description
 	import ValhallaStart

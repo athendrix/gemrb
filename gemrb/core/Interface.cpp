@@ -4076,6 +4076,8 @@ int Interface::WriteCharacter(StringView name, const Actor* actor, path_t* writt
 	FileStream str;
 	for (auto& chrPath : chrPaths) {
 		if (chrPath.empty()) continue;
+		// the EEs' profile folder may not exist yet (nothing was exported before)
+		if (!DirExists(chrPath) && !MakeDirectories(chrPath)) continue;
 		if (!str.Create(chrPath, name.c_str(), IE_CHR_CLASS_ID)) continue;
 		if (gm->PutActor(&str, actor, true) < 0) continue;
 		saved = true;

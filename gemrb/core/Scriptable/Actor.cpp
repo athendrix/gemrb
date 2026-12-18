@@ -8659,8 +8659,13 @@ static Holder<Sprite2D> ScaledFrame(const Holder<Sprite2D>& source, int percent)
 	if (format.Bpp != 1 || size.w <= 0 || size.h <= 0 || size.w > 2048 || size.h > 2048) return source;
 	const int w = std::max(1, size.w * percent / 100);
 	const int h = std::max(1, size.h * percent / 100);
-	const uint8_t* pixels = static_cast<const uint8_t*>(source->LockSprite());
+	const Sprite2D& locked = *source;
+	const uint8_t* pixels = static_cast<const uint8_t*>(locked.LockSprite());
 	if (!pixels) return source;
+	struct Unlock {
+		const Holder<Sprite2D>& sprite;
+		~Unlock() { sprite->UnlockSprite(); }
+	} unlock { source };
 	uint8_t* decoded = nullptr;
 	int pitch = source->GetPitch() ? source->GetPitch() : size.w;
 	if (format.RLE) {

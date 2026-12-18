@@ -605,6 +605,16 @@ protected:
 		d.alignment = alignment;
 		d.abilities = roll.scores;
 		d.strExtra = roll.strExtra;
+		// a 5e game with backgrounds (the mod's component 95): the Sage's +1 to CON, INT and WIS (not STR, which
+		// may carry exceptional strength)
+		if (const FifthEditionRules::Background* sage = FifthEditionRules::Active().GetBackground("SAGE")) {
+			d.background.background = "SAGE";
+			for (int ability : sage->abilities) {
+				if (ability < 0 || ability > 5) continue;
+				d.background.increases[size_t(ability)] = 1;
+				d.abilities[size_t(ability)] += 1;
+			}
+		}
 		d.colors = { 30, 31, 32, 33, 34, 35, 36 };
 		Portraits(d);
 		d.sound = "MALE001";

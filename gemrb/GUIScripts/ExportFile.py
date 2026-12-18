@@ -67,6 +67,12 @@ def DonePress ():
 		if Why:
 			ExportWindow.GetControl (4).SetText ("This character cannot be saved: " + Why)
 			return
+		if GemRB.GetVar ("ValhallaPregen"):
+			# from the Valhalla lobby: back to it (ValhallaStart.Pregenerate)
+			ExportWindow.Close ()
+			import ValhallaStart
+			ValhallaStart.BackFromPregenerate ()
+			return
 		GemRB.SetVar ("Pregenerate5e", 0)
 	else:
 		GemRB.SaveCharacter (Slot, FileName)

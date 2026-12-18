@@ -8,6 +8,7 @@
 
 #include "EffectQueue.h"
 #include "Interface.h"
+#include "SessionAssets.h"
 #include "SessionCharGen.h"
 #include "SessionRules.h"
 
@@ -18,6 +19,7 @@
 #include <algorithm>
 #include <cstring>
 #include <map>
+#include <memory>
 
 namespace GemRB {
 namespace Chargen5e {
@@ -477,7 +479,7 @@ namespace Chargen5e {
 		return CheckRecord(out, rules, d.race, d.classRow, d.kit, d.abilities, d.strExtra, why);
 	}
 
-	bool SavePregenerated(const Actor& actor, const std::string& name, const Record& record, std::string* why)
+	bool SavePregenerated(const Actor& actor, const std::string& name, const Record& record, std::string* why, std::vector<uint8_t>* written)
 	{
 		if (!SessionCharGen::ValidImportName(name)) return Fail(why, "a character file name is 1 to 8 letters, digits, _, - or #");
 		path_t file;
@@ -487,6 +489,15 @@ namespace Chargen5e {
 			const std::vector<uint8_t> trailer = Trailer(record);
 			stream.Seek(0, GEM_STREAM_END);
 			if (stream.Write(trailer.data(), trailer.size()) != static_cast<strret_t>(trailer.size())) return Fail(why, "the character's record could not be written");
+			stream.Close();
+			if (written) {
+				written->clear();
+				std::unique_ptr<DataStream> in { FileStream::OpenFile(file) };
+				if (in && in->Size() <= SessionAssets::MaxCharacterFile) {
+					written->resize(in->Size());
+					if (!written->empty() && in->Read(written->data(), written->size()) != static_cast<strret_t>(written->size())) written->clear();
+				}
+			}
 			return true;
 		}
 		return Fail(why, "the character file was not found after writing it");

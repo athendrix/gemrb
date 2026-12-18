@@ -70,6 +70,9 @@ def LoadWindow ():
 	Back = Window.GetControl (1)
 	Back.SetText (15416)
 	Back.MakeEscape ()
+	Title = Window.GetControl (0x10000005) # the window's "Import character"
+	if Title:
+		Title.SetText ("BACKGROUND")
 	return Window
 
 def Describe (background):

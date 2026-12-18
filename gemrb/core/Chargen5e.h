@@ -154,8 +154,12 @@ namespace Chargen5e {
 	 * scores are no logged roll's or the scores break the method.
 	 */
 	GEM_EXPORT bool MakeRecord(const Actor& actor, const std::string& classRow, const Choice& background, Record& out, std::string* why);
-	/** Writes characters/<name>.chr (Interface::WriteCharacter) and appends the record. */
-	GEM_EXPORT bool SavePregenerated(const Actor& actor, const std::string& name, const Record& record, std::string* why);
+	/**
+	 * Writes characters/<name>.chr (Interface::WriteCharacter) and appends the record; `written` (if given) gets the
+	 * file's bytes (at most SessionAssets::MaxCharacterFile; empty for a bigger file).
+	 */
+	GEM_EXPORT bool SavePregenerated(const Actor& actor, const std::string& name, const Record& record, std::string* why,
+					 std::vector<uint8_t>* written = nullptr);
 }
 
 }

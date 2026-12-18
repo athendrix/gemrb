@@ -1881,26 +1881,32 @@ namespace SessionCharGen {
 
 		// the game folder's characters/*.chr whose names a session takes: stem -> file name
 		// (the smallest of names that differ in case only, so every machine picks the same)
-		std::map<std::string, std::string> CharacterFolder()
+		// the game's characters folder (a session's: the ROM's, which the server reads too), and with `profile` the
+		// user profile's too, where the EEs export (Interface::WriteCharacter; single player only): lowercase stem ->
+		// {file name, its folder}
+		std::map<std::string, std::pair<std::string, path_t>> CharacterFolder(bool profile = false)
 		{
-			std::map<std::string, std::string> out;
-			const path_t dir = PathJoin(core->config.GamePath, core->config.GameCharactersPath);
-			DirectoryIterator it(dir);
-			it.SetFlags(DirectoryIterator::Files, true);
-			if (!it) return out;
-			do {
-				const std::string file = it.GetName();
-				if (file.size() < 5 || file[0] == '.' || Lower(file.substr(file.size() - 4)) != ".chr") continue;
-				const std::string stem = file.substr(0, file.size() - 4);
-				// (an upload's name is never a file of the folder: ReadCharacterFile reads the upload)
-				if (!ValidImportName(stem) || SessionAssets::IsCharacterFileName(stem)) continue;
-				auto at = out.find(Lower(stem));
-				if (at == out.end()) {
-					out.emplace(Lower(stem), file);
-				} else if (file < at->second) {
-					at->second = file;
-				}
-			} while (++it);
+			std::map<std::string, std::pair<std::string, path_t>> out;
+			std::vector<path_t> dirs { PathJoin(core->config.GamePath, core->config.GameCharactersPath) };
+			if (profile) dirs.push_back(PathJoin(UserProfilePath(), core->config.GameProfile, core->config.GameCharactersPath));
+			for (const path_t& dir : dirs) {
+				DirectoryIterator it(dir);
+				it.SetFlags(DirectoryIterator::Files, true);
+				if (!it) continue;
+				do {
+					const std::string file = it.GetName();
+					if (file.size() < 5 || file[0] == '.' || Lower(file.substr(file.size() - 4)) != ".chr") continue;
+					const std::string stem = file.substr(0, file.size() - 4);
+					// (an upload's name is never a file of the folder: ReadCharacterFile reads the upload)
+					if (!ValidImportName(stem) || SessionAssets::IsCharacterFileName(stem)) continue;
+					auto at = out.find(Lower(stem));
+					if (at == out.end()) {
+						out.emplace(Lower(stem), std::make_pair(file, dir));
+					} else if (at->second.second == dir && file < at->second.first) {
+						at->second.first = file;
+					}
+				} while (++it);
+			}
 			return out;
 		}
 
@@ -1915,13 +1921,13 @@ namespace SessionCharGen {
 	{
 		std::vector<std::string> out;
 		for (const auto& entry : CharacterFolder()) {
-			out.push_back(entry.second.substr(0, entry.second.size() - 4));
+			out.push_back(entry.second.first.substr(0, entry.second.first.size() - 4));
 		}
 		std::sort(out.begin(), out.end());
 		return out;
 	}
 
-	bool ReadCharacterFile(const std::string& name, Description& d, std::string* why, const std::vector<uint8_t>* uploaded)
+	bool ReadCharacterFile(const std::string& name, Description& d, std::string* why, const std::vector<uint8_t>* uploaded, bool profile)
 	{
 		d = Description();
 		if (!ValidImportName(name)) return Fail(why, "bad character file name");
@@ -1933,10 +1939,10 @@ namespace SessionCharGen {
 			if (Lower(SessionAssets::CharacterFileName(*uploaded)) != Lower(name)) return Fail(why, "not the character file named");
 			bytes = *uploaded;
 		} else {
-			const std::map<std::string, std::string> folder = CharacterFolder();
+			const auto folder = CharacterFolder(profile);
 			const auto at = folder.find(Lower(name));
 			if (at == folder.end()) return Fail(why, "no such character file in the game's characters folder");
-			std::unique_ptr<DataStream> file { FileStream::OpenFile(PathJoin(core->config.GamePath, core->config.GameCharactersPath, at->second)) };
+			std::unique_ptr<DataStream> file { FileStream::OpenFile(PathJoin(at->second.second, at->second.first)) };
 			if (!file || file->Size() > SessionAssets::MaxCharacterFile) return Fail(why, "the character file cannot be read (a .chr of at most 64 KiB)");
 			bytes.resize(file->Size());
 			if (!bytes.empty() && file->Read(bytes.data(), bytes.size()) != static_cast<strret_t>(bytes.size())) return Fail(why, "the character file cannot be read");

@@ -67,11 +67,16 @@ def Poll ():
 		Open (pc, Choices)
 		return
 
+ListLines = 5
+
 def GroupTitle (Group):
 	return {
 		"INVOCATION": "Eldritch Invocation",
 		"METAMAGIC": "Metamagic",
 		"PATRON": "Otherworldly Patron",
+		"FEAT": "a Feat or Ability Score Improvement",
+		"MASTERY": "a Weapon Mastery",
+		"ANCESTRY": "your Giant Ancestry",
 	}.get (Group, Group.title ())
 
 def Open (pc, Choices = None):
@@ -93,8 +98,17 @@ def Open (pc, Choices = None):
 	def Redraw ():
 		Name = GemRB.GetPlayerName (pc, 0) or ""
 		Text = "%s: choose %s (%d left).\n\n" % (Name, GroupTitle (Choice["Group"]), Choice["Pending"])
-		for i, (Ref, Title, Description) in enumerate (Options):
-			Text += "%s%s\n" % ("> " if i == Selected[0] else "   ", Title)
+		# a window of the list around the selection (the feats are some forty options)
+		First = max (0, min (Selected[0] - ListLines // 2, len (Options) - ListLines))
+		Last = min (len (Options), First + ListLines)
+		if First > 0:
+			Text += "   ...\n"
+		for i in range (First, Last):
+			Text += "%s%s\n" % ("> " if i == Selected[0] else "   ", Options[i][1])
+		if Last < len (Options):
+			Text += "   ...\n"
+		if len (Options) > ListLines:
+			Text += "(%d of %d)\n" % (Selected[0] + 1, len (Options))
 		Ref, Title, Description = Options[Selected[0]]
 		if Description:
 			Text += "\n" + Description

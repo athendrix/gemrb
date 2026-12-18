@@ -295,6 +295,8 @@ def OnLoad():
 	global AllPoints18, Method5e, Rules5eLoaded
 
 	AllPoints18 = 0
+	import GameOptions5e
+	GameOptions5e.ApplyPending () # if CharGen came before the new game
 	Rules5eLoaded = GemRB.GetGameOptions5e () is not None
 	Method5e = 0
 	if Rules5eLoaded:

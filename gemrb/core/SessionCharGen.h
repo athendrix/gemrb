@@ -208,8 +208,11 @@ namespace SessionCharGen {
 	 * makes an actor (a global ID, its saving throw rolls: the same on every replica).
 	 * A name of an upload (SessionAssets::IsCharacterFileName, a file the player picked) reads
 	 * `uploaded`, the bytes the seat sent, instead: checked first, and its name must be theirs.
+	 * With `profile` (single player only: a session's peers must agree on the folder) the user
+	 * profile's characters folder is read too, where the EEs export.
 	 */
-	GEM_EXPORT bool ReadCharacterFile(const std::string& name, Description& out, std::string* why, const std::vector<uint8_t>* uploaded = nullptr);
+	GEM_EXPORT bool ReadCharacterFile(const std::string& name, Description& out, std::string* why, const std::vector<uint8_t>* uploaded = nullptr,
+					  bool profile = false);
 	/**
 	 * The part of Validate() that an import's identity must pass on its own: the race, class,
 	 * kit and alignment legal together and every ability within its limits (no roll).
