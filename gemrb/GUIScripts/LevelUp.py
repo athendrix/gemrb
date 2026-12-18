@@ -548,6 +548,11 @@ def LevelUpInfoPress():
 	return
 
 # save the results
+def CloseLevelUpWindow ():
+	"""Forgets the closed window (FeatureChoice5e.py waits for it to close)."""
+	global LevelUpWindow
+	LevelUpWindow = None
+
 def LevelUpDonePress():
 	"""Updates the PC with the new choices.
 
@@ -611,6 +616,7 @@ def LevelUpDonePress():
 
 	if LevelUpWindow:
 		LevelUpWindow.Close()
+		CloseLevelUpWindow ()
 	PortraitWindow.UpdatePortraitWindow()
 	GUIREC.UpdateActorDescription (GemRB.GetView ("WIN_TOP"))
 	return
@@ -652,6 +658,7 @@ def SessionLevelUpDone ():
 	GemRB.EndCommandBatch ()
 	if LevelUpWindow:
 		LevelUpWindow.Close()
+		CloseLevelUpWindow ()
 	PortraitWindow.UpdatePortraitWindow()
 	GUIREC.UpdateActorDescription (GemRB.GetView ("WIN_TOP"))
 
