@@ -372,23 +372,44 @@ are unchanged.
 - **`5ekit.2da`** (rows: kitlist `ROWNAME`): `MAGESPELL`/`KNOWN` replace the class's slot and known
   tables for the kit (chargen, level up, the session's checks, `Spellbook.py`); `CASTER PACT` is Pact
   Magic: the slot table gives the same count at every level up to the pact level, a cast spends a
-  charge at every level and is cast at the highest (auto-upcast); `UNARMORED` (a stat, from kit
-  level 3); `ONKILL` (a spell applied to the killer at level 3+). The EE kits, which share
+  charge at every level up to 5th and is cast at the highest (auto-upcast); levels 6–9 are Mystic
+  Arcanum slots, outside the pact (no short-rest refill); `UNARMORED` (a stat, from kit level
+  `UNARMOREDLV`, default 3: the Barbarian's is 1); `ONKILL` (a spell applied to the killer at level 3+). The EE kits, which share
   usability 0x4000, are matched by `KITIDS` (`KitMatches` in `Actor.cpp`) in every game whose
   `kitlist.2da` has the column, modded or not (an unmodded Sun Soul monk read as Dark Moon before).
-- **`5epools.2da`** (rows: pool names): `CLASS`, `KIT` (a name, `!NAME` for every kit but that,
-  `*`), `FROM`, `MAX` (`LEVEL` or a number), `REST` (`SHORT`/`LONG`). Points used are
-  `ActorCombat5e::poolsUsed`.
+- **`5epools.2da`** (rows: pool names): `CLASS`, `KIT` (`NAME|NAME`, `!NAME|NAME` for every kit but
+  those, `*`), `FROM`, `MAX` (`LEVEL`, `LEVEL*N`, a number, `a,b,c,...` by class level with the last
+  holding on, or an ability `STR`..`CHA`: its modifier, at least 1), `REST` (`SHORT`/`LONG`; `ONE`:
+  a short rest gives one back; `SHORT:N`: short rests refill it from class level N), `NEEDS` (an
+  option spell the character must have: a subclass's pool), `RECOVER` (`WIZARD`/`PRIEST`: a short
+  rest spends a point to bring back that book's spent slots worth half the class level, the highest
+  first, none above 5th: Arcane and Natural Recovery). Points used are `ActorCombat5e::poolsUsed`.
+  A `COST` in a pool the table lacks is no cost (5espells.2da without the class tables).
+- **`5egrant.2da`** (rows: spells): `CLASS`, `KIT` (as above), `LEVEL`, `NEEDS`. A party member who
+  has the class level (and kit, and needed option) gets the spell applied once (`ActorTick`, once a
+  round; `GrantFeatures` also after a choice); it counts as given while an effect of the spell is on
+  the character, so the mod's grant spells leave a marker state. A grant of a choice option counts
+  as that choice (a BG2 kit's subclass): the level-up screen doesn't ask for it.
 - **`5eclass.2da`**: `UNARMORED` (10 + DEX + that stat without body armour or shield), `MARTIAL`
   (the level of the bonus-action unarmed strike with the fist equipped), `DEFLECT` (the level of the
   Deflect Attacks reaction, key `*DEFLECT`: 1d10 + DEX + level off a weapon hit; Ask acts as Always).
+  The 2024 classes (from these class levels): `SNEAK` (Sneak Attack, (level + 1) / 2 d6 once a round
+  with a finesse or ranged weapon and advantage or an ally within 5 ft of the target, never with
+  disadvantage; the backstab multiplier is off for that character), `UNCANNY` (Uncanny Dodge, a
+  reaction halving a weapon hit, key `*UNCANNY`), `EVASION` (DEX, i.e. Breath, saves for half: none
+  on a save, half on a failure), `RAGE` (the class whose level sets Rage's +2/+3/+4 while
+  `STATE_RAGE`), `INSPIRE` (the bard class whose level sets the Bardic Inspiration die
+  d6/d8/d10/d12), `REROLL` (a pool spent to reroll a failed save + the class level: Indomitable).
 - **`5espells.2da`**: `BEAMS` (levels that add a beam; each beam is its own spell attack), `ADDMOD`
   (a state that adds the casting modifier to each beam), `PUSH` (a state that pushes the target),
   `MARK` (dice the caster's hits add against the creature carrying the spell's effects: Hex),
   `DISENGAGE`, `COST`/`GAIN` (`POOL:n` or `SLOT:level`: Font of Magic), `METAMAGIC` (`Q`uickened:
   the next slotted spell is a bonus action, `T`winned: one more projectile at a second creature,
   `E`mpowered, `C`areful: the area spares allies), `REST` (`SHORT`: applying the spell is a short
-  rest, refilling short-rest pools and Pact Magic; `WILL`: the innate recharges after use).
+  rest, refilling short-rest pools and Pact Magic; `WILL`: the innate recharges after use),
+  `COST PSLOT:n` (a priest slot: Divine Smite), `NEXTHIT` (dice the caster's next weapon hit adds
+  while an effect of the spell is on it, then the effects go: Divine Smite), `HEAL POOL` (the heal
+  is what the target misses, as far as the `COST` pool goes, and that much is spent: Lay on Hands).
 - **`5epicks.2da`** (rows: choice groups) and **`5echoice.2da`** (rows: option spells): class
   features chosen at level up (Eldritch Invocations, Metamagic options, the Warlock's patron).
   `5epicks.2da`: `CLASS`, `KIT` (as in `5epools.2da`), then columns `1`..`20`: how many options of the
@@ -404,7 +425,16 @@ are unchanged.
   no right to. The choice is the option's effects or spell book entry, so it is hashed and saved as
   they are.
 - **`5erules.2da`**: `STATE_<NAME>` rows name spell states for the columns above;
-  `SPELL_ADV_ATTACK`/`SPELL_DC_BONUS` are the states of Innate Sorcery.
+  `SPELL_ADV_ATTACK`/`SPELL_DC_BONUS` are the states of Innate Sorcery. The 2024 classes' states
+  (`Features5e::ClassHit` after each weapon hit, and the save, spell and rest hooks): `RAGE`,
+  `RECKLESS`, `FRENZY` (raging and reckless: the round's first hit + rage bonus d6), `BRUTAL_STRIKE`
+  (`2`: reckless, the round's first hit + 1d10/2d10), `DIVINE_STRIKE` (`2`: the round's first hit
+  + 1d8/2d8), `RADIANT_STRIKES` (melee + 1d8), `COLOSSUS_SLAYER`, `FOE_SLAYER` (the mark's die is a
+  d10), `INSPIRED` (Bardic Inspiration: a missed attack or failed save adds the die), `AURA_PROTECTION`
+  (allies within 10 ft add its CHA to saves), `ASSASSINATE`, `RAKISH`, `FANCY_FOOTWORK`,
+  `DISCIPLE_OF_LIFE`, `EMPOWERED_EVOCATION`, `SCULPT_SPELLS`, `SPELL_MASTERY`, `SIGNATURE_SPELLS`; the
+  once-a-round states `SNEAK_USED`, `FRENZY_USED`, `BRUTAL_USED`, `DIVINE_USED`, `COLOSSUS_USED` (a
+  one-round effect, so hashed and saved; without them the round's first attack counts).
 - State: pending metamagic and pools used are simulation state (hashed only when set; saved in the
   `C5EF` chunk; sent in the client's actor details). A long rest (8 hours) refills every pool.
 
@@ -517,6 +547,11 @@ of its own):
   in a running BG2.
 - Dual-classing into a prepared priest (`DualClass.py`) still learns the whole level-1 list.
 - Advantage on ability checks (so Large Form has none).
+- The 2024 classes: Relentless Rage, Persistent Rage, Wild Companion, Tactical Mind, Magical Secrets,
+  Potent Spellcasting, Slippery Mind, Aura of Courage; maneuvers as riders on a hit; Uncanny Dodge
+  and Deflect Attacks have no Ask (it acts as Always); Wild Shape uses BG2's fixed forms. Checked by
+  gtest (`Test_Combat5e.cpp`) and the real-data suite (a level-up with a subclass choice, Rage,
+  Sneak Attack, smite, Lay on Hands, Wild Shape, Arcane Recovery, Indomitable), not played.
 - Character creation: Crafter, Polearm Master and Shield Master; Powerful Build; Musician's Heroic
   Inspiration (Bless); a per-character visual scale (only per species); in the browser (wasm) a
   pre-generated character lasts for the run only, until Valhalla can save a file to the player's
