@@ -144,8 +144,8 @@ def SetClass():
 
 	# bgt does this substitution for starting a game: soa->bg1, tutorial->soa, (tob->tob)
 	import ValhallaStart
-	if ValhallaStart.InSessionCharGen ():
-		# a session: level 1; the campaign's experience comes when the game starts (fork/VALHALLA.md)
+	if ValhallaStart.InSessionCharGen () or GemRB.GetVar ("Pregenerate5e"):
+		# a session, or a pre-generated character (fork/5e/README.md): level 1; the campaign's experience comes when the game starts (fork/VALHALLA.md)
 		GemRB.SetPlayerStat (MyChar, IE_XP, 0)
 	elif GemRB.GetCampaign ().upper () in ("BG1", "SOD"):
 		# EET's Baldur's Gate and Siege of Dragonspear: the campaign's START_XP (BGSTARTA: 0, SODSTRTA: 64000)

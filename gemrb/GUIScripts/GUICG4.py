@@ -25,6 +25,12 @@ Add = 0
 KitIndex = 0
 HasStrExtra = 0
 MyChar = 0
+# rules-spec 1.4: the 5e host option ABILITY_SCORES (GameOptions5e.py): 0 rolled, 1 point buy, 2 the standard array
+Method5e = 0
+Rules5eLoaded = False
+PointBuyCosts = { 8: 0, 9: 1, 10: 2, 11: 3, 12: 4, 13: 5, 14: 7, 15: 9 }
+PointBuyPoints = 27
+StandardArray = (15, 14, 13, 12, 10, 8)
 
 Abracead = GemRB.LoadTable ("ABRACEAD")
 Abclsmod = GemRB.LoadTable ("ABCLSMOD", True)
@@ -88,7 +94,12 @@ def SetAbilityScoreLabel (index, score, strExtra, mod = 0):
 		label.SetText (str(score + mod))
 
 	# reusing logic here since both +, -, rolling and recalling needs it
-	if GemRB.GetVar("Ability -1") == 0:
+	if Method5e == 1:
+		# point buy: any spend up to the 27 points
+		Done = GemRB.GetVar ("Ability -1") >= 0
+	else:
+		Done = GemRB.GetVar ("Ability -1") == 0
+	if Done:
 		DoneButton.SetState (IE_GUI_BUTTON_ENABLED)
 	else:
 		DoneButton.SetState (IE_GUI_BUTTON_DISABLED)
@@ -102,7 +113,24 @@ def RollPress():
 	SumLabel = AbilityWindow.GetControl (0x10000002)
 	SumLabel.SetText ("0")
 
+	if Method5e:
+		ResetPress ()
+		return
+
 	if SessionRoll ():
+		return
+
+	if Rules5eLoaded:
+		# the game's roll (the simulation's dice), logged for a pre-generated character's record
+		AllPoints18 = 0
+		Scores, e, total = GemRB.RollAbilities5e (GUICommon.GetRaceRowName (MyChar), GUICommon.GetClassRowName (MyChar), GUICommon.GetKitIndex (MyChar))
+		if not HasStrExtra:
+			e = 0
+		GemRB.SetVar ("StrExtra", e)
+		for i in range(6):
+			GemRB.SetVar ("Ability " + str(i), Scores[i])
+			SetAbilityScoreLabel (i, Scores[i], e)
+		UpdatePointsLabel (total)
 		return
 
 	if HasStrExtra:
@@ -189,9 +217,74 @@ def SessionRollArrived():
 		SetAbilityScoreLabel (i, Info["Roll"][i], e)
 	UpdatePointsLabel (Info["RollTotal"])
 
+# point buy and the standard array (rules-spec 1.4)
+def PointBuyLeft ():
+	Spent = 0
+	for i in range(6):
+		Spent += PointBuyCosts.get (GemRB.GetVar ("Ability " + str(i)), 99)
+	return PointBuyPoints - Spent
+
+def ResetPress ():
+	GemRB.SetVar ("StrExtra", 0)
+	for i in range(6):
+		CalcLimits (i)
+		if Method5e == 1:
+			v = max (8, Minimum)
+		else:
+			v = StandardArray[i]
+		GemRB.SetVar ("Ability " + str(i), v)
+	ShowMethod5e ()
+
+def ShowMethod5e ():
+	if Method5e == 1:
+		Left = PointBuyLeft ()
+		GemRB.SetVar ("Ability -1", Left)
+		AbilityWindow.GetControl (0x10000002).SetText (str(Left))
+		UpdatePointsLabel ("%d of %d points left" % (Left, PointBuyPoints))
+	else:
+		GemRB.SetVar ("Ability -1", 0)
+		AbilityWindow.GetControl (0x10000002).SetText ("0")
+		UpdatePointsLabel ("15, 14, 13, 12, 10, 8")
+	for i in range(6):
+		SetAbilityScoreLabel (i, GemRB.GetVar ("Ability " + str(i)), 0)
+
+def Step5e (Abidx, Up):
+	"""+ or - under point buy (8-15, 27 points) or the standard array (swap with the next value)."""
+	Ability = GemRB.GetVar ("Ability " + str(Abidx))
+	CalcLimits (Abidx)
+	if Method5e == 1:
+		New = Ability + (1 if Up else -1)
+		if New < max (8, Minimum) or New > min (15, Maximum):
+			return
+		if Up and PointBuyCosts[New] - PointBuyCosts[Ability] > PointBuyLeft ():
+			return
+		GemRB.SetVar ("Ability " + str(Abidx), New)
+	else:
+		Values = sorted (StandardArray)
+		if Ability not in Values:
+			return
+		At = Values.index (Ability) + (1 if Up else -1)
+		if At < 0 or At >= len (Values):
+			return
+		New = Values[At]
+		for j in range(6):
+			if j != Abidx and GemRB.GetVar ("Ability " + str(j)) == New:
+				CalcLimits (j)
+				if Ability < Minimum or Ability > Maximum:
+					return
+				CalcLimits (Abidx)
+				if New < Minimum or New > Maximum:
+					return
+				GemRB.SetVar ("Ability " + str(j), Ability)
+				GemRB.SetVar ("Ability " + str(Abidx), New)
+				break
+	ShowMethod5e ()
+
 def GiveAll18():
 	global AllPoints18
 
+	if Rules5eLoaded:
+		return # the game rolls (and records) a 5e character's scores
 	AllPoints18 = 1
 	RollPress()
 
@@ -199,9 +292,16 @@ def OnLoad():
 	global AbilityWindow, TextAreaControl, DoneButton
 	global HasStrExtra
 	global KitIndex, MyChar
-	global AllPoints18
+	global AllPoints18, Method5e, Rules5eLoaded
 
 	AllPoints18 = 0
+	Rules5eLoaded = GemRB.GetGameOptions5e () is not None
+	Method5e = 0
+	if Rules5eLoaded:
+		import Rules5e
+		Method5e = Rules5e.SwitchValue ("ABILITY_SCORES", 0)
+		if Method5e not in (0, 1, 2):
+			Method5e = 0
 
 	MyChar = GemRB.GetVar ("Slot")
 	ClassName = GUICommon.GetClassRowName (MyChar)
@@ -236,6 +336,10 @@ def OnLoad():
 	DoneButton = AbilityWindow.GetControl (0)
 	DoneButton.SetText (11973)
 	DoneButton.MakeDefault()
+
+	if Method5e:
+		RerollButton.SetText ("Reset")
+		StoreButton.SetState (IE_GUI_BUTTON_DISABLED)
 
 	RollPress()
 	for i in range(6):
@@ -286,6 +390,9 @@ def MinusPress(Button):
 	GemRB.SetToken ("MINIMUM", str(Minimum))
 	GemRB.SetToken ("MAXIMUM", str(Maximum))
 	TextAreaControl.SetText (CommonTables.Ability.GetValue (Abidx, 1, GTV_REF))
+	if Method5e:
+		Step5e (Abidx, False)
+		return
 	if Ability <= Minimum:
 		return
 	GemRB.SetVar ("Ability " + str(Abidx), Ability - 1)
@@ -311,6 +418,9 @@ def PlusPress(Button):
 	GemRB.SetToken ("MINIMUM", str(Minimum))
 	GemRB.SetToken ("MAXIMUM", str(Maximum))
 	TextAreaControl.SetText (CommonTables.Ability.GetValue (Abidx, 1, GTV_REF))
+	if Method5e:
+		Step5e (Abidx, True)
+		return
 	PointsLeft = GemRB.GetVar ("Ability -1") - 1
 	if PointsLeft == -1:
 		return
@@ -367,6 +477,14 @@ def NextPress():
 
 	GemRB.SetPlayerStat (MyChar, IE_STREXTRA, GemRB.GetVar ("StrExtra"))
 
+	# 5e: the background (rules-spec 1.4a) adds its increases to these scores, then goes on
+	GemRB.SetToken ("Background5e", "")
+	import Background5e
+	if Background5e.Open (MyChar, lambda: GoOn ()):
+		return
+	GoOn ()
+
+def GoOn():
 	if GameCheck.IsBG1 ():
 		CharGenCommon.next()
 	elif GameCheck.IsIWD1 ():

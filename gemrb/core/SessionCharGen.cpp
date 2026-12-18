@@ -493,16 +493,16 @@ namespace SessionCharGen {
 		return sex == o.sex && race == o.race && classRow == o.classRow && kit == o.kit && alignment == o.alignment && abilities == o.abilities &&
 			strExtra == o.strExtra && hatedRace == o.hatedRace && skills == o.skills && profs == o.profs && wizardSpells == o.wizardSpells &&
 			priestSpells == o.priestSpells && colors == o.colors && portraitLarge == o.portraitLarge && portraitSmall == o.portraitSmall &&
-			sound == o.sound && name == o.name && bio == o.bio && importFrom == o.importFrom;
+			sound == o.sound && name == o.name && bio == o.bio && importFrom == o.importFrom && background == o.background;
 	}
 
 	// --- the wire form ----------------------------------------------------------------------------
 
 	std::string Encode(const Description& d)
 	{
-		std::string out = fmt::format("v={}\nimp={}\nsex={}\nrace={}\nclass={}\nkit={}\nalign={}\nab={},{},{},{},{},{}\nstrx={}\nhate={}\n", DescriptionVersion, d.importFrom, d.sex, d.race,
-					      d.classRow, d.kit, d.alignment, d.abilities[0], d.abilities[1], d.abilities[2], d.abilities[3], d.abilities[4], d.abilities[5],
-					      d.strExtra, d.hatedRace);
+		std::string out = fmt::format("v={}\nimp={}\nsex={}\nrace={}\nclass={}\nkit={}\nalign={}\nab={},{},{},{},{},{}\nstrx={}\nhate={}\nbg={}\n", DescriptionVersion, d.importFrom, d.sex,
+					      d.race, d.classRow, d.kit, d.alignment, d.abilities[0], d.abilities[1], d.abilities[2], d.abilities[3], d.abilities[4],
+					      d.abilities[5], d.strExtra, d.hatedRace, Chargen5e::EncodeChoice(d.background));
 		std::string list;
 		for (const auto& skill : d.skills) {
 			if (!list.empty()) list += ',';
@@ -528,7 +528,7 @@ namespace SessionCharGen {
 	{
 		out = Description();
 		if (text.size() > MaxCharacterDescription) return Fail(why, "the description is too long");
-		static const std::vector<std::string> keys { "v", "imp", "sex", "race", "class", "kit", "align", "ab", "strx", "hate", "sk", "pf", "ws", "ps", "col", "pl", "ps2", "snd", "name", "bio" };
+		static const std::vector<std::string> keys { "v", "imp", "sex", "race", "class", "kit", "align", "ab", "strx", "hate", "bg", "sk", "pf", "ws", "ps", "col", "pl", "ps2", "snd", "name", "bio" };
 		size_t at = 0;
 		for (const std::string& key : keys) {
 			if (text.compare(at, key.size() + 1, key + "=") != 0) return Fail(why, "expected " + key);
@@ -578,6 +578,8 @@ namespace SessionCharGen {
 			} else if (key == "hate") {
 				if (!ParseInt(value, 0, 255, n)) return Fail(why, "bad hated race");
 				out.hatedRace = int(n);
+			} else if (key == "bg") {
+				if (!Chargen5e::ParseChoice(value, out.background, why)) return false;
 			} else if (key == "sk") {
 				for (const std::string& part : Split(value, ',')) {
 					const size_t colon = part.find(':');
@@ -700,17 +702,63 @@ namespace SessionCharGen {
 			return Fail(why, "the alignment is not allowed for the class");
 		}
 
-		// GUICG4: every score within the limits
+		// GUICG4: every score within the limits (before the 5e background's increases, which come after it)
 		for (size_t i = 0; i < 6; ++i) {
 			int minimum = 0;
 			int maximum = 0;
 			int add = 0;
 			CalcLimits(c.raceName, c.kitName, i, minimum, maximum, add);
-			if (d.abilities[i] < minimum || d.abilities[i] > std::max(minimum, maximum)) return Fail(why, fmt::format("ability {} out of its limits", i));
+			const int base = d.abilities[i] - d.background.increases[i];
+			if (base < minimum || base > std::max(minimum, maximum)) return Fail(why, fmt::format("ability {} out of its limits", i));
 		}
 		Table classes("classes");
 		if (d.strExtra && classes.Int(c.className, "STREXTRA") == 0) return Fail(why, "exceptional strength for a class without it");
 		return true;
+	}
+
+	bool ValidateScores5e(const Description& d, const std::vector<Roll>& rolls, std::string* why)
+	{
+		const FifthEditionRules& rules = Rules();
+		std::array<int, 6> base = d.abilities;
+		if (!d.background.background.empty()) {
+			const FifthEditionRules::Background* background = rules.GetBackground(d.background.background);
+			if (!background) return Fail(why, "no such background");
+			for (size_t i = 0; i < 6; ++i) {
+				base[i] -= d.background.increases[i];
+			}
+			if (!Chargen5e::CheckBackgroundIncreases(*background, base, d.background.increases, rules.abilityCap, why)) return false;
+		} else if (!rules.backgrounds.empty()) {
+			return Fail(why, "a character needs a background");
+		}
+		switch (Chargen5e::Method(Clamp(rules.abilityScoreMethod, 0, 2))) {
+			case Chargen5e::Method::PointBuy:
+				if (d.strExtra) return Fail(why, "point buy gives no exceptional strength");
+				return Chargen5e::CheckPointBuy(base, why);
+			case Chargen5e::Method::StandardArray:
+				if (d.strExtra) return Fail(why, "the standard array gives no exceptional strength");
+				return Chargen5e::CheckStandardArray(base, why);
+			case Chargen5e::Method::Rolled:
+			default:
+				{
+					// GUICG4: a redistribution of one of the seat's rolls (the same total and exceptional strength)
+					int total = 0;
+					for (int score : base) {
+						total += score;
+					}
+					const bool rolled = std::any_of(rolls.begin(), rolls.end(), [&](const Roll& roll) { return roll.total == total && roll.strExtra == d.strExtra; });
+					if (!rolled) return Fail(why, "the ability scores are not those of a roll");
+					return true;
+				}
+		}
+	}
+
+	bool ValidateImport5e(const Description& file, std::string* why)
+	{
+		if (file.recordFound < 0) return Fail(why, "this character's record is damaged: " + file.recordError);
+		if (file.recordFound == 0) {
+			return Fail(why, "this character was not made by this game's Pre-generate character, so its ability scores cannot be checked");
+		}
+		return Chargen5e::CheckRecord(file.record, Rules(), file.race, file.classRow, file.kit, file.abilities, file.strExtra, why);
 	}
 
 	bool Validate(const Description& d, const Campaign& campaign, const std::vector<Roll>& rolls, std::string* why, const std::map<std::string, std::vector<uint8_t>>* uploads)
@@ -719,14 +767,19 @@ namespace SessionCharGen {
 		Character c;
 		if (!Derive(d, campaign, c, why)) return false;
 		if (d.importFrom.empty()) {
-			// GUICG4: the scores the redistribution of one of the seat's rolls (the same total, the
-			// same exceptional strength)
-			int total = 0;
-			for (int score : d.abilities) {
-				total += score;
+			if (Rules().loaded) {
+				if (!ValidateScores5e(d, rolls, why)) return false;
+			} else {
+				// GUICG4: the scores the redistribution of one of the seat's rolls (the same total, the
+				// same exceptional strength)
+				int total = 0;
+				for (int score : d.abilities) {
+					total += score;
+				}
+				const bool rolled = std::any_of(rolls.begin(), rolls.end(), [&](const Roll& roll) { return roll.total == total && roll.strExtra == d.strExtra; });
+				if (!rolled) return Fail(why, "the ability scores are not those of a roll");
+				if (!d.background.background.empty()) return Fail(why, "this game has no backgrounds");
 			}
-			const bool rolled = std::any_of(rolls.begin(), rolls.end(), [&](const Roll& roll) { return roll.total == total && roll.strExtra == d.strExtra; });
-			if (!rolled) return Fail(why, "the ability scores are not those of a roll");
 		} else {
 			// an import: the identity of the file in the server's own characters folder, or of
 			// the one the seat sent (SessionAssets)
@@ -745,6 +798,8 @@ namespace SessionCharGen {
 				return Fail(why, "not the imported character's sex, race, class, kit or alignment");
 			}
 			if (file.abilities != d.abilities || file.strExtra != d.strExtra) return Fail(why, "not the imported character's ability scores");
+			if (Rules().loaded && !ValidateImport5e(file, why)) return false;
+			if (!(file.background == d.background)) return Fail(why, "not the imported character's background");
 		}
 
 		// GUICG15: a hated race of the class's table
@@ -1035,7 +1090,8 @@ namespace SessionCharGen {
 			if (c.kitIndex && c.multi.size() < 2 && classes.HasRow(c.kitName)) className = c.kitName;
 			Table conBonus("hpconbon");
 			const long minRoll = conBonus.Int(TableMgr::index_t(Base(actor, IE_CON) - 1), TableMgr::index_t(2));
-			const bool multi5e = Rules().multiclassTogether && c.multi.size() > 1;
+			// 5e multiclasses, and with 5erules.2da HIT_DICE every class: the 5e hit dice (the first level's maximum)
+			const bool multi5e = (Rules().multiclassTogether && c.multi.size() > 1) || (Rules().hitDice && c.multi.size() < 2);
 			std::vector<std::vector<FifthEditionRules::HitDie>> tables5e;
 			std::vector<std::pair<int, int>> ranges5e;
 			const long oldHP = Base(actor, IE_MAXHITPOINTS);
@@ -1092,7 +1148,7 @@ namespace SessionCharGen {
 				for (size_t i = 0; i < tables5e.size(); ++i) {
 					gains.push_back({ &tables5e[i], ranges5e[i].first, ranges5e[i].second });
 				}
-				currentHP = FifthEditionRules::MulticlassHitPoints(gains);
+				currentHP = FifthEditionRules::MulticlassHitPoints(gains, HitDieRoll());
 			}
 			steps.Stat(IE_MAXHITPOINTS, currentHP + oldHP);
 			steps.Stat(IE_HITPOINTS, currentHP + long(actor.GetStat(IE_HITPOINTS)));
@@ -1430,6 +1486,10 @@ namespace SessionCharGen {
 		const long baseGold = long(core->Roll(int(gold.Int(goldClass, "ROLLS")), int(gold.Int(goldClass, "SIDES")), int(gold.Int(goldClass, "MODIFIER")))) * multiplier;
 		steps.Stat(IE_GOLD, baseGold);
 		steps.Stat(IE_EA, 2);
+		// the 5e background: its marker and origin feat (its increases are in the scores)
+		if (!d.background.background.empty()) {
+			if (const FifthEditionRules::Background* background = Rules().GetBackground(d.background.background)) Chargen5e::ApplyBackground(*actor, *background);
+		}
 		// CustomizeChar: the name, GemRB.FillPlayerInfo, the biography
 		actor->SetName(StringFromUtf8(d.name.c_str()), 0);
 		actor->SetMCFlag(MC_EXPORTABLE, BitOp::OR);
@@ -1788,6 +1848,7 @@ namespace SessionCharGen {
 		if (actor.PCStats) d.sound = MBStringFromString(actor.GetSoundFolder(0, ResRef()));
 		d.name = token("CHARNAME");
 		d.bio = token("BIO");
+		if (!Chargen5e::ParseChoice(token("Background5e"), d.background, why)) return false;
 		if (d.bio.size() > MaxBio) {
 			size_t keep = MaxBio;
 			while (keep > 0 && (uint8_t(d.bio[keep]) & 0xC0) == 0x80) {
@@ -1864,23 +1925,30 @@ namespace SessionCharGen {
 	{
 		d = Description();
 		if (!ValidImportName(name)) return Fail(why, "bad character file name");
-		DataStream* stream = nullptr;
+		std::vector<uint8_t> bytes;
 		if (SessionAssets::IsCharacterFileName(name)) {
 			// a file the player picked, sent through the session (SessionAssets): untrusted bytes,
 			// checked before the creature importer sees them, and named by their content
 			if (!uploaded) return Fail(why, "your character file has not arrived");
-			if (!SessionAssets::CheckCharacterFile(uploaded->data(), uploaded->size(), why)) return false;
 			if (Lower(SessionAssets::CharacterFileName(*uploaded)) != Lower(name)) return Fail(why, "not the character file named");
-			void* copy = malloc(uploaded->size());
-			if (!copy) return Fail(why, "the character file cannot be read");
-			std::copy(uploaded->begin(), uploaded->end(), static_cast<uint8_t*>(copy));
-			stream = new MemoryStream(name + ".chr", copy, strpos_t(uploaded->size()));
+			bytes = *uploaded;
 		} else {
 			const std::map<std::string, std::string> folder = CharacterFolder();
 			const auto at = folder.find(Lower(name));
 			if (at == folder.end()) return Fail(why, "no such character file in the game's characters folder");
-			stream = FileStream::OpenFile(PathJoin(core->config.GamePath, core->config.GameCharactersPath, at->second));
+			std::unique_ptr<DataStream> file { FileStream::OpenFile(PathJoin(core->config.GamePath, core->config.GameCharactersPath, at->second)) };
+			if (!file || file->Size() > SessionAssets::MaxCharacterFile) return Fail(why, "the character file cannot be read (a .chr of at most 64 KiB)");
+			bytes.resize(file->Size());
+			if (!bytes.empty() && file->Read(bytes.data(), bytes.size()) != static_cast<strret_t>(bytes.size())) return Fail(why, "the character file cannot be read");
 		}
+		// the same checks for both: the creature importer only sees a file whose lists are inside it
+		if (!SessionAssets::CheckCharacterFile(bytes.data(), bytes.size(), why)) return false;
+		// a pre-generated character's record (Chargen5e), after the creature
+		d.recordFound = Chargen5e::ReadRecord(bytes.data(), bytes.size(), d.record, &d.recordError);
+		void* copy = malloc(bytes.size());
+		if (!copy) return Fail(why, "the character file cannot be read");
+		std::copy(bytes.begin(), bytes.end(), static_cast<uint8_t*>(copy));
+		DataStream* stream = new MemoryStream(name + ".chr", copy, strpos_t(bytes.size()));
 		auto importer = GetImporter<ActorMgr>(IE_CRE_CLASS_ID, stream);
 		if (!importer) return Fail(why, "the character file cannot be read");
 		std::unique_ptr<Actor> actor(importer->GetActor(0));
@@ -1924,6 +1992,7 @@ namespace SessionCharGen {
 		std::string longName = MBStringFromString(actor->GetName());
 		if (longName.size() > MaxName || !ValidUtf8(longName, false)) longName.clear();
 		d.name = longName;
+		if (d.recordFound > 0) d.background = d.record.background;
 		return true;
 	}
 
@@ -1940,6 +2009,8 @@ namespace SessionCharGen {
 			steps.Stat(unsigned(IE_METAL_COLOR + i), d.colors[i]);
 		}
 		if (!d.sound.empty()) steps.Sound(d.sound);
+		// the background goes with the description (Describe reads the token back)
+		core->GetTokenDictionary()["Background5e"] = StringFromUtf8(Chargen5e::EncodeChoice(d.background).c_str());
 		return true;
 	}
 }

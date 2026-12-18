@@ -96,6 +96,11 @@ def OnLoad():
 
 	GemRB.SetPlayerStat (MyChar, IE_EA, 2 )
 
+	# the 5e background chosen after the ability scores (Background5e.py): its marker and origin feat
+	Background = GemRB.GetToken ("Background5e")
+	if Background:
+		GemRB.ApplyBackground5e (MyChar, Background)
+
 	CustomizeChar (MyChar)
 	RunGame (MyChar)
 

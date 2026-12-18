@@ -195,19 +195,29 @@ static void LoadChoiceRules(FifthEditionRules& rules)
 	};
 	const auto classColumn = picks->GetColumnIndex("CLASS");
 	const auto kitColumn = picks->GetColumnIndex("KIT");
+	const auto familyColumn = picks->GetColumnIndex("FAMILY");
+	const auto raceColumn = picks->GetColumnIndex("RACE");
+	int raceSymbols = core->LoadSymbol("race");
+	auto raceIDs = raceSymbols >= 0 ? core->GetSymbol(raceSymbols) : nullptr;
 	for (TableMgr::index_t row = 0; row < picks->GetRowCount(); ++row) {
 		const std::string name = upper(picks->GetRowName(row));
 		const std::string className = classColumn == TableMgr::npos ? "" : upper(picks->QueryField(row, classColumn));
 		const int classID = IsNumber(className) ? atoi(className.c_str()) : (classIDs ? classIDs->GetValue(className) : -1);
-		if (name.empty() || classID <= 0 || rules.GetChoiceGroup(name)) {
+		const std::string raceName = raceColumn == TableMgr::npos ? "*" : upper(picks->QueryField(row, raceColumn));
+		const int raceID = raceName == "*" ? 0 : IsNumber(raceName) ? atoi(raceName.c_str()) :
+									      (raceIDs ? raceIDs->GetValue(raceName) : -1);
+		if (name.empty() || (classID <= 0 && raceID <= 0) || raceID < 0 || rules.GetChoiceGroup(name)) {
 			Log(WARNING, "Rules5e", "Bad choice group '{}' (class '{}') in 5epicks.2da", name, className);
 			continue;
 		}
 		FifthEditionRules::ChoiceGroup group;
 		group.name = name;
-		group.classID = ieDword(classID);
+		group.classID = ieDword(std::max(0, classID));
+		group.raceID = ieDword(raceID);
 		const std::string kit = kitColumn == TableMgr::npos ? "*" : upper(picks->QueryField(row, kitColumn));
 		group.kit = kit == "*" || kit == "0" ? "" : kit;
+		const std::string family = familyColumn == TableMgr::npos ? "*" : upper(picks->QueryField(row, familyColumn));
+		group.family = family == "*" || family == "0" || family.empty() ? name : family;
 		for (int level = 1; level <= 100; ++level) {
 			const auto column = picks->GetColumnIndex(fmt::format("{}", level));
 			if (column == TableMgr::npos) break;
@@ -226,7 +236,8 @@ static void LoadChoiceRules(FifthEditionRules& rules)
 	for (TableMgr::index_t row = 0; row < choices->GetRowCount(); ++row) {
 		const std::string& name = choices->GetRowName(row);
 		const std::string group = field(row, groupColumn);
-		if (name.empty() || name.size() > 8 || !rules.GetChoiceGroup(group) || rules.GetChoice(ResRef(name))) {
+		const bool family = std::any_of(rules.choiceGroups.begin(), rules.choiceGroups.end(), [&group](const FifthEditionRules::ChoiceGroup& g) { return g.Family() == group; });
+		if (name.empty() || name.size() > 8 || !family || rules.GetChoice(ResRef(name))) {
 			Log(WARNING, "Rules5e", "Bad option '{}' (group '{}') in 5echoice.2da", name, group);
 			continue;
 		}
@@ -240,6 +251,217 @@ static void LoadChoiceRules(FifthEditionRules& rules)
 		if (kill != "*" && !kill.empty() && kill.size() <= 8) option.onKill = ResRef(kill);
 		rules.choiceOptions.push_back(option);
 	}
+}
+
+// ABILITIES of 5eback.2da (STR+DEX+CON) and ABILITY of 5efeats.2da (STR2, STR1+DEX1): ability indices 0 (STR) .. 5 (CHA)
+static int AbilityIndex(const std::string& name)
+{
+	static const std::array<const char*, 6> names = { "STR", "DEX", "CON", "INT", "WIS", "CHA" };
+	for (size_t i = 0; i < names.size(); ++i) {
+		if (name == names[i]) return int(i);
+	}
+	return -1;
+}
+
+static std::vector<std::string> SplitOn(const std::string& text, char by)
+{
+	std::vector<std::string> parts;
+	size_t at = 0;
+	while (at <= text.size()) {
+		size_t next = text.find(by, at);
+		if (next == std::string::npos) next = text.size();
+		parts.push_back(text.substr(at, next - at));
+		at = next + 1;
+	}
+	return parts;
+}
+
+static std::string Upper(std::string value)
+{
+	std::transform(value.begin(), value.end(), value.begin(), [](unsigned char c) { return char(toupper(c)); });
+	return value;
+}
+
+static ieStrRef StrRefField(const std::string& value)
+{
+	if (!IsNumber(value)) return ieStrRef(-1);
+	return ieStrRef(atoi(value.c_str()));
+}
+
+// 5eback.2da (rows: backgrounds; ABILITIES, FEAT, SPELL, SKILLS, NAME, DESC), 5efeats.2da (rows: feat spells; TYPE,
+// ABILITY, REPEAT, LEVEL, PREREQ, SAVES), 5emastry.2da (rows: mastery options; PROF, PROPERTY), 5emprops.2da (rows:
+// properties; SPELL, TARGET, SAVE) and 5erace.2da (rows: races; SCALE): character creation and its choices
+static void LoadCharacterRules(FifthEditionRules& rules)
+{
+	if (AutoTable table = gamedata->LoadTable("5efeats", true)) {
+		const auto type = table->GetColumnIndex("TYPE");
+		const auto ability = table->GetColumnIndex("ABILITY");
+		const auto repeat = table->GetColumnIndex("REPEAT");
+		const auto level = table->GetColumnIndex("LEVEL");
+		const auto prereq = table->GetColumnIndex("PREREQ");
+		const auto saves = table->GetColumnIndex("SAVES");
+		auto field = [&table](TableMgr::index_t row, TableMgr::index_t col) -> std::string {
+			return col == TableMgr::npos ? "*" : Upper(table->QueryField(row, col));
+		};
+		for (TableMgr::index_t row = 0; row < table->GetRowCount(); ++row) {
+			const std::string name = Upper(table->GetRowName(row));
+			if (name.empty() || name.size() > 8 || rules.GetFeat(ResRef(name))) {
+				Log(WARNING, "Rules5e", "Bad feat '{}' in 5efeats.2da", name);
+				continue;
+			}
+			FifthEditionRules::Feat feat;
+			feat.spell = ResRef(name);
+			const std::string kind = field(row, type);
+			feat.type = kind == "ORIGIN" ? FifthEditionRules::Feat::Type::Origin : kind == "ASI" ? FifthEditionRules::Feat::Type::Increase :
+													       FifthEditionRules::Feat::Type::General;
+			const std::string increases = field(row, ability);
+			bool bad = false;
+			if (increases != "*" && !increases.empty()) {
+				for (const std::string& term : SplitOn(increases, '+')) {
+					const int index = term.size() == 4 ? AbilityIndex(term.substr(0, 3)) : -1;
+					const int amount = term.size() == 4 ? term[3] - '0' : 0;
+					if (index < 0 || amount < 1 || amount > 2) {
+						bad = true;
+						break;
+					}
+					feat.increases.emplace_back(index, amount);
+				}
+			}
+			if (bad) {
+				Log(WARNING, "Rules5e", "Bad ABILITY '{}' of feat '{}' in 5efeats.2da", increases, name);
+				continue;
+			}
+			feat.repeatable = field(row, repeat) == "1";
+			const std::string minLevel = field(row, level);
+			feat.level = IsNumber(minLevel) ? Clamp(atoi(minLevel.c_str()), 1, 100) : 1;
+			const std::string prerequisites = field(row, prereq);
+			if (prerequisites != "*") feat.prerequisites = Prerequisites(prerequisites);
+			const std::string saveList = field(row, saves);
+			if (saveList != "*") feat.saves = SaveBits(saveList);
+			rules.feats.push_back(feat);
+		}
+	}
+
+	if (AutoTable table = gamedata->LoadTable("5eback", true)) {
+		const auto abilities = table->GetColumnIndex("ABILITIES");
+		const auto feat = table->GetColumnIndex("FEAT");
+		const auto spell = table->GetColumnIndex("SPELL");
+		const auto skills = table->GetColumnIndex("SKILLS");
+		const auto nameColumn = table->GetColumnIndex("NAME");
+		const auto descColumn = table->GetColumnIndex("DESC");
+		auto field = [&table](TableMgr::index_t row, TableMgr::index_t col) -> std::string {
+			return col == TableMgr::npos ? "*" : Upper(table->QueryField(row, col));
+		};
+		for (TableMgr::index_t row = 0; row < table->GetRowCount(); ++row) {
+			FifthEditionRules::Background background;
+			background.name = Upper(table->GetRowName(row));
+			const std::vector<std::string> three = SplitOn(field(row, abilities), '+');
+			bool bad = background.name.empty() || background.name.size() > 32 || three.size() != 3 || rules.GetBackground(background.name);
+			for (size_t i = 0; !bad && i < 3; ++i) {
+				background.abilities[i] = AbilityIndex(three[i]);
+				bad = background.abilities[i] < 0 || std::count(background.abilities.begin(), background.abilities.begin() + long(i), background.abilities[i]) > 0;
+			}
+			const std::string featName = field(row, feat);
+			const std::string marker = field(row, spell);
+			if (!bad && featName != "*") {
+				bad = featName.size() > 8 || !rules.GetFeat(ResRef(featName));
+				if (!bad) background.feat = ResRef(featName);
+			}
+			if (!bad && marker != "*") {
+				bad = marker.size() > 8;
+				if (!bad) background.marker = ResRef(marker);
+			}
+			if (bad) {
+				Log(WARNING, "Rules5e", "Bad background '{}' in 5eback.2da", background.name);
+				continue;
+			}
+			const std::string skillList = field(row, skills);
+			if (skillList != "*") background.skills = SplitOn(skillList, '+');
+			background.nameRef = StrRefField(field(row, nameColumn));
+			background.descRef = StrRefField(field(row, descColumn));
+			rules.backgrounds.push_back(background);
+		}
+	}
+
+	if (AutoTable table = gamedata->LoadTable("5emastry", true)) {
+		const auto prof = table->GetColumnIndex("PROF");
+		const auto property = table->GetColumnIndex("PROPERTY");
+		for (TableMgr::index_t row = 0; row < table->GetRowCount(); ++row) {
+			const std::string name = Upper(table->GetRowName(row));
+			const std::string profValue = prof == TableMgr::npos ? "" : table->QueryField(row, prof);
+			FifthEditionRules::Mastery mastery;
+			mastery.property = property == TableMgr::npos ? "" : Upper(table->QueryField(row, property));
+			if (name.empty() || name.size() > 8 || !IsNumber(profValue) || mastery.property.empty() || mastery.property == "*") {
+				Log(WARNING, "Rules5e", "Bad mastery '{}' in 5emastry.2da", name);
+				continue;
+			}
+			mastery.option = ResRef(name);
+			mastery.proficiency = atoi(profValue.c_str());
+			rules.masteries.push_back(mastery);
+		}
+	}
+	if (AutoTable table = gamedata->LoadTable("5emprops", true)) {
+		const auto spell = table->GetColumnIndex("SPELL");
+		const auto target = table->GetColumnIndex("TARGET");
+		const auto save = table->GetColumnIndex("SAVE");
+		for (TableMgr::index_t row = 0; row < table->GetRowCount(); ++row) {
+			const std::string name = Upper(table->GetRowName(row));
+			FifthEditionRules::MasteryProperty prop;
+			const std::string ref = spell == TableMgr::npos ? "*" : Upper(table->QueryField(row, spell));
+			if (ref != "*" && ref.size() <= 8) prop.spell = ResRef(ref);
+			prop.self = target != TableMgr::npos && Upper(table->QueryField(row, target)) == "SELF";
+			prop.save = save != TableMgr::npos && Upper(table->QueryField(row, save)) == "CON";
+			rules.masteryProperties[name] = prop;
+		}
+	}
+
+	if (AutoTable table = gamedata->LoadTable("5erace", true)) {
+		int raceSymbols = core->LoadSymbol("race");
+		auto raceIDs = raceSymbols >= 0 ? core->GetSymbol(raceSymbols) : nullptr;
+		const auto scale = table->GetColumnIndex("SCALE");
+		for (TableMgr::index_t row = 0; row < table->GetRowCount(); ++row) {
+			const std::string name = Upper(table->GetRowName(row));
+			const int raceID = IsNumber(name) ? atoi(name.c_str()) : (raceIDs ? raceIDs->GetValue(name) : -1);
+			if (raceID <= 0) {
+				Log(WARNING, "Rules5e", "Unknown race '{}' in 5erace.2da", name);
+				continue;
+			}
+			FifthEditionRules::Species& entry = rules.species[ieDword(raceID)];
+			const std::string value = scale == TableMgr::npos ? "" : table->QueryField(row, scale);
+			if (IsNumber(value)) entry.scale = Clamp(atoi(value.c_str()), 50, 200);
+		}
+	}
+}
+
+const FifthEditionRules::Background* FifthEditionRules::GetBackground(const std::string& name) const
+{
+	const std::string upper = Upper(name);
+	for (const auto& background : backgrounds) {
+		if (background.name == upper) return &background;
+	}
+	return nullptr;
+}
+
+const FifthEditionRules::Background* FifthEditionRules::BackgroundOf(const Actor& actor) const
+{
+	for (const auto& background : backgrounds) {
+		if (!background.marker.IsEmpty() && actor.fxqueue.HasSource(background.marker)) return &background;
+	}
+	return nullptr;
+}
+
+const FifthEditionRules::Feat* FifthEditionRules::GetFeat(const ResRef& spell) const
+{
+	for (const auto& feat : feats) {
+		if (feat.spell == spell) return &feat;
+	}
+	return nullptr;
+}
+
+int FifthEditionRules::RaceScale(ieDword race) const
+{
+	const auto it = species.find(race);
+	return it == species.end() ? 100 : it->second.scale;
 }
 
 const FifthEditionRules::ChoiceOption* FifthEditionRules::GetChoice(const ResRef& option) const
@@ -495,6 +717,12 @@ FifthEditionRules FifthEditionRules::Load()
 			rules.abilityScoreMethod = Clamp(value, 0, 2);
 		} else if (name == "LEVELUP_HP") {
 			rules.levelUpHPRolled = value != 0 ? 1 : 0;
+		} else if (name == "FEAT_MARKER") {
+			rules.featMarkerState = value;
+		} else if (name == "ABILITY_CAP") {
+			rules.abilityCap = Clamp(value, 1, 25);
+		} else if (name == "HIT_DICE") {
+			rules.hitDice = value != 0;
 		} else if (name == "SPELL_ADV_ATTACK") {
 			rules.spellAdvantageState = value;
 		} else if (name == "SPELL_DC_BONUS") {
@@ -541,6 +769,7 @@ FifthEditionRules FifthEditionRules::Load()
 	LoadKitRules(rules);
 	LoadPoolRules(rules);
 	LoadChoiceRules(rules);
+	LoadCharacterRules(rules);
 	LoadSpellRules(rules);
 
 	AutoTable dcTable = gamedata->LoadTable("5esavedc", true);
@@ -706,7 +935,7 @@ int FifthEditionRules::LevelHitPoints(const HitDie& die, bool maximum)
 	return die.rolls * (die.sides / 2 + 1) + die.bonus;
 }
 
-int FifthEditionRules::MulticlassHitPoints(const std::vector<ClassLevelGain>& classes)
+int FifthEditionRules::MulticlassHitPoints(const std::vector<ClassLevelGain>& classes, const HitDieRoll& roll)
 {
 	bool firstCharacterLevel = std::all_of(classes.begin(), classes.end(), [](const ClassLevelGain& gain) {
 		return gain.fromLevel <= 0;
@@ -720,7 +949,10 @@ int FifthEditionRules::MulticlassHitPoints(const std::vector<ClassLevelGain>& cl
 			bool maximum = firstCharacterLevel && i == 0 && level == 0;
 			// rows from 0; only the very first character level uses row 0 (the first level's die)
 			int row = maximum ? 0 : std::min(std::max(level, 1), lastRow);
-			hp += std::max(1, LevelHitPoints((*gain.table)[row], maximum));
+			const HitDie& die = (*gain.table)[row];
+			// LEVELUP_HP: a later level's die rolled instead of its average
+			const int gained = !maximum && roll && die.rolls > 0 && die.sides > 0 ? roll(die.rolls, die.sides, die.bonus) : LevelHitPoints(die, maximum);
+			hp += std::max(1, gained);
 		}
 	}
 	return hp;
@@ -903,7 +1135,13 @@ int FifthEditionRules::SaveModifier(const Actor& target, ieDword type) const
 {
 	int modifier = AbilityModifier(int(target.GetStat(SaveAbility(type, target))));
 	const ClassRules* cls = GetClass(SaveClass(target));
-	if (cls && cls->saveProficiencies & (1 << type)) {
+	bool proficient = cls && cls->saveProficiencies & (1 << type);
+	// feats (Resilient): their SAVES while the character has them
+	for (const Feat& feat : feats) {
+		if (proficient) break;
+		if (feat.saves & (1 << type) && target.fxqueue.HasSource(feat.spell)) proficient = true;
+	}
+	if (proficient) {
 		modifier += ProficiencyBonus(ProficiencyLevel(target));
 	}
 	// effects (items, spells) improve 2e saves by lowering the save stat
@@ -1079,6 +1317,12 @@ static bool HostileInReach(const Actor& actor)
 	return false;
 }
 
+bool FifthEditionRules::HasNamedState(const Actor& actor, const std::string& name) const
+{
+	const auto it = namedStates.find(name);
+	return it != namedStates.end() && InState(&actor, it->second);
+}
+
 int FifthEditionRules::AttackAdvantage(const Actor& attacker, const Actor* target, bool ranged) const
 {
 	bool advantage = InState(&attacker, advantageAttackState) || InState(target, advantageAgainstState);
@@ -1095,7 +1339,8 @@ int FifthEditionRules::AttackAdvantage(const Actor& attacker, const Actor* targe
 			// an unseen attacker
 			if (attacker.IsInvisibleTo(target)) advantage = true;
 		}
-		if (ranged && HostileInReach(attacker)) disadvantage = true;
+		// Sharpshooter: no disadvantage for shooting in melee
+		if (ranged && HostileInReach(attacker) && !HasNamedState(attacker, "SHARPSHOOTER")) disadvantage = true;
 	}
 	return Combine(advantage, disadvantage);
 }

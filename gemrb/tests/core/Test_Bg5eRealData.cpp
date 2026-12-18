@@ -15,6 +15,8 @@
 
 #include "ie_stats.h"
 
+#include "../../core/ActorMgr.h"
+#include "../../core/Chargen5e.h"
 #include "../../core/Combat5e.h"
 #include "../../core/Command.h"
 #include "../../core/Determinism.h"
@@ -29,8 +31,11 @@
 #include "../../core/Projectile.h"
 #include "../../core/Rules5e.h"
 #include "../../core/Scriptable/Actor.h"
+#include "../../core/SessionAssets.h"
+#include "../../core/SessionCharGen.h"
 #include "../../core/Spell.h"
 #include "../../core/Spellbook.h"
+#include "../../core/Streams/FileStream.h"
 #include "../../core/SymbolMgr.h"
 #include "../../core/System/VFS.h"
 #include "../../core/TableMgr.h"
@@ -399,13 +404,15 @@ TEST_F(Bg5eRealDataTest, CombatRulesOnTheParty)
 // component 0 (and 5's splstate.ids entries): the 5e tables replace the game's
 TEST_F(Bg5eRealDataTest, TheModsTablesReplaceTheGames)
 {
-	// HPWAR: 10 at level 1, then a fixed 6 per level (die / 2 + 1), as N d1
+	// HPWAR: the real hit die (1d10 a level, 5erules.2da HIT_DICE); the first level's maximum and the fixed
+	// average (die / 2 + 1, or a roll under LEVELUP_HP) come from Rules5e's MulticlassHitPoints
 	AutoTable hp = gamedata->LoadTable("hpwar");
 	ASSERT_TRUE(hp);
-	EXPECT_EQ(hp->QueryFieldSigned<int>("1", "SIDES"), 1);
-	EXPECT_EQ(hp->QueryFieldSigned<int>("1", "ROLLS"), 10);
-	EXPECT_EQ(hp->QueryFieldSigned<int>("2", "ROLLS"), 6);
+	EXPECT_EQ(hp->QueryFieldSigned<int>("1", "SIDES"), 10);
+	EXPECT_EQ(hp->QueryFieldSigned<int>("1", "ROLLS"), 1);
+	EXPECT_EQ(hp->QueryFieldSigned<int>("2", "ROLLS"), 1);
 	EXPECT_EQ(hp->QueryFieldSigned<int>("2", "MODIFIER"), 0);
+	EXPECT_TRUE(Rules().hitDice);
 	// THAC0: 20 - proficiency (+2 at levels 1-4, +3 at 5-8), the same for every class
 	AutoTable thac0 = gamedata->LoadTable("thac0");
 	ASSERT_TRUE(thac0);
@@ -891,5 +898,310 @@ TEST_F(Bg5eRealDataTest, DamageFlagsAddNoCasterLevelDice)
 	ASSERT_GT(dice, 0);
 	EXPECT_GT(most, 0);
 	EXPECT_LE(most, dice * 6) << "no caster-level dice on top";
+}
+
+// component 95: the 2024 character creation tables (backgrounds, feats, weapon masteries, Goliaths)
+TEST_F(Bg5eRealDataTest, TheCharacterCreationTablesLoad)
+{
+	const FifthEditionRules& rules = Rules();
+	EXPECT_TRUE(Chargen5e::HasBackgrounds());
+	EXPECT_EQ(rules.backgrounds.size(), 16u);
+	const auto* soldier = rules.GetBackground("SOLDIER");
+	ASSERT_NE(soldier, nullptr);
+	EXPECT_EQ(soldier->abilities, (std::array<int, 3> { 0, 1, 2 })) << "STR, DEX, CON";
+	EXPECT_EQ(soldier->feat, ResRef("B5FTSAVG"));
+	EXPECT_EQ(soldier->marker.IsEmpty(), false);
+	for (const auto& background : rules.backgrounds) {
+		EXPECT_TRUE(gamedata->Exists(background.marker, IE_SPL_CLASS_ID)) << background.name;
+		EXPECT_TRUE(gamedata->Exists(background.feat, IE_SPL_CLASS_ID)) << background.name;
+		EXPECT_FALSE(core->GetString(background.nameRef).empty()) << background.name;
+	}
+	EXPECT_GE(rules.feats.size(), 20u + 21u);
+	for (const auto& feat : rules.feats) {
+		EXPECT_TRUE(gamedata->Exists(feat.spell, IE_SPL_CLASS_ID)) << feat.spell.c_str();
+		EXPECT_NE(rules.GetChoice(feat.spell), nullptr) << feat.spell.c_str() << " is a FEAT option";
+	}
+	EXPECT_EQ(rules.masteries.size(), 20u);
+	// Cleave, Graze, Nick and Push are the engine's (Features5e); these apply a spell on a hit
+	for (const char* property : { "SAP", "SLOW", "TOPPLE", "VEX" }) {
+		ASSERT_EQ(rules.masteryProperties.count(property), 1u) << property;
+		EXPECT_TRUE(gamedata->Exists(rules.masteryProperties.at(property).spell, IE_SPL_CLASS_ID)) << property;
+	}
+	EXPECT_TRUE(rules.masteryProperties.at("VEX").self);
+	EXPECT_TRUE(rules.masteryProperties.at("TOPPLE").save);
+	for (const auto& mastery : rules.masteries) {
+		EXPECT_NE(rules.GetChoice(mastery.option), nullptr) << mastery.option.c_str();
+	}
+	EXPECT_EQ(rules.featMarkerState, 164);
+	EXPECT_EQ(rules.abilityCap, 20);
+	EXPECT_TRUE(rules.hitDice);
+	// Goliath: race 8, a tall human (view only)
+	int raceSymbols = core->LoadSymbol("race");
+	ASSERT_GE(raceSymbols, 0);
+	EXPECT_EQ(core->GetSymbol(raceSymbols)->GetValue("GOLIATH"), 8);
+	EXPECT_EQ(rules.RaceScale(8), 115);
+	EXPECT_EQ(rules.RaceScale(1), 100);
+	ASSERT_NE(rules.GetChoiceGroup("ANCESTRY"), nullptr);
+	EXPECT_EQ(rules.GetChoiceGroup("ANCESTRY")->raceID, 8u);
+	AutoTable racetext = gamedata->LoadTable("racetext", true);
+	ASSERT_TRUE(racetext);
+	EXPECT_TRUE(racetext->GetRowIndex("GOLIATH") != TableMgr::npos);
+}
+
+// the host's ability score method, checked by the server for a new character
+TEST_F(Bg5eRealDataTest, AbilityScoresFollowTheHostsMethod)
+{
+	const FifthEditionRules::HostOptions before = game->options5e;
+	Command option(CommandVerb::GameOption5e);
+	option.text = "ABILITY_SCORES";
+	option.seat = game->GetCommandQueue().hostSeat;
+	SessionCharGen::Description d;
+	d.background.background = "SOLDIER";
+	d.background.increases = { 2, 1, 0, 0, 0, 0 };
+	std::string why;
+
+	option.ints[0] = 1; // point buy: 15 14 13 8 10 8 is 23 points
+	ASSERT_TRUE(ApplyCommand(*game, option));
+	EXPECT_EQ(Rules().abilityScoreMethod, 1);
+	d.abilities = { 17, 15, 13, 8, 10, 8 };
+	EXPECT_TRUE(SessionCharGen::ValidateScores5e(d, {}, &why)) << why;
+	d.abilities = { 17, 15, 15, 15, 10, 8 }; // 9+7+9+9+2 = 36 points
+	EXPECT_FALSE(SessionCharGen::ValidateScores5e(d, {}, &why));
+	d.abilities = { 17, 15, 13, 8, 10, 8 };
+	d.strExtra = 50;
+	EXPECT_FALSE(SessionCharGen::ValidateScores5e(d, {}, &why)) << "no exceptional strength";
+	d.strExtra = 0;
+	d.background.increases = { 0, 0, 0, 0, 0, 2 }; // not a soldier's ability
+	d.abilities = { 15, 14, 13, 8, 10, 10 };
+	EXPECT_FALSE(SessionCharGen::ValidateScores5e(d, {}, &why));
+	d.background = Chargen5e::Choice();
+	d.abilities = { 15, 14, 13, 8, 10, 8 };
+	EXPECT_FALSE(SessionCharGen::ValidateScores5e(d, {}, &why)) << "a background is required";
+
+	option.ints[0] = 2; // the standard array, +1 each to STR, DEX and CON
+	ASSERT_TRUE(ApplyCommand(*game, option));
+	d.background.background = "SOLDIER";
+	d.background.increases = { 1, 1, 1, 0, 0, 0 };
+	d.abilities = { 9, 16, 14, 14, 12, 10 }; // 8 15 13 14 12 10
+	EXPECT_TRUE(SessionCharGen::ValidateScores5e(d, {}, &why)) << why;
+	d.abilities = { 9, 16, 14, 14, 13, 10 };
+	EXPECT_FALSE(SessionCharGen::ValidateScores5e(d, {}, &why));
+
+	option.ints[0] = 0; // rolled: a redistribution of one of the seat's rolls
+	ASSERT_TRUE(ApplyCommand(*game, option));
+	SessionCharGen::Roll roll;
+	roll.scores = { 16, 15, 14, 12, 11, 10 };
+	roll.total = 78;
+	d.abilities = { 11, 17, 16, 14, 12, 10 }; // 10 16 15 14 12 10 is 77: not the roll
+	EXPECT_FALSE(SessionCharGen::ValidateScores5e(d, { roll }, &why));
+	d.abilities = { 11, 17, 16, 15, 12, 10 }; // 10 16 15 15 12 10
+	EXPECT_TRUE(SessionCharGen::ValidateScores5e(d, { roll }, &why)) << why;
+	d.abilities = { 21, 15, 14, 12, 11, 10 };
+	d.background.increases = { 2, 1, 0, 0, 0, 0 };
+	d.abilities[1] = 16;
+	EXPECT_FALSE(SessionCharGen::ValidateScores5e(d, { roll }, &why)) << "above the cap of 20";
+
+	option.ints[0] = before.abilityScores;
+	EXPECT_TRUE(ApplyCommand(*game, option));
+	EXPECT_EQ(game->options5e, before);
+}
+
+// feats and Ability Score Improvements on the level-up screen's feature choices (ChooseFeature5e)
+TEST_F(Bg5eRealDataTest, FeatsAtAbilityScoreImprovementLevels)
+{
+	Actor* pc = game->GetPC(0, false);
+	const Disguise disguise(pc);
+	const ieDword str = pc->GetBase(IE_STR), con = pc->GetBase(IE_CON);
+	auto featChoice = [pc]() {
+		for (auto& choice : Features5e::FeatureChoices(*pc)) {
+			if (std::find(choice.options.begin(), choice.options.end(), ResRef("B5A2STR")) != choice.options.end()) return choice;
+		}
+		return Features5e::FeatureChoice();
+	};
+	std::string reason;
+	pc->SetBase(IE_CLASS, 2); // a fighter
+	pc->SetBase(IE_KIT, 0x4000);
+	pc->SetBase(IE_LEVEL, 3);
+	pc->fxqueue.RemoveAllEffects(ResRef("B5A2STR"));
+	pc->fxqueue.RemoveAllEffects(ResRef("B5FTTUGH"));
+	EXPECT_FALSE(Features5e::CanChooseFeature(*pc, ResRef("B5A2STR"), &reason)) << "no feat before level 4";
+	pc->SetBase(IE_LEVEL, 4);
+	ASSERT_EQ(featChoice().pending, 1);
+	EXPECT_NE(std::find(featChoice().options.begin(), featChoice().options.end(), ResRef("B5FTTUGH")), featChoice().options.end());
+	// the cap: 19 + 2 is refused
+	pc->SetBase(IE_STR, 19);
+	EXPECT_FALSE(Features5e::CanChooseFeature(*pc, ResRef("B5A2STR"), &reason));
+	EXPECT_EQ(reason, "an ability would go above its cap");
+	pc->SetBase(IE_STR, 16);
+	ASSERT_TRUE(Features5e::ChooseFeature(*pc, ResRef("B5A2STR")));
+	EXPECT_EQ(pc->GetBase(IE_STR), 18u);
+	EXPECT_EQ(featChoice().pending, 0);
+	EXPECT_FALSE(Features5e::CanChooseFeature(*pc, ResRef("B5FTTUGH"), &reason)) << "one pick at level 4";
+	// level 6 (a fighter's extra): the increase again (repeatable), then Tough at 8
+	pc->SetBase(IE_LEVEL, 6);
+	ASSERT_TRUE(Features5e::CanChooseFeature(*pc, ResRef("B5A2STR"), &reason)) << reason;
+	ASSERT_TRUE(Features5e::ChooseFeature(*pc, ResRef("B5A2STR")));
+	EXPECT_EQ(pc->GetBase(IE_STR), 20u);
+	pc->SetBase(IE_LEVEL, 8);
+	EXPECT_EQ(Features5e::ExtraHitPoints(*pc), 0);
+	ASSERT_TRUE(Features5e::ChooseFeature(*pc, ResRef("B5FTTUGH")));
+	pc->RefreshEffects();
+	EXPECT_EQ(Features5e::ExtraHitPoints(*pc), 16) << "Tough: 2 a level";
+	EXPECT_FALSE(Features5e::CanChooseFeature(*pc, ResRef("B5FTTUGH"), &reason)) << "once";
+	pc->fxqueue.RemoveAllEffects(ResRef("B5A2STR"));
+	pc->fxqueue.RemoveAllEffects(ResRef("B5FTTUGH"));
+	pc->SetBase(IE_STR, str);
+	pc->SetBase(IE_CON, con);
+}
+
+// pre-generated characters: the record in the .chr, checked when a game takes the character in
+TEST_F(Bg5eRealDataTest, PreGeneratedCharactersAreCheckedOnImport)
+{
+	// a new single-classed fighter of the protagonist's race (the save's characters are too big for a .chr upload)
+	const Actor* protagonist = game->GetPC(0, false);
+	std::unique_ptr<Actor> fresh(gamedata->GetCreature(ResRef("charbase")));
+	ASSERT_NE(fresh, nullptr);
+	Actor* pc = fresh.get();
+	if (!pc->PCStats) pc->CreateStats();
+	pc->SetBase(IE_RACE, protagonist->GetBase(IE_RACE));
+	pc->SetBase(IE_SEX, protagonist->GetBase(IE_SEX));
+	pc->SetBase(IE_ALIGNMENT, protagonist->GetBase(IE_ALIGNMENT));
+	static const std::array<unsigned int, 6> stats { IE_STR, IE_DEX, IE_CON, IE_INT, IE_WIS, IE_CHR };
+	const FifthEditionRules::HostOptions before = game->options5e;
+	Command option(CommandVerb::GameOption5e);
+	option.text = "ABILITY_SCORES";
+	option.seat = game->GetCommandQueue().hostSeat;
+	auto method = [&](int value) {
+		option.ints[0] = value;
+		return ApplyCommand(*game, option);
+	};
+	auto setScores = [pc](const std::array<int, 6>& scores, int extra) {
+		for (size_t i = 0; i < 6; ++i) pc->SetBase(stats[i], ieDword(scores[i]));
+		pc->SetBase(IE_STREXTRA, ieDword(extra));
+	};
+	pc->SetBase(IE_CLASS, 2);
+	pc->SetBase(IE_KIT, 0x4000);
+	pc->SetBase(IE_LEVEL, 1);
+	pc->SetBase(IE_MC_FLAGS, 0);
+	auto chrBytes = [pc]() {
+		std::vector<uint8_t> bytes;
+		auto writer = GetImporter<ActorMgr>(IE_CRE_CLASS_ID);
+		if (!writer) return bytes;
+		const char* tmp = getenv("TMPDIR");
+		const path_t dir = PathJoin(tmp && *tmp ? tmp : "/tmp", fmt::format("bg5e-pregen-{}", getpid()));
+		if (!MakeDirectories(dir)) return bytes;
+		FileStream out;
+		if (!out.Create(dir, "B5PREGEN", IE_CHR_CLASS_ID) || writer->PutActor(&out, pc, true) < 0) return bytes;
+		out.Close();
+		const path_t file = PathJoin(dir, "B5PREGEN.chr");
+		{
+			std::ifstream in(file, std::ios::binary);
+			bytes.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+		}
+		std::remove(file.c_str());
+		rmdir(dir.c_str());
+		return bytes;
+	};
+	auto import = [](const std::vector<uint8_t>& bytes, std::string* why) {
+		SessionCharGen::Description file;
+		if (!SessionCharGen::ReadCharacterFile(SessionAssets::CharacterFileName(bytes), file, why, &bytes)) return false;
+		return SessionCharGen::ValidateImport5e(file, why);
+	};
+	auto with = [](std::vector<uint8_t> bytes, const Chargen5e::Record& record) {
+		const std::vector<uint8_t> trailer = Chargen5e::Trailer(record);
+		bytes.insert(bytes.end(), trailer.begin(), trailer.end());
+		return bytes;
+	};
+	std::string why;
+
+	// point buy, a soldier (+2 STR, +1 DEX)
+	ASSERT_TRUE(method(1));
+	setScores({ 17, 15, 13, 8, 10, 8 }, 0);
+	Chargen5e::Choice soldier;
+	soldier.background = "SOLDIER";
+	soldier.increases = { 2, 1, 0, 0, 0, 0 };
+	Chargen5e::Record record;
+	ASSERT_TRUE(Chargen5e::MakeRecord(*pc, "FIGHTER", soldier, record, &why)) << why;
+	EXPECT_EQ(record.method, Chargen5e::Method::PointBuy);
+	const std::vector<uint8_t> plain = chrBytes();
+	ASSERT_GT(plain.size(), 0x2Cu);
+	const std::vector<uint8_t> made = with(plain, record);
+	ASSERT_LE(made.size(), SessionAssets::MaxCharacterFile);
+	EXPECT_TRUE(import(made, &why)) << why;
+	{
+		SessionCharGen::Description file;
+		ASSERT_TRUE(SessionCharGen::ReadCharacterFile(SessionAssets::CharacterFileName(made), file, &why, &made)) << why;
+		EXPECT_EQ(file.recordFound, 1);
+		EXPECT_EQ(file.record.background, soldier);
+	}
+
+	// refused: no record (a character made elsewhere)
+	EXPECT_FALSE(import(plain, &why));
+	EXPECT_NE(why.find("not made by this game"), std::string::npos) << why;
+	// refused: the host's method is another
+	ASSERT_TRUE(method(2));
+	EXPECT_FALSE(import(made, &why));
+	EXPECT_NE(why.find("standard array"), std::string::npos) << why;
+	ASSERT_TRUE(method(1));
+	// refused: the creature's STR edited after the game made it (the CRE's STR byte at 0x238)
+	{
+		std::vector<uint8_t> edited = made;
+		const size_t cre = size_t(edited[0x28]) | size_t(edited[0x29]) << 8 | size_t(edited[0x2A]) << 16 | size_t(edited[0x2B]) << 24;
+		ASSERT_LT(cre + 0x238, plain.size());
+		ASSERT_EQ(edited[cre + 0x238], 17);
+		edited[cre + 0x238] = 18;
+		EXPECT_FALSE(import(edited, &why));
+		EXPECT_NE(why.find("ability scores were changed"), std::string::npos) << why;
+	}
+	// refused: the record edited without its seal, and with a new seal but scores point buy cannot give
+	{
+		Chargen5e::Record edited = record;
+		edited.scores[3] = 15;
+		EXPECT_FALSE(import(with(plain, edited), &why));
+		EXPECT_NE(why.find("record was changed"), std::string::npos) << why;
+		edited = record;
+		edited.background.increases = { 0, 0, 0, 0, 0, 0 };
+		edited.seal = Chargen5e::Seal(edited);
+		EXPECT_FALSE(import(with(plain, edited), &why)) << "17 STR without the increase is no point buy";
+	}
+	// refused: a damaged trailer (a length past the end)
+	{
+		std::vector<uint8_t> damaged = made;
+		damaged[plain.size() + 8] = 0xFF;
+		damaged[plain.size() + 9] = 0xFF;
+		EXPECT_FALSE(import(damaged, &why));
+		EXPECT_NE(why.find("damaged"), std::string::npos) << why;
+	}
+
+	// rolled by the game: the record holds the roll's state, replayed by the importing game
+	ASSERT_TRUE(method(0));
+	SessionCharGen::Description identity;
+	ASSERT_TRUE(SessionCharGen::Describe(*pc, "FIGHTER", identity, &why)) << why;
+	Chargen5e::LoggedRoll roll;
+	ASSERT_TRUE(Chargen5e::RollAbilities(identity.race, "FIGHTER", 0, roll, &why)) << why;
+	std::array<int, 6> rolled = roll.scores;
+	Chargen5e::Choice increases;
+	increases.background = "SOLDIER";
+	increases.increases = { 0, 1, 1, 0, 0, 0 };
+	increases.increases[0] = rolled[0] < 20 ? 1 : 0;
+	if (increases.increases[0] == 0) increases.increases = { 0, 2, 1, 0, 0, 0 };
+	for (size_t i = 0; i < 6; ++i) rolled[i] += increases.increases[i];
+	setScores(rolled, roll.strExtra);
+	ASSERT_TRUE(Chargen5e::MakeRecord(*pc, "FIGHTER", increases, record, &why)) << why;
+	EXPECT_EQ(record.method, Chargen5e::Method::Rolled);
+	EXPECT_EQ(record.rollState, roll.state);
+	const std::vector<uint8_t> rolledFile = with(chrBytes(), record);
+	EXPECT_TRUE(import(rolledFile, &why)) << why;
+	{
+		Chargen5e::Record edited = record;
+		edited.rollState[0] ^= 0x5A5A;
+		edited.seal = Chargen5e::Seal(edited);
+		EXPECT_FALSE(import(with(chrBytes(), edited), &why)) << "another roll's state";
+	}
+	ASSERT_TRUE(method(1));
+	EXPECT_FALSE(import(rolledFile, &why)) << "a rolled character in a point buy game";
+
+	EXPECT_TRUE(method(before.abilityScores));
+	EXPECT_EQ(game->options5e, before);
 }
 }

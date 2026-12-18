@@ -15,6 +15,7 @@
 
 #include "Rules5e.h"
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -23,6 +24,7 @@ namespace GemRB {
 class Actor;
 class EffectQueue;
 class Projectile;
+struct WeaponInfo;
 
 namespace Features5e {
 	/** The reaction key of Deflect Attacks (reaction settings, prompts). */
@@ -85,6 +87,35 @@ namespace Features5e {
 
 	/** The actor killed a creature (Actor::Die): its kit's and its chosen options' ONKILL spells (Dark One's Blessing). */
 	GEM_EXPORT void Killed(Actor& killer, const Actor& victim);
+
+	// --- feats and weapon mastery (5efeats.2da, 5emastry.2da, 5emprops.2da; STATE_ rows of 5erules.2da) ---
+
+	/** What a weapon attack is (Actor::attackContext5e): the first of the actor's round, an opportunity attack. */
+	enum AttackContext : uint8_t {
+		FirstAttackOfRound = 1,
+		OpportunityAttack = 2
+	};
+	/** Tough: 2 hit points per character level (STATE_TOUGH). */
+	GEM_EXPORT int ExtraHitPoints(const Actor& actor);
+	/**
+	 * The weapon damage dice of a hit (Actor::ResolveAttack): Tavern Brawler's unarmed d4 with ones rolled again
+	 * (STATE_TAVERN_BRAWLER), Savage Attacker's second roll on the first attack of a round, the better one kept
+	 * (STATE_SAVAGE_ATTACKER). `roll` rolls the dice once (the attacker's luck included).
+	 */
+	GEM_EXPORT int WeaponDamageDice(const Actor& attacker, const WeaponInfo& wi, int dice, int sides, int bonus, uint8_t context,
+					const std::function<int(int, int, int)>& roll);
+	/**
+	 * A weapon hit's damage after the feats and masteries: Great Weapon Master (+proficiency with a two-handed melee
+	 * weapon), the target's Heavy Armor Master (-proficiency in heavy armour); the weapon's mastery property
+	 * (Push, Sap, Slow, Topple, Vex, Cleave) when the attacker has mastered it; Sentinel's hold on an opportunity hit.
+	 */
+	GEM_EXPORT int FeatHit(Actor& attacker, Actor& target, const WeaponInfo& wi, int damage, int damageType, uint8_t context);
+	/** A weapon miss: the Graze mastery deals the attack's ability modifier. */
+	GEM_EXPORT void WeaponMiss(Actor& attacker, Actor& target, const WeaponInfo& wi, int damageType);
+	/** Nick: the off-hand weapon's attack is part of the Attack action, not the bonus action. */
+	GEM_EXPORT bool NickOffhand(const Actor& actor);
+	/** The mastery property the actor has of a weapon proficiency (WEAPPROF.IDS), "" for none. */
+	GEM_EXPORT std::string MasteryOf(const Actor& actor, int proficiency);
 
 	// --- class features chosen on the level-up screen (5epicks.2da, 5echoice.2da) ---
 

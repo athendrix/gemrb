@@ -27,9 +27,9 @@ Options = (
 	("MULTICLASS_XP_PERCENT", "Multiclass XP", ((75, "75%"), (50, "50%"), (100, "100%")),
 		"The share of a character level's experience a multiclass level-up costs."),
 	("ABILITY_SCORES", "Ability scores", ((0, "Rolled"), (1, "Point buy"), (2, "Standard array")),
-		"How new characters get their ability scores (stored with the game; character generation rolls for now)."),
+		"How new characters get their ability scores: rolled (reroll as often as you like), 27-point buy (8-15), or the standard array 15, 14, 13, 12, 10, 8. A background then adds +2/+1 or +1/+1/+1."),
 	("LEVELUP_HP", "Level-up hit points", ((0, "Average"), (1, "Rolled")),
-		"Hit points gained at a level-up: the fixed average, or rolled (stored with the game; the average for now)."),
+		"Hit points gained at a level-up after the first: the fixed average of the hit die (half plus one), or rolled."),
 	("TURN_BASED", "Turn-based combat", ((0, "Off"),),
 		"Not available yet."),
 )

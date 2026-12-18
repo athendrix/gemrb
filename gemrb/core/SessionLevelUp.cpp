@@ -398,7 +398,8 @@ namespace SessionLevelUp {
 			if (kit && !p.dual.status && p.multi.size() < 2 && classes.HasRow(kitName)) className = kitName;
 			Table conBonus("hpconbon");
 			const long minRoll = conBonus.Int(TableMgr::index_t(Mod(actor, IE_CON) - 1), TableMgr::index_t(2));
-			const bool gains5e = p.multi5e || p.dual5e;
+			// 5e multi- and dual-classes, and with 5erules.2da HIT_DICE every single class: the 5e hit dice
+			const bool gains5e = p.multi5e || p.dual5e || (Rules().hitDice && numClasses == 1 && !p.dual.status);
 			std::vector<std::vector<FifthEditionRules::HitDie>> tables5e;
 			std::vector<std::pair<int, int>> ranges5e;
 			long currentHP = 0;
@@ -455,7 +456,7 @@ namespace SessionLevelUp {
 					gains.push_back({ &tables5e[i], ranges5e[i].first, ranges5e[i].second });
 				}
 				if (p.dual.status) gains.push_back({ nullptr, p.level[1], p.level[1] });
-				currentHP = FifthEditionRules::MulticlassHitPoints(gains);
+				currentHP = FifthEditionRules::MulticlassHitPoints(gains, HitDieRoll());
 			}
 			return currentHP;
 		}

@@ -107,6 +107,12 @@ def SinglePlayerPress():
 	BackButton = StartWindow.GetControl (5)
 	BackButton.SetText ("")
 	BackButton.SetState (IE_GUI_BUTTON_DISABLED)
+	# 5e: Pre-generate character (fork/5e/README.md), as in Baldur's Gate's start menu
+	import GameOptions5e
+	if GameOptions5e.Available ():
+		BackButton.SetText ("Pre-generate character")
+		BackButton.SetState (IE_GUI_BUTTON_ENABLED)
+		BackButton.OnPress (Pregenerate)
 	return
 
 def MultiPlayerPress():
@@ -121,7 +127,7 @@ def LoadSingle():
 	GemRB.SetNextScript ("GUILOAD")
 	return
 
-def NewSingle():
+def _NewSingle():
 	# a 5e game: the host options first (GameOptions5e.py), applied once the game exists
 	import GameOptions5e
 	if GameOptions5e.Available ():
@@ -138,6 +144,23 @@ def StartNewSingle():
 	GemRB.LoadGame(None)
 	GemRB.SetNextScript ("CharGen")
 	return
+
+def Pregenerate():
+	"""A level 1 character for the characters folder, made under chosen 5e options (the ability
+	score method and the rules a game will check when it is imported), then saved (ExportFile)."""
+	import GameOptions5e
+	def Start (values):
+		GameOptions5e.SetPending (values)
+		GemRB.SetVar ("PlayMode", None) # CharGenEnd: export instead of play
+		GemRB.SetVar ("Pregenerate5e", 1)
+		GemRB.SetVar ("Slot", 1)
+		GemRB.LoadGame (None)
+		GemRB.SetNextScript ("CharGen")
+	GameOptions5e.Open (Start)
+
+def NewSingle():
+	GemRB.SetVar ("Pregenerate5e", 0)
+	_NewSingle ()
 
 def ImportGame():
 	#now this is tricky, we need to load old games, but set up the expansion

@@ -220,6 +220,7 @@ IF (BUILD_TESTING)
   ADD_EXECUTABLE(Test_gemrb_core
     tests/core/Test_BucketPriorityQueue.cpp
     tests/core/Test_Campaign.cpp
+    tests/core/Test_Chargen5e.cpp
     tests/core/Test_CharAnimations.cpp
     tests/core/Test_Commands.cpp
     tests/core/Test_ControllerInput.cpp

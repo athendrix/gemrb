@@ -19,6 +19,7 @@
 #include "exports.h"
 #include "ie_types.h"
 
+#include "Chargen5e.h"
 #include "Resource.h"
 
 #include <array>
@@ -35,8 +36,8 @@ class Game;
 
 namespace SessionCharGen {
 
-	/** 2: the imp key (an imported character's file). */
-	constexpr int DescriptionVersion = 2;
+	/** 2: the imp key (an imported character's file); 3: the bg key (the 5e background and its increases). */
+	constexpr int DescriptionVersion = 3;
 	/** Bytes of UTF-8. */
 	constexpr size_t MaxName = 32;
 	constexpr size_t MaxBio = 480;
@@ -77,6 +78,15 @@ namespace SessionCharGen {
 		 * abilities are the file's (the server reads them from its own copy), instead of a roll.
 		 */
 		std::string importFrom;
+		/**
+		 * The 5e background and its ability increases (Chargen5e): "bg=NAME:a,b,c,d,e,f", empty without one. The
+		 * abilities above are the final scores, increases included. An import's are those of its file's record.
+		 */
+		Chargen5e::Choice background;
+		/** ReadCharacterFile: the file's record of a pre-generated character (not encoded; recordFound 0 none, 1 one, -1 malformed). */
+		int recordFound = 0;
+		Chargen5e::Record record;
+		std::string recordError;
 
 		GEM_EXPORT bool operator==(const Description& other) const;
 	};
@@ -205,6 +215,14 @@ namespace SessionCharGen {
 	 * kit and alignment legal together and every ability within its limits (no roll).
 	 */
 	GEM_EXPORT bool ValidateIdentity(const Description& description, const Campaign& campaign, std::string* why);
+	/**
+	 * The 5e ability score rules of a new character (Chargen5e): its background (required when the game has
+	 * backgrounds) and increases, and the scores before them by the host's ABILITY_SCORES: one of the seat's rolls
+	 * redistributed, a point buy of 27 points, or the standard array.
+	 */
+	GEM_EXPORT bool ValidateScores5e(const Description& description, const std::vector<Roll>& rolls, std::string* why);
+	/** An import in a 5e game: its file's pre-generated record must pass Chargen5e::CheckRecord. */
+	GEM_EXPORT bool ValidateImport5e(const Description& file, std::string* why);
 	/**
 	 * The client's import (ImportFile.py in a session): party slot `slot` of the scratch game
 	 * becomes the chargen base creature with the identity of an imported description, as

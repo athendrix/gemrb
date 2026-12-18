@@ -59,7 +59,17 @@ def DonePress ():
 	FileNameEditBox = ExportWindow.GetControl (7)
 	FileName = FileNameEditBox.QueryText ()
 	Slot = GemRB.GetVar ("Slot")
-	GemRB.SaveCharacter (Slot, FileName)
+	if GemRB.GetVar ("Pregenerate5e"):
+		# a 5e pre-generated character: saved with the record of how it was made, which a game
+		# checks when it is imported (fork/5e/README.md "Pre-generated characters")
+		import GUICommon
+		Why = GemRB.SavePregenerated5e (Slot, FileName, GUICommon.GetClassRowName (Slot), GemRB.GetToken ("Background5e") or "")
+		if Why:
+			ExportWindow.GetControl (4).SetText ("This character cannot be saved: " + Why)
+			return
+		GemRB.SetVar ("Pregenerate5e", 0)
+	else:
+		GemRB.SaveCharacter (Slot, FileName)
 
 	ExportWindow.Close()
 

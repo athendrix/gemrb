@@ -4056,7 +4056,7 @@ int Interface::SwapoutArea(Map* map) const
 	return 0;
 }
 
-int Interface::WriteCharacter(StringView name, const Actor* actor) const
+int Interface::WriteCharacter(StringView name, const Actor* actor, path_t* written) const
 {
 	if (!actor) {
 		return -1;
@@ -4086,6 +4086,7 @@ int Interface::WriteCharacter(StringView name, const Actor* actor) const
 		Log(WARNING, "Core", "Character cannot be saved: {}", name);
 		return -1;
 	}
+	if (written) *written = PathJoinExt(path, name.c_str(), TypeExt(IE_CHR_CLASS_ID));
 
 	//write the BIO string
 	if (!HasFeature(GFFlags::NO_BIOGRAPHY)) {

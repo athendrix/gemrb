@@ -9,6 +9,7 @@
 #include "CacheDir.h"
 #include "Campaign.h"
 #include "CharAnimations.h"
+#include "Chargen5e.h"
 #include "Command.h"
 #include "CommandVerbs.h"
 #include "DataFileMgr.h"
@@ -12170,6 +12171,199 @@ static PyObject* GemRB_ChooseFeature5e(PyObject* /*self*/, PyObject* args)
 	Py_RETURN_NONE;
 }
 
+PyDoc_STRVAR(GemRB_RollAbilities5e__doc,
+	     "===== RollAbilities5e =====\n\
+\n\
+**Prototype:** GemRB.RollAbilities5e (race, class, kit)\n\
+\n\
+**Description:** GUICG4's roll made by the game (single player and \n\
+pre-generated characters, fork/5e/README.md): with the simulation's dice, \n\
+logged so that a pre-generated character can record it.\n\
+\n\
+**Return value:** a tuple (scores, strExtra, total)");
+
+static PyObject* GemRB_RollAbilities5e(PyObject* /*self*/, PyObject* args)
+{
+	PyObject* race = nullptr;
+	PyObject* cls = nullptr;
+	int kit = 0;
+	PARSE_ARGS(args, "UUi", &race, &cls, &kit);
+	Chargen5e::LoggedRoll roll;
+	std::string why;
+	if (!Chargen5e::RollAbilities(MBStringFromString(PyString_AsStringObj(race)), MBStringFromString(PyString_AsStringObj(cls)), kit, roll, &why)) {
+		return RuntimeError(why);
+	}
+	const auto& a = roll.scores;
+	return Py_BuildValue("((iiiiii)ii)", a[0], a[1], a[2], a[3], a[4], a[5], roll.strExtra, roll.total);
+}
+
+PyDoc_STRVAR(GemRB_GetBackgrounds5e__doc,
+	     "===== GetBackgrounds5e =====\n\
+\n\
+**Prototype:** GemRB.GetBackgrounds5e ()\n\
+\n\
+**Description:** The 5e backgrounds of character generation (5eback.2da): \n\
+a list of dicts with 'Name' (the row), 'Title', 'Description', 'Abilities' \n\
+(three ability indices, 0 STR .. 5 CHA), 'Feat' (the origin feat's spell), \n\
+'FeatName' and 'Skills'. Empty without the tables.\n\
+\n\
+**Return value:** list");
+
+static PyObject* GemRB_GetBackgrounds5e(PyObject* /*self*/, PyObject* /*args*/)
+{
+	PyObject* list = PyList_New(0);
+	for (const auto& background : FifthEditionRules::Active().backgrounds) {
+		PyObject* dict = PyDict_New();
+		auto setText = [&](const char* key, const String& text) {
+			PyObject* value = PyString_FromStringObj(text);
+			PyDict_SetItemString(dict, key, value);
+			Py_DECREF(value);
+		};
+		setText("Name", StringFromUtf8(background.name.c_str()));
+		setText("Title", background.nameRef != ieStrRef(-1) ? core->GetString(background.nameRef) : StringFromUtf8(background.name.c_str()));
+		setText("Description", background.descRef != ieStrRef(-1) ? core->GetString(background.descRef) : String());
+		PyObject* abilities = Py_BuildValue("(iii)", background.abilities[0], background.abilities[1], background.abilities[2]);
+		PyDict_SetItemString(dict, "Abilities", abilities);
+		Py_DECREF(abilities);
+		PyObject* feat = PyString_FromResRef(background.feat);
+		PyDict_SetItemString(dict, "Feat", feat);
+		Py_DECREF(feat);
+		String featName = StringFromUtf8(background.feat.c_str());
+		if (!background.feat.IsEmpty()) {
+			if (const Spell* spl = gamedata->GetSpell(background.feat, true)) {
+				if (spl->SpellName != ieStrRef::INVALID) featName = core->GetString(spl->SpellName);
+				gamedata->FreeSpell(spl, background.feat, false);
+			}
+		}
+		setText("FeatName", featName);
+		std::string skills;
+		for (const std::string& skill : background.skills) {
+			skills += (skills.empty() ? "" : ", ") + skill;
+		}
+		setText("Skills", StringFromUtf8(skills.c_str()));
+		PyList_Append(list, dict);
+		Py_DECREF(dict);
+	}
+	return list;
+}
+
+PyDoc_STRVAR(GemRB_CheckBackground5e__doc,
+	     "===== CheckBackground5e =====\n\
+\n\
+**Prototype:** GemRB.CheckBackground5e (choice, base)\n\
+\n\
+**Description:** Whether a background choice ('NAME:s,d,c,i,w,ch', the \n\
+'Background5e' token) is allowed for these base scores (a 6-tuple, before \n\
+the increases): its three abilities only, +2/+1 or +1/+1/+1, none over the cap.\n\
+\n\
+**Return value:** '' when it is, else why not");
+
+static PyObject* GemRB_CheckBackground5e(PyObject* /*self*/, PyObject* args)
+{
+	PyObject* text = nullptr;
+	std::array<int, 6> base {};
+	PARSE_ARGS(args, "U(iiiiii)", &text, &base[0], &base[1], &base[2], &base[3], &base[4], &base[5]);
+	Chargen5e::Choice choice;
+	std::string why;
+	const FifthEditionRules& rules = FifthEditionRules::Active();
+	if (Chargen5e::ParseChoice(MBStringFromString(PyString_AsStringObj(text)), choice, &why)) {
+		const FifthEditionRules::Background* background = rules.GetBackground(choice.background);
+		if (!background) {
+			why = "no such background";
+		} else {
+			Chargen5e::CheckBackgroundIncreases(*background, base, choice.increases, rules.abilityCap, &why);
+		}
+	}
+	return PyString_FromStringObj(StringFromUtf8(why.c_str()));
+}
+
+PyDoc_STRVAR(GemRB_ApplyBackground5e__doc,
+	     "===== ApplyBackground5e =====\n\
+\n\
+**Prototype:** GemRB.ApplyBackground5e (slot, choice)\n\
+\n\
+**Description:** Single player character generation: gives the party slot's \n\
+new character its background (its marker and origin feat; the increases are \n\
+already in its scores). A session's server does this itself.\n\
+\n\
+**Return value:** N/A");
+
+static PyObject* GemRB_ApplyBackground5e(PyObject* /*self*/, PyObject* args)
+{
+	int slot = 0;
+	PyObject* text = nullptr;
+	PARSE_ARGS(args, "iU", &slot, &text);
+	GET_GAME();
+	Actor* actor = game->FindPC(unsigned(slot));
+	if (!actor) return RuntimeError("Actor not found!\n");
+	Chargen5e::Choice choice;
+	std::string why;
+	if (!Chargen5e::ParseChoice(MBStringFromString(PyString_AsStringObj(text)), choice, &why)) return RuntimeError(why);
+	if (choice.background.empty()) Py_RETURN_NONE;
+	const FifthEditionRules::Background* background = FifthEditionRules::Active().GetBackground(choice.background);
+	if (!background) return RuntimeError("no such background");
+	Chargen5e::ApplyBackground(*actor, *background);
+	Py_RETURN_NONE;
+}
+
+PyDoc_STRVAR(GemRB_SavePregenerated5e__doc,
+	     "===== SavePregenerated5e =====\n\
+\n\
+**Prototype:** GemRB.SavePregenerated5e (slot, name, class, choice)\n\
+\n\
+**Description:** Pre-generate character: writes the party slot's new level 1 \n\
+character to characters/<name>.chr with the record of how it was made (the \n\
+ability score method, the game's roll, the background, the rules), which a \n\
+game checks when the character is imported (fork/5e/README.md).\n\
+\n\
+**Return value:** '' when saved, else why not");
+
+static PyObject* GemRB_SavePregenerated5e(PyObject* /*self*/, PyObject* args)
+{
+	int slot = 0;
+	PyObject* name = nullptr;
+	PyObject* cls = nullptr;
+	PyObject* text = nullptr;
+	PARSE_ARGS(args, "iUUU", &slot, &name, &cls, &text);
+	GET_GAME();
+	const Actor* actor = game->FindPC(unsigned(slot));
+	if (!actor) return RuntimeError("Actor not found!\n");
+	std::string why;
+	Chargen5e::Choice choice;
+	Chargen5e::Record record;
+	if (Chargen5e::ParseChoice(MBStringFromString(PyString_AsStringObj(text)), choice, &why) &&
+	    Chargen5e::MakeRecord(*actor, MBStringFromString(PyString_AsStringObj(cls)), choice, record, &why)) {
+		Chargen5e::SavePregenerated(*actor, MBStringFromString(PyString_AsStringObj(name)), record, &why);
+	}
+	return PyString_FromStringObj(StringFromUtf8(why.c_str()));
+}
+
+PyDoc_STRVAR(GemRB_CheckImport5e__doc,
+	     "===== CheckImport5e =====\n\
+\n\
+**Prototype:** GemRB.CheckImport5e (name)\n\
+\n\
+**Description:** Whether this game takes the character file \n\
+characters/<name>.chr (single player import; a session's server checks its \n\
+own): with the 5e tables, a pre-generated character whose record matches the \n\
+game's ability score method and rules.\n\
+\n\
+**Return value:** '' when it does, else why not");
+
+static PyObject* GemRB_CheckImport5e(PyObject* /*self*/, PyObject* args)
+{
+	PyObject* name = nullptr;
+	PARSE_ARGS(args, "U", &name);
+	std::string why;
+	if (FifthEditionRules::Active().loaded) {
+		SessionCharGen::Description file;
+		if (SessionCharGen::ReadCharacterFile(MBStringFromString(PyString_AsStringObj(name)), file, &why)) {
+			SessionCharGen::ValidateImport5e(file, &why);
+		}
+	}
+	return PyString_FromStringObj(StringFromUtf8(why.c_str()));
+}
+
 PyDoc_STRVAR(GemRB_Upcast5e__doc,
 	     "===== Upcast5e =====\n\
 \n\
@@ -14048,6 +14242,12 @@ static PyMethodDef GemRBMethods[] = {
 	METHOD(Disengage5e, METH_VARARGS),
 	METHOD(GetFeatureChoices5e, METH_VARARGS),
 	METHOD(ChooseFeature5e, METH_VARARGS),
+	METHOD(RollAbilities5e, METH_VARARGS),
+	METHOD(GetBackgrounds5e, METH_NOARGS),
+	METHOD(CheckBackground5e, METH_VARARGS),
+	METHOD(ApplyBackground5e, METH_VARARGS),
+	METHOD(SavePregenerated5e, METH_VARARGS),
+	METHOD(CheckImport5e, METH_VARARGS),
 	METHOD(GetPool5e, METH_VARARGS),
 	METHOD(Upcast5e, METH_VARARGS),
 	METHOD(GetGameOptions5e, METH_VARARGS),

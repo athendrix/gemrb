@@ -5,6 +5,7 @@
 #character generation, race (GUICG2)
 import GemRB
 import CommonTables
+import GameCheck
 from ie_stats import IE_RACE
 from GUIDefines import *
 
@@ -24,25 +25,48 @@ def OnLoad():
 	MyChar = GemRB.GetVar ("Slot")
 	RaceCount = CommonTables.Races.GetRowCount()
 
-	for i in range(2,RaceCount+2):
-		#hack to stop if the race table has more entries than the gui resource
-		#this needs to be done because the race table has non-selectable entries
+	# the window has buttons 2-8 for the seven races and Back as 10; races past those (the 5e mod's
+	# Goliath, racetext.2da row 8) get new buttons below the last one
+	Buttons = []
+	for i in range(2, 9):
 		Button = RaceWindow.GetControl(i)
 		if not Button:
-			RaceCount = i-2
 			break
+		Buttons.append (Button)
+	if len (Buttons) >= 2 and RaceCount > len (Buttons) and GameCheck.IsBG2 ():
+		First = Buttons[0].GetFrame ()
+		Last = Buttons[-1].GetFrame ()
+		Gap = max (Last["y"] - Buttons[-2].GetFrame ()["y"] - Last["h"], 2)
+		Total = RaceCount
+		# the same column, shared by every race: shorter buttons
+		Span = Last["y"] + Last["h"] - First["y"]
+		Height = max ((Span - (Total - 1) * Gap) // Total, 16)
+		y = First["y"]
+		for k in range (Total):
+			if k < len (Buttons):
+				Button = Buttons[k]
+			else:
+				Button = RaceWindow.CreateButton (100 + k, Last["x"], y, Last["w"], Height)
+				Button.SetSprites ("guichlng", 0, 0, 1, 2, 3)
+				Button.SetFlags (IE_GUI_BUTTON_PICTURE, OP_OR)
+				Button.SetFlags (IE_GUI_BUTTON_NO_IMAGE, OP_NAND)
+				Buttons.append (Button)
+			Button.SetFrame ({"x": Last["x"], "y": y, "w": Last["w"], "h": Height})
+			y += Height + Gap
+	RaceCount = min (RaceCount, len (Buttons))
+	for Button in Buttons:
 		Button.SetFlags(IE_GUI_BUTTON_RADIOBUTTON,OP_OR)
 
 	GemRB.SetVar ("Race", None)
-	for i in range(2, RaceCount+2):
-		Button = RaceWindow.GetControl(i)
-		RaceName = CommonTables.Races.GetRowName (i - 2)
+	for i in range(RaceCount):
+		Button = Buttons[i]
+		RaceName = CommonTables.Races.GetRowName (i)
 		Button.SetText (CommonTables.Races.GetValue (RaceName, "NAME"))
 		Button.SetState(IE_GUI_BUTTON_ENABLED)
 		Button.OnPress (RacePress)
-		Button.SetVarAssoc("Race", i-2 )
+		Button.SetVarAssoc("Race", i)
 
-	BackButton = RaceWindow.GetControl(i+2)  #i=8 now (when race count is 7)
+	BackButton = RaceWindow.GetControl(10)
 	BackButton.SetText(15416)
 	BackButton.MakeEscape()
 	DoneButton = RaceWindow.GetControl(0)

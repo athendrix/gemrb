@@ -81,6 +81,7 @@ FILE(GLOB gemrb_core_LIB_SRCS
 	Features5e.cpp
 	SaveGameAREExtractor.cpp
 	SaveGameIterator.cpp
+	Chargen5e.cpp
 	SessionCharGen.cpp
 	SessionAssets.cpp
 	SessionLevelUp.cpp
