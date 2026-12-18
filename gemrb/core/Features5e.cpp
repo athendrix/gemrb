@@ -451,11 +451,102 @@ namespace Features5e {
 	void Killed(Actor& killer, const Actor& victim)
 	{
 		const auto* kit = Kit(killer);
-		if (!kit || kit->onKill.IsEmpty()) return;
+		std::vector<ResRef> spells;
+		if (kit && !kit->onKill.IsEmpty()) spells.push_back(kit->onKill);
+		for (const auto& option : Rules().choiceOptions) {
+			if (!option.onKill.IsEmpty() && HasFeature(killer, option)) spells.push_back(option.onKill);
+		}
+		if (spells.empty()) return;
 		// only creatures hostile to the killer's side count
 		if (killer.InParty && victim.GetStat(IE_EA) < EA_EVILCUTOFF) return;
 		if (killer.GetXPLevel(true) < 3) return;
-		core->ApplySpell(kit->onKill, &killer, &killer, int(killer.GetXPLevel(true)));
+		for (const ResRef& spell : spells) {
+			core->ApplySpell(spell, &killer, &killer, int(killer.GetXPLevel(true)));
+		}
+	}
+
+	// --- class features chosen on the level-up screen ---
+
+	bool HasFeature(const Actor& actor, const FifthEditionRules::ChoiceOption& option)
+	{
+		if (option.innate) return actor.spellbook.KnowSpell(option.option);
+		return actor.fxqueue.HasSource(option.option) != nullptr;
+	}
+
+	static int ClassLevelOfGroup(const Actor& actor, const FifthEditionRules::ChoiceGroup& group)
+	{
+		if (!group.kit.empty()) {
+			const std::string kit = KitRowName(actor);
+			if (group.kit[0] == '!' ? kit == group.kit.substr(1) : kit != group.kit) return 0;
+		}
+		return ClassLevel(actor, group.classID);
+	}
+
+	int FeaturePicks(const Actor& actor, const FifthEditionRules::ChoiceGroup& group)
+	{
+		const int level = ClassLevelOfGroup(actor, group);
+		if (level <= 0 || group.picks.empty()) return 0;
+		return group.picks[size_t(std::min<int>(level, int(group.picks.size())) - 1)];
+	}
+
+	// the group's options the actor has, and those it could take at its class level
+	static void CountOptions(const Actor& actor, const FifthEditionRules::ChoiceGroup& group, int& known, std::vector<ResRef>* open)
+	{
+		known = 0;
+		const int level = ClassLevelOfGroup(actor, group);
+		for (const auto& option : Rules().choiceOptions) {
+			if (option.group != group.name) continue;
+			if (HasFeature(actor, option)) {
+				++known;
+			} else if (open && level >= option.level) {
+				open->push_back(option.option);
+			}
+		}
+	}
+
+	std::vector<FeatureChoice> FeatureChoices(const Actor& actor)
+	{
+		std::vector<FeatureChoice> result;
+		for (const auto& group : Rules().choiceGroups) {
+			const int picks = FeaturePicks(actor, group);
+			if (picks <= 0) continue;
+			FeatureChoice choice;
+			int known = 0;
+			CountOptions(actor, group, known, &choice.options);
+			choice.group = group.name;
+			choice.pending = std::min(picks - known, int(choice.options.size()));
+			if (choice.pending > 0) result.push_back(std::move(choice));
+		}
+		return result;
+	}
+
+	bool CanChooseFeature(const Actor& actor, const ResRef& option, std::string* reason)
+	{
+		auto refuse = [reason](const char* why) {
+			if (reason) *reason = why;
+			return false;
+		};
+		const auto* choice = Rules().GetChoice(option);
+		if (!choice) return refuse("not a feature option");
+		const auto* group = Rules().GetChoiceGroup(choice->group);
+		if (!group) return refuse("not a feature option");
+		if (HasFeature(actor, *choice)) return refuse("already chosen");
+		if (ClassLevelOfGroup(actor, *group) < choice->level) return refuse("class level too low");
+		int known = 0;
+		CountOptions(actor, *group, known, nullptr);
+		if (known >= FeaturePicks(actor, *group)) return refuse("no choice left");
+		return true;
+	}
+
+	bool ChooseFeature(Actor& actor, const ResRef& option)
+	{
+		if (!CanChooseFeature(actor, option)) return false;
+		const auto* choice = Rules().GetChoice(option);
+		if (choice->innate) {
+			return actor.LearnSpell(option, LS_MEMO) == LSR_OK;
+		}
+		core->ApplySpell(option, &actor, &actor, 0);
+		return HasFeature(actor, *choice);
 	}
 }
 

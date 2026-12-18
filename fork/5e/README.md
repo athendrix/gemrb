@@ -362,7 +362,7 @@ it there. Opposition schools are the specialist kit bits in the spells' exclusio
 data: the mod clears them (as it does now). The specialist +2/−2 save modifiers vs their school
 are unchanged.
 
-### Class features (`5ekit.2da`, `5epools.2da`, feature columns)
+### Class features (`5ekit.2da`, `5epools.2da`, `5epicks.2da`, `5echoice.2da`, feature columns)
 
 `core/Features5e.cpp`; all off without the tables and columns (the mod's component 90 writes them).
 
@@ -386,6 +386,20 @@ are unchanged.
   the next slotted spell is a bonus action, `T`winned: one more projectile at a second creature,
   `E`mpowered, `C`areful: the area spares allies), `REST` (`SHORT`: applying the spell is a short
   rest, refilling short-rest pools and Pact Magic; `WILL`: the innate recharges after use).
+- **`5epicks.2da`** (rows: choice groups) and **`5echoice.2da`** (rows: option spells): class
+  features chosen at level up (Eldritch Invocations, Metamagic options, the Warlock's patron).
+  `5epicks.2da`: `CLASS`, `KIT` (as in `5epools.2da`), then columns `1`..`20`: how many options of the
+  group a character has at that class level (the last column holds on). `5echoice.2da`: `GROUP`,
+  `HOW` (`APPLY`: the spell is applied to the character, and it has the option while an effect of the
+  spell is on it; `INNATE`: the innate ability is learnt, and it has the option while it knows it),
+  `LEVEL` (the class level the option needs), `ONKILL` (as the kit column, for this option: a
+  patron's Dark One's Blessing). `Features5e::FeatureChoices` works out what is left to choose;
+  `FeatureChoice5e.py` asks the commanding seat's player after the level up (polling, as the reaction
+  prompts) and sends `GemRB.ChooseFeature5e`, the `ChooseFeature5e` command (verb 60): its peer
+  check and its applier both run `Features5e::CanChooseFeature` (a plain resref, an option of the
+  table, not had yet, the class level, a pick left), so a seat cannot take options its character has
+  no right to. The choice is the option's effects or spell book entry, so it is hashed and saved as
+  they are.
 - **`5erules.2da`**: `STATE_<NAME>` rows name spell states for the columns above;
   `SPELL_ADV_ATTACK`/`SPELL_DC_BONUS` are the states of Innate Sorcery.
 - State: pending metamagic and pools used are simulation state (hashed only when set; saved in the

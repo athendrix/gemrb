@@ -311,6 +311,11 @@ enum class CommandVerb : uint8_t {
 	Upcast5e = 58,
 	/** The host's 5e game option text (a 5erules.2da row, FifthEditionRules::HostOptions) becomes ints[0]. Host only. */
 	GameOption5e = 59,
+	/**
+	 * actors[0] takes the class feature option resref (a 5echoice.2da row: an Eldritch Invocation, a Metamagic
+	 * option, a patron) on the level-up screen; refused unless its class level leaves a choice in the option's group.
+	 */
+	ChooseFeature5e = 60,
 
 	Count
 };

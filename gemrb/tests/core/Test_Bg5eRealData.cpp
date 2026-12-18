@@ -41,6 +41,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <gtest/gtest.h>
+#include <map>
 #include <string>
 #include <unistd.h>
 #include <vector>
@@ -583,7 +584,32 @@ TEST_F(Bg5eRealDataTest, TheClassFeatureTablesLoad)
 	EXPECT_TRUE(warlock->pact);
 	EXPECT_EQ(warlock->slotTable, "MXSPLWLK");
 	EXPECT_EQ(warlock->knownTable, "SPLWLKKN");
-	EXPECT_EQ(warlock->onKill, ResRef("B5WFDOB"));
+	EXPECT_TRUE(warlock->onKill.IsEmpty()) << "Dark One's Blessing is the Fiend patron's (5echoice.2da)";
+	// the choices made at level up (5epicks.2da, 5echoice.2da)
+	const auto* invocations = Rules().GetChoiceGroup("INVOCATION");
+	ASSERT_NE(invocations, nullptr);
+	EXPECT_EQ(invocations->classID, 19u);
+	EXPECT_EQ(invocations->kit, "B5WARLCK");
+	ASSERT_EQ(invocations->picks.size(), 20u);
+	EXPECT_EQ(invocations->picks[0], 1);
+	EXPECT_EQ(invocations->picks[1], 3);
+	EXPECT_EQ(invocations->picks[4], 5);
+	const auto* metamagic = Rules().GetChoiceGroup("METAMAGIC");
+	ASSERT_NE(metamagic, nullptr);
+	EXPECT_EQ(metamagic->kit, "!B5WARLCK");
+	EXPECT_EQ(metamagic->picks[0], 0);
+	EXPECT_EQ(metamagic->picks[1], 2);
+	EXPECT_EQ(metamagic->picks[9], 4);
+	EXPECT_EQ(metamagic->picks[16], 6);
+	ASSERT_NE(Rules().GetChoiceGroup("PATRON"), nullptr);
+	const auto* fiend = Rules().GetChoice(ResRef("B5WPFND"));
+	ASSERT_NE(fiend, nullptr);
+	EXPECT_EQ(fiend->onKill, ResRef("B5WFDOB"));
+	EXPECT_EQ(fiend->level, 3);
+	EXPECT_FALSE(fiend->innate);
+	ASSERT_NE(Rules().GetChoice(ResRef("B5SMQK")), nullptr);
+	EXPECT_TRUE(Rules().GetChoice(ResRef("B5SMQK"))->innate);
+	EXPECT_EQ(Rules().GetChoice(ResRef("B5WIAGO"))->level, 2);
 	EXPECT_EQ(Rules().KitKnownTable("mxsplwlk"), "SPLWLKKN");
 	ASSERT_EQ(Rules().pools.size(), 2u);
 	EXPECT_EQ(Rules().pools[0].name, ResRef("FOCUS"));
@@ -761,7 +787,109 @@ TEST_F(Bg5eRealDataTest, SorcererFeatures)
 	for (int slot = 0; slot < game->GetPartySize(false); ++slot) {
 		const Actor* member = game->GetPC(slot, false);
 		if (member == pc || member->GetBase(IE_CLASS) != 19) continue;
-		EXPECT_TRUE(member->spellbook.KnowSpell(ResRef("B5SMQK"))) << "slot " << slot;
+		EXPECT_TRUE(member->spellbook.KnowSpell(ResRef("B5SINNS"))) << "slot " << slot;
 	}
+}
+
+// the level-up screen's choices: a warlock's invocations and patron, a sorcerer's metamagic, as seat commands
+TEST_F(Bg5eRealDataTest, FeatureChoicesAtLevelUp)
+{
+	Actor* pc = game->GetPC(0, false);
+	const Disguise disguise(pc);
+	auto choices = [pc]() {
+		std::map<std::string, Features5e::FeatureChoice> byGroup;
+		for (auto& choice : Features5e::FeatureChoices(*pc)) byGroup[choice.group] = choice;
+		return byGroup;
+	};
+	auto had = [pc](const char* option) { return Features5e::HasFeature(*pc, *Rules().GetChoice(ResRef(option))); };
+	Command choose(CommandVerb::ChooseFeature5e);
+	choose.actors.push_back(pc->GetGlobalID());
+	choose.seat = uint8_t(game->GetCommandQueue().hostSeat + 1); // a peer's seat: checked as the server does
+	std::string reason;
+
+	// a level 3 warlock: three invocations (Armor of Shadows needs level 1, the others 2) and a patron
+	pc->SetBase(IE_CLASS, 19);
+	pc->SetBase(IE_KIT, KitValue("B5WARLCK"));
+	pc->SetBase(IE_LEVEL, 3);
+	ASSERT_FALSE(had("B5WPARC"));
+	auto warlock = choices();
+	ASSERT_EQ(warlock.count("PATRON"), 1u);
+	EXPECT_EQ(warlock["PATRON"].pending, 1);
+	EXPECT_EQ(warlock["PATRON"].options, (std::vector<ResRef> { ResRef("B5WPARC"), ResRef("B5WPFND") }));
+	ASSERT_EQ(warlock.count("INVOCATION"), 1u);
+	EXPECT_EQ(warlock.count("METAMAGIC"), 0u) << "warlocks have no metamagic";
+	choose.text = "B5SMQK";
+	EXPECT_FALSE(CheckPeerCommand(*game, choose, &reason)) << "not a warlock's";
+	choose.text = "B5WPARC";
+	ASSERT_TRUE(CheckPeerCommand(*game, choose, &reason)) << reason;
+	EXPECT_TRUE(ApplyCommand(*game, choose));
+	EXPECT_TRUE(had("B5WPARC"));
+	EXPECT_TRUE(pc->spellbook.KnowSpell(ResRef("B5WASTF"))) << "Steps of the Fey";
+	EXPECT_EQ(choices().count("PATRON"), 0u);
+	choose.text = "B5WPFND";
+	EXPECT_FALSE(ApplyCommand(*game, choose)) << "one patron";
+	EXPECT_FALSE(had("B5WPFND"));
+	pc->fxqueue.RemoveAllEffects(ResRef("B5WPARC"));
+	pc->spellbook.RemoveSpell(ResRef("B5WASTF"));
+
+	// a level 2 sorcerer: two metamagic options, learnt as innate abilities
+	pc->SetBase(IE_KIT, 0x4000);
+	pc->SetBase(IE_LEVEL, 1);
+	EXPECT_EQ(choices().count("METAMAGIC"), 0u) << "none at level 1";
+	pc->SetBase(IE_LEVEL, 2);
+	int known = 0;
+	for (const char* option : { "B5SMQK", "B5SMTW", "B5SMEM", "B5SMCA" }) known += had(option) ? 1 : 0;
+	if (known == 0) {
+		ASSERT_EQ(choices()["METAMAGIC"].pending, 2);
+		choose.text = "B5SMTW";
+		EXPECT_TRUE(ApplyCommand(*game, choose));
+		EXPECT_TRUE(pc->spellbook.KnowSpell(ResRef("B5SMTW")));
+		EXPECT_EQ(choices()["METAMAGIC"].pending, 1);
+		pc->spellbook.RemoveSpell(ResRef("B5SMTW"));
+	} else {
+		EXPECT_EQ(choices().count("METAMAGIC"), known >= 2 ? 0u : 1u) << "the save's sorcerer had the old grant";
+	}
+}
+
+// the EEs' damage flags (special: 0x100 save for half) are no dice per caster level: a level 10 Fireball is 10d6
+TEST_F(Bg5eRealDataTest, DamageFlagsAddNoCasterLevelDice)
+{
+	Actor* pc = game->GetPC(0, false);
+	Actor* target = game->GetPC(1, false);
+	ASSERT_NE(target, nullptr);
+	Spell* spl = const_cast<Spell*>(gamedata->GetSpell(ResRef("SPWI304")));
+	ASSERT_NE(spl, nullptr);
+	const ieDword hp = target->GetBase(IE_HITPOINTS);
+	const ieDword maxHP = target->GetBase(IE_MAXHITPOINTS);
+	const ieDword resist = target->GetBase(IE_RESISTFIRE);
+	int most = 0;
+	int dice = 0;
+	for (int i = 0; i < 300; ++i) {
+		EffectQueue block = spl->GetEffectBlock(pc, target->Pos, spl->GetHeaderIndexFromLevel(10), 10);
+		auto it = block.GetFirstEffect();
+		while (const Effect* damage = block.GetNextEffect(it)) {
+			if (damage->Opcode != 12) continue;
+			auto fx = std::make_unique<Effect>(*damage);
+			fx->CasterLevel = 10;
+			fx->SavingThrowType = 0;
+			dice = int(fx->DiceThrown);
+			EXPECT_EQ(fx->IsVariable & 0x100, 0x100) << "save for half";
+			target->SetBase(IE_HITPOINTS, 900);
+			target->SetBase(IE_MAXHITPOINTS, 1000);
+			target->SetBase(IE_RESISTFIRE, 0);
+			target->RefreshEffects();
+			const int before = int(target->GetBase(IE_HITPOINTS));
+			core->ApplyEffect(std::move(fx), target, pc);
+			most = std::max(most, before - int(target->GetBase(IE_HITPOINTS)));
+		}
+	}
+	gamedata->FreeSpell(spl, ResRef("SPWI304"), false);
+	target->SetBase(IE_HITPOINTS, hp);
+	target->SetBase(IE_MAXHITPOINTS, maxHP);
+	target->SetBase(IE_RESISTFIRE, resist);
+	target->RefreshEffects();
+	ASSERT_GT(dice, 0);
+	EXPECT_GT(most, 0);
+	EXPECT_LE(most, dice * 6) << "no caster-level dice on top";
 }
 }

@@ -12028,6 +12028,76 @@ static PyObject* GemRB_Disengage5e(PyObject* /*self*/, PyObject* args)
 	Py_RETURN_NONE;
 }
 
+PyDoc_STRVAR(GemRB_GetFeatureChoices5e__doc,
+	     "===== GetFeatureChoices5e =====\n\
+\n\
+**Prototype:** GemRB.GetFeatureChoices5e (globalID)\n\
+\n\
+**Description:** The class feature choices the creature has left to make on \n\
+the level-up screen (5epicks.2da, 5echoice.2da: Eldritch Invocations, \n\
+Metamagic, a patron): a list of dicts with 'Group', 'Pending' (how many) and \n\
+'Options', a list of (resref, name, description) it may take now.\n\
+\n\
+**Return value:** list");
+
+static PyObject* GemRB_GetFeatureChoices5e(PyObject* /*self*/, PyObject* args)
+{
+	int globalID;
+	PARSE_ARGS(args, "i", &globalID);
+	GET_GAME();
+	GET_ACTOR_GLOBAL();
+	PyObject* list = PyList_New(0);
+	for (const auto& choice : Features5e::FeatureChoices(*actor)) {
+		PyObject* dict = PyDict_New();
+		PyObject* text = PyString_FromStringObj(StringFromUtf8(choice.group.c_str()));
+		PyDict_SetItemString(dict, "Group", text);
+		Py_DECREF(text);
+		SetDictLong(dict, "Pending", choice.pending);
+		PyObject* options = PyList_New(0);
+		for (const ResRef& option : choice.options) {
+			String name = StringFromUtf8(option.c_str());
+			String description;
+			const Spell* spl = gamedata->GetSpell(option, true);
+			if (spl) {
+				if (spl->SpellName != ieStrRef::INVALID) name = core->GetString(spl->SpellName);
+				if (spl->SpellDesc != ieStrRef::INVALID) description = core->GetString(spl->SpellDesc);
+				gamedata->FreeSpell(spl, option, false);
+			}
+			PyObject* entry = Py_BuildValue("(NNN)", PyString_FromResRef(option), PyString_FromStringObj(name), PyString_FromStringObj(description));
+			PyList_Append(options, entry);
+			Py_DECREF(entry);
+		}
+		PyDict_SetItemString(dict, "Options", options);
+		Py_DECREF(options);
+		PyList_Append(list, dict);
+		Py_DECREF(dict);
+	}
+	return list;
+}
+
+PyDoc_STRVAR(GemRB_ChooseFeature5e__doc,
+	     "===== ChooseFeature5e =====\n\
+\n\
+**Prototype:** GemRB.ChooseFeature5e (globalID, option)\n\
+\n\
+**Description:** The creature takes a class feature option (one of \n\
+GetFeatureChoices5e's). A command: the server checks the choice again.\n\
+\n\
+**Return value:** N/A");
+
+static PyObject* GemRB_ChooseFeature5e(PyObject* /*self*/, PyObject* args)
+{
+	int globalID;
+	PyObject* option = nullptr;
+	PARSE_ARGS(args, "iO", &globalID, &option);
+	GET_GAME();
+	GET_ACTOR_GLOBAL();
+	Command cmd = ActorCommand(CommandVerb::ChooseFeature5e, actor);
+	cmd.text = ResRefFromPy(option).c_str();
+	SubmitPlayerCommand(std::move(cmd));
+	Py_RETURN_NONE;
+}
+
 PyDoc_STRVAR(GemRB_Upcast5e__doc,
 	     "===== Upcast5e =====\n\
 \n\
@@ -13904,6 +13974,8 @@ static PyMethodDef GemRBMethods[] = {
 	METHOD(GetReactionPrompts5e, METH_NOARGS),
 	METHOD(AnswerReaction5e, METH_VARARGS),
 	METHOD(Disengage5e, METH_VARARGS),
+	METHOD(GetFeatureChoices5e, METH_VARARGS),
+	METHOD(ChooseFeature5e, METH_VARARGS),
 	METHOD(GetPool5e, METH_VARARGS),
 	METHOD(Upcast5e, METH_VARARGS),
 	METHOD(GetGameOptions5e, METH_VARARGS),

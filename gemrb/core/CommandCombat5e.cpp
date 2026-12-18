@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-// The 5e combat verbs (Reaction5e .. GameOption5e) and the bonus-action casts of the Action verb
+// The 5e combat verbs (Reaction5e .. ChooseFeature5e) and the bonus-action casts of the Action verb
 // (core/Combat5e.h, fork/5e/README.md): their peer checks and appliers.
 
 #include "Combat5e.h"
@@ -72,6 +72,17 @@ namespace {
 		return Refuse(reason, "no such ready memorisation");
 	}
 
+	// ChooseFeature5e's arguments: a commandable actor and an option it may take now (Features5e::CanChooseFeature)
+	Actor* CheckChooseFeature(const Game& game, const Command& cmd, std::string* reason)
+	{
+		Actor* actor = cmd.actors.size() == 1 ? CommandDetail::FindCommandable(game, cmd.actors[0]) : nullptr;
+		if (!actor) return Refuse(reason, "no such commandable actor"), nullptr;
+		if (cmd.text.empty() || cmd.text.size() > 8 || !CommandDetail::PlainResRef(cmd.text)) return Refuse(reason, "option name"), nullptr;
+		std::string why;
+		if (!Features5e::CanChooseFeature(*actor, ResRef(cmd.text.c_str()), &why)) return Refuse(reason, why), nullptr;
+		return actor;
+	}
+
 	// the casts the GUI sends (GameControl::TryToCast): NIDSpecial6/7 at a creature, SpellPoint(NoDec) at a point
 	bool BonusCastAction(const std::string& name, bool& deplete, bool& point)
 	{
@@ -111,6 +122,8 @@ namespace CommandDetail {
 				return CheckUpcast(game, cmd, reason);
 			case CommandVerb::GameOption5e:
 				return Refuse(reason, "host only");
+			case CommandVerb::ChooseFeature5e:
+				return CheckChooseFeature(game, cmd, reason) != nullptr;
 			default:
 				return true;
 		}
@@ -161,6 +174,14 @@ namespace CommandDetail {
 					FifthEditionRules::HostOptions options = game.options5e;
 					if (!options.Set(cmd.text, cmd.ints[0])) return 0;
 					game.SetHostOptions5e(options);
+					applied = true;
+					return 1;
+				}
+			case CommandVerb::ChooseFeature5e:
+				{
+					// checked again: the choice may be gone since the seat sent it
+					Actor* actor = CheckChooseFeature(game, cmd, nullptr);
+					if (!actor || !Features5e::ChooseFeature(*actor, ResRef(cmd.text.c_str()))) return 0;
 					applied = true;
 					return 1;
 				}

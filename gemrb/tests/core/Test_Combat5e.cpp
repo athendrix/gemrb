@@ -781,6 +781,86 @@ TEST_F(Combat5eTest, UnarmoredDefenseAndDeflect)
 	pc->classLevels5e.Set(20, 0);
 	pc->RefreshEffects();
 }
+
+TEST_F(Combat5eTest, FeatureChoicesAtLevelUp)
+{
+	FifthEditionRules& rules = SwitchOn();
+	pc->classLevels5e.Set(19, 1); // a sorcerer
+	const ieDword oldClass = pc->GetBase(IE_CLASS);
+	pc->SetBase(IE_CLASS, 1); // a wizard's spell book, for the demo's wizard spells
+	EXPECT_TRUE(Features5e::FeatureChoices(*pc).empty()) << "nothing to choose without 5epicks.2da";
+
+	FifthEditionRules::ChoiceGroup metamagic;
+	metamagic.name = "METAMAGIC";
+	metamagic.classID = 19;
+	metamagic.picks = { 0, 1 }; // none at 1, one from 2 on
+	rules.choiceGroups.push_back(metamagic);
+	FifthEditionRules::ChoiceOption innate; // learnt (the demo's wizard spells stand in for the options)
+	innate.option = "spwi112";
+	innate.group = "METAMAGIC";
+	innate.innate = true;
+	rules.choiceOptions.push_back(innate);
+	FifthEditionRules::ChoiceOption later = innate;
+	later.option = "spwi110";
+	later.level = 5;
+	rules.choiceOptions.push_back(later);
+
+	EXPECT_TRUE(Features5e::FeatureChoices(*pc).empty()) << "no pick at level 1";
+	std::string reason;
+	EXPECT_FALSE(Features5e::CanChooseFeature(*pc, innate.option, &reason));
+	EXPECT_EQ(reason, "no choice left");
+
+	pc->classLevels5e.Set(19, 2);
+	auto choices = Features5e::FeatureChoices(*pc);
+	ASSERT_EQ(choices.size(), 1u);
+	EXPECT_EQ(choices[0].group, "METAMAGIC");
+	EXPECT_EQ(choices[0].pending, 1);
+	ASSERT_EQ(choices[0].options.size(), 1u) << "the level 5 option waits";
+	EXPECT_EQ(choices[0].options[0], innate.option);
+	EXPECT_FALSE(Features5e::CanChooseFeature(*pc, later.option, &reason));
+	EXPECT_EQ(reason, "class level too low");
+	EXPECT_FALSE(Features5e::CanChooseFeature(*pc, ResRef("spwi113"), &reason)) << "not an option";
+
+	// the command: refused for a non-option, taken once
+	Command cmd(CommandVerb::ChooseFeature5e);
+	cmd.actors.push_back(pc->GetGlobalID());
+	cmd.seat = uint8_t(game->GetCommandQueue().hostSeat + 1);
+	cmd.text = "../x";
+	EXPECT_FALSE(CheckPeerCommand(*game, cmd, &reason)) << "not a resource name";
+	cmd.text = "spwi110";
+	EXPECT_FALSE(CheckPeerCommand(*game, cmd, &reason));
+	EXPECT_EQ(reason, "class level too low");
+	cmd.text = "spwi112";
+	EXPECT_TRUE(CheckPeerCommand(*game, cmd, &reason)) << reason;
+	cmd.seat = game->GetCommandQueue().hostSeat;
+	EXPECT_FALSE(ApplyCommand(*game, cmd)) << "the demo has no such spell: nothing taken";
+	EXPECT_EQ(Features5e::FeatureChoices(*pc).size(), 1u);
+
+	// an APPLY option is had while its spell's effects are on the character (Agonizing Blast's state)
+	rules.choiceOptions[0].innate = false;
+	static EffectRef damageRef = { "Damage", -1 };
+	std::unique_ptr<Effect> fx = EffectQueue::CreateEffect(damageRef, 0, 0, FX_DURATION_INSTANT_LIMITED);
+	ASSERT_NE(fx, nullptr);
+	fx->Duration = game->GameTime + 1000;
+	fx->SourceRef = innate.option;
+	pc->fxqueue.AddEffect(std::move(fx));
+	EXPECT_TRUE(Features5e::HasFeature(*pc, rules.choiceOptions[0]));
+	EXPECT_TRUE(Features5e::FeatureChoices(*pc).empty()) << "the level's one pick is made";
+	EXPECT_FALSE(CheckPeerCommand(*game, cmd, &reason));
+	EXPECT_EQ(reason, "already chosen");
+	pc->classLevels5e.Set(19, 5);
+	ASSERT_EQ(Features5e::FeatureChoices(*pc).size(), 0u) << "still one pick at level 5";
+	rules.choiceGroups[0].picks.push_back(2);
+	pc->classLevels5e.Set(19, 3);
+	EXPECT_EQ(Features5e::FeatureChoices(*pc).size(), 0u) << "the last count holds on, but the other option needs level 5";
+	pc->classLevels5e.Set(19, 5);
+	ASSERT_EQ(Features5e::FeatureChoices(*pc).size(), 1u);
+	EXPECT_EQ(Features5e::FeatureChoices(*pc)[0].options.at(0), later.option);
+	pc->fxqueue.RemoveAllEffects(innate.option);
+
+	pc->SetBase(IE_CLASS, oldClass);
+	pc->classLevels5e.Set(19, 0);
+}
 }
 
 #endif

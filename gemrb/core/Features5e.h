@@ -16,6 +16,7 @@
 #include "Rules5e.h"
 
 #include <string>
+#include <vector>
 
 namespace GemRB {
 
@@ -82,8 +83,27 @@ namespace Features5e {
 	/** Martial Arts (5eclass.2da MARTIAL): an unarmed monk's bonus-action strike this round. */
 	GEM_EXPORT bool BonusUnarmedStrike(const Actor& actor);
 
-	/** The actor killed a creature (Actor::Die): its kit's ONKILL spell (Dark One's Blessing). */
+	/** The actor killed a creature (Actor::Die): its kit's and its chosen options' ONKILL spells (Dark One's Blessing). */
 	GEM_EXPORT void Killed(Actor& killer, const Actor& victim);
+
+	// --- class features chosen on the level-up screen (5epicks.2da, 5echoice.2da) ---
+
+	/** A group the actor has choices to make in: how many, and the options it may take now. */
+	struct FeatureChoice {
+		std::string group;
+		int pending = 0;
+		std::vector<ResRef> options;
+	};
+	/** Whether the actor has the option: its spell's effects (APPLY) or its innate ability (INNATE). */
+	GEM_EXPORT bool HasFeature(const Actor& actor, const FifthEditionRules::ChoiceOption& option);
+	/** How many options of the group the actor may have now (its class level's count; 0 for others). */
+	GEM_EXPORT int FeaturePicks(const Actor& actor, const FifthEditionRules::ChoiceGroup& group);
+	/** The groups with choices left to make (at least one option to take in each). */
+	GEM_EXPORT std::vector<FeatureChoice> FeatureChoices(const Actor& actor);
+	/** Whether the actor may take the option now; why not in reason. */
+	GEM_EXPORT bool CanChooseFeature(const Actor& actor, const ResRef& option, std::string* reason = nullptr);
+	/** Takes the option (CanChooseFeature first): applies its spell or learns its innate ability. */
+	GEM_EXPORT bool ChooseFeature(Actor& actor, const ResRef& option);
 }
 
 }
