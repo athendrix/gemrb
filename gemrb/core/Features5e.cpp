@@ -8,6 +8,7 @@
 #include "Combat5e.h"
 #include "DisplayMessage.h"
 #include "EffectQueue.h"
+#include "Game.h"
 #include "GameData.h"
 #include "Interface.h"
 #include "Inventory.h"
@@ -27,6 +28,7 @@ namespace GemRB {
 
 namespace Features5e {
 	const ResRef DeflectAttacks("*DEFLECT");
+	const ResRef UncannyDodgeKey("*UNCANNY");
 
 	namespace {
 		const FifthEditionRules& Rules()
@@ -49,6 +51,18 @@ namespace Features5e {
 			std::string name = kitlist->QueryField(index, column);
 			std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return char(toupper(c)); });
 			return name;
+		}
+
+		// a KIT column: "" any kit, NAME or NAME|NAME only those, !NAME or !NAME|NAME any kit but those
+		bool KitSpecMatches(const std::string& spec, const std::string& kit)
+		{
+			if (spec.empty()) return true;
+			const bool negate = spec[0] == '!';
+			bool listed = false;
+			for (const std::string& name : Explode<std::string, std::string>(negate ? spec.substr(1) : spec, '|')) {
+				if (name == kit) listed = true;
+			}
+			return negate ? !listed : listed;
 		}
 
 		const FifthEditionRules::PoolRules* FindPool(const ResRef& pool)
@@ -74,6 +88,7 @@ namespace Features5e {
 		}
 
 		constexpr int WizardBook = IE_SPELL_TYPE_WIZARD;
+		constexpr int PriestBook = IE_SPELL_TYPE_PRIEST;
 
 		// innate abilities that pay a pool come back when there is enough of it again
 		void RechargePoolInnates(Actor& actor)
@@ -85,7 +100,7 @@ namespace Features5e {
 					CREMemorizedSpell* ms = book.GetMemorizedSpell(IE_SPELL_TYPE_INNATE, level, i);
 					if (!ms || ms->Flags) continue;
 					const auto* spellRules = rules.GetSpell(ms->SpellResRef);
-					if (!spellRules || (spellRules->costPool.IsEmpty() && !spellRules->costSlot)) continue;
+					if (!spellRules || (spellRules->costPool.IsEmpty() && !spellRules->costSlot && !spellRules->costPriestSlot)) continue;
 					if (CanPay(actor, ms->SpellResRef)) book.ChargeSpell(ms);
 				}
 			}
@@ -121,11 +136,11 @@ namespace Features5e {
 	{
 		const int level = ClassLevel(actor, pool.classID);
 		if (level < pool.fromLevel) return 0;
-		if (!pool.kit.empty()) {
-			const std::string kit = KitRowName(actor);
-			if (pool.kit[0] == '!' ? kit == pool.kit.substr(1) : kit != pool.kit) return 0;
-		}
-		return pool.perLevel ? level : pool.fixed;
+		if (!pool.kit.empty() && !KitSpecMatches(pool.kit, KitRowName(actor))) return 0;
+		if (!pool.needs.IsEmpty() && !actor.fxqueue.HasSource(pool.needs)) return 0;
+		if (!pool.byLevel.empty()) return pool.byLevel[size_t(std::min<int>(level, int(pool.byLevel.size())) - 1)];
+		if (pool.abilityStat) return std::max(1, Modifier(actor, pool.abilityStat));
+		return pool.perLevel ? level * pool.perLevelTimes : pool.fixed;
 	}
 
 	int PoolMax(const Actor& actor, const ResRef& pool)
@@ -162,8 +177,13 @@ namespace Features5e {
 	{
 		const auto* spellRules = Rules().GetSpell(spell);
 		if (!spellRules) return true;
-		if (!spellRules->costPool.IsEmpty() && PoolLeft(actor, spellRules->costPool) < spellRules->cost) return false;
-		if (spellRules->costSlot > 0 && actor.spellbook.ReadyCharges(WizardBook, unsigned(spellRules->costSlot - 1)) <= 0) return false;
+		// a cost in a pool the installed tables don't have (5espells.2da without component 90's 5epools.2da) is no cost
+		if (!spellRules->costPool.IsEmpty() && FindPool(spellRules->costPool) &&
+		    PoolLeft(actor, spellRules->costPool) < std::max(spellRules->cost, spellRules->poolHeal ? 1 : 0)) {
+			return false;
+		}
+		const int costBook = spellRules->costPriestSlot ? PriestBook : WizardBook;
+		if (spellRules->costSlot > 0 && actor.spellbook.ReadyCharges(costBook, unsigned(spellRules->costSlot - 1)) <= 0) return false;
 		// Font of Magic: a slot is only created where one is spent
 		if (spellRules->gainSlot > 0) {
 			const Spellbook& book = actor.spellbook;
@@ -184,18 +204,20 @@ namespace Features5e {
 		const auto* spellRules = rules.GetSpell(spell);
 		if (!spellRules) return;
 		if (!spellRules->costPool.IsEmpty() && spellRules->cost) ChangePool(caster, spellRules->costPool, spellRules->cost);
-		if (spellRules->costSlot > 0) {
-			// Pact Magic: a cast of every level goes (the shared set)
-			const bool pact = IsPact(caster);
+		if (spellRules->costSlot > 0 && spellRules->costPriestSlot) {
+			caster.spellbook.DepleteLevelCharge(PriestBook, unsigned(spellRules->costSlot - 1));
+		} else if (spellRules->costSlot > 0) {
+			// Pact Magic: a cast of every pact level goes (the shared set)
+			const int pactLevels = PactLevels(caster);
 			for (unsigned int level = 0; level < caster.spellbook.GetSpellLevelCount(WizardBook); ++level) {
-				if (pact || int(level) == spellRules->costSlot - 1) caster.spellbook.DepleteLevelCharge(WizardBook, level);
+				if (int(level) < pactLevels || int(level) == spellRules->costSlot - 1) caster.spellbook.DepleteLevelCharge(WizardBook, level);
 			}
 		}
 		if (!spellRules->gainPool.IsEmpty() && spellRules->gain) ChangePool(caster, spellRules->gainPool, -spellRules->gain);
 		if (spellRules->gainSlot > 0) caster.spellbook.ChargeLevelOnce(WizardBook, unsigned(spellRules->gainSlot - 1));
 		if (spellRules->disengage) Combat5e::Disengage(caster);
 		if (spellRules->metamagic) caster.combat5e.metamagic = spellRules->metamagic;
-		if (!spellRules->costPool.IsEmpty() || !spellRules->gainPool.IsEmpty() || spellRules->costSlot || spellRules->gainSlot) {
+		if (!spellRules->costPool.IsEmpty() || !spellRules->gainPool.IsEmpty() || spellRules->costSlot || spellRules->costPriestSlot || spellRules->gainSlot) {
 			RechargePoolInnates(caster);
 		}
 		// at will: ready again
@@ -210,10 +232,18 @@ namespace Features5e {
 		return kit && kit->pact;
 	}
 
+	int PactLevels(const Actor& actor)
+	{
+		const auto* kit = Kit(actor);
+		return kit && kit->pact ? kit->pactLevels : 0;
+	}
+
 	int HighestSlotLevel(const Actor& actor)
 	{
 		const Spellbook& book = actor.spellbook;
-		for (int level = int(book.GetSpellLevelCount(WizardBook)) - 1; level >= 0; --level) {
+		const int pactLevels = PactLevels(actor);
+		const int top = pactLevels ? std::min<int>(pactLevels, int(book.GetSpellLevelCount(WizardBook))) : int(book.GetSpellLevelCount(WizardBook));
+		for (int level = top - 1; level >= 0; --level) {
 			if (book.GetMemorizableSpellsCount(WizardBook, unsigned(level), true) > 0) return level + 1;
 		}
 		return 0;
@@ -223,9 +253,11 @@ namespace Features5e {
 	{
 		if (!IsPact(caster) || !SlottedSpell(spell)) return;
 		const int spellLevel = SpellLevel(spell);
-		if (spellLevel < 1) return;
+		// Mystic Arcanum: the levels above Pact Magic's are their own, once per long rest
+		const int pactLevels = PactLevels(caster);
+		if (spellLevel < 1 || spellLevel > pactLevels) return;
 		Spellbook& book = caster.spellbook;
-		for (unsigned int level = 0; level < book.GetSpellLevelCount(WizardBook); ++level) {
+		for (unsigned int level = 0; level < book.GetSpellLevelCount(WizardBook) && int(level) < pactLevels; ++level) {
 			if (int(level) + 1 == spellLevel) continue;
 			book.DepleteLevelCharge(WizardBook, level);
 		}
@@ -235,13 +267,54 @@ namespace Features5e {
 
 	// --- rests ---
 
+	// Arcane Recovery, Natural Recovery: spent slots of the book come back, the highest first (none above 5th level),
+	// up to budget slot levels in all; whether any came back
+	static bool RecoverSlots(Actor& actor, int book, int budget)
+	{
+		Spellbook& spellbook = actor.spellbook;
+		bool any = false;
+		const int top = std::min<int>(5, int(spellbook.GetSpellLevelCount(book)));
+		for (int level = top - 1; level >= 0; --level) {
+			while (budget >= level + 1 && spellbook.ReadyCharges(book, unsigned(level)) < int(spellbook.GetMemorizedSpellsCount(book, unsigned(level), false))) {
+				if (!spellbook.ChargeLevelOnce(book, unsigned(level))) break;
+				budget -= level + 1;
+				any = true;
+			}
+		}
+		return any;
+	}
+
 	void ShortRest(Actor& actor)
 	{
 		const FifthEditionRules& rules = Rules();
 		for (const auto& pool : rules.pools) {
-			if (pool.shortRest) actor.combat5e.poolsUsed.erase(pool.name);
+			if (pool.ShortRestAt(ClassLevel(actor, pool.classID))) {
+				actor.combat5e.poolsUsed.erase(pool.name);
+			} else if (pool.shortOne) {
+				ChangePool(actor, pool.name, -1);
+			}
 		}
-		if (IsPact(actor)) actor.spellbook.ChargeType(WizardBook);
+		// Pact Magic's slots (not Mystic Arcanum's)
+		if (IsPact(actor)) {
+			for (int level = 0; level < PactLevels(actor); ++level) {
+				while (actor.spellbook.ChargeLevelOnce(WizardBook, unsigned(level))) {}
+			}
+		}
+		// Arcane Recovery, Natural Recovery (5epools.2da RECOVER): once per long rest, slot levels up to half the class level
+		for (const auto& pool : rules.pools) {
+			if (pool.recoverBook < 0 || PoolLeft(actor, pool.name) <= 0) continue;
+			const int book = pool.recoverBook == 1 ? WizardBook : PriestBook;
+			if (RecoverSlots(actor, book, (ClassLevel(actor, pool.classID) + 1) / 2)) ChangePool(actor, pool.name, 1);
+		}
+		// Signature Spells and Spell Mastery (simplified): 3rd-level slots twice, a 1st- and 2nd-level slot
+		if (rules.HasNamedState(actor, "SIGNATURE_SPELLS")) {
+			actor.spellbook.ChargeLevelOnce(WizardBook, 2);
+			actor.spellbook.ChargeLevelOnce(WizardBook, 2);
+		}
+		if (rules.HasNamedState(actor, "SPELL_MASTERY")) {
+			actor.spellbook.ChargeLevelOnce(WizardBook, 0);
+			actor.spellbook.ChargeLevelOnce(WizardBook, 1);
+		}
 		RechargePoolInnates(actor);
 	}
 
@@ -325,6 +398,21 @@ namespace Features5e {
 		}
 		const Map* area = caster.GetCurrentArea();
 		const Actor* victim = area ? area->GetActorByGlobalID(target) : nullptr;
+		// Lay on Hands: what the creature is missing, as far as the pool goes
+		if (spellRules && spellRules->poolHeal && victim) {
+			static EffectRef fx_heal_ref = { "CurrentHPModifier", -1 };
+			EffectQueue::ResolveEffect(fx_heal_ref);
+			const int missing = std::max(0, int(victim->GetStat(IE_MAXHITPOINTS)) - int(victim->GetBase(IE_HITPOINTS)));
+			const int amount = std::min(missing, PoolLeft(caster, spellRules->costPool));
+			auto healIt = effects.GetFirstEffect();
+			while (Effect* fx = effects.GetNextEffect(healIt)) {
+				if (fx->Opcode != ieDword(fx_heal_ref.opcode)) continue;
+				fx->Parameter1 = ieDword(amount);
+				fx->DiceThrown = 0;
+				fx->DiceSides = 0;
+			}
+			ChangePool(caster, spellRules->costPool, std::max(1, amount));
+		}
 		// Hex: the mark's damage on a hit
 		if (victim && firstDamage) {
 			const int mark = MarkDamage(caster, *victim);
@@ -365,7 +453,9 @@ namespace Features5e {
 			if (fx->CasterID != id || fx->TimingMode == FX_DURATION_JUST_EXPIRED) continue;
 			const auto* spellRules = rules.GetSpell(fx->SourceRef);
 			if (spellRules && spellRules->markDice > 0 && spellRules->markSides > 0) {
-				return core->Roll(spellRules->markDice, spellRules->markSides, 0);
+				// Foe Slayer: the mark's die is a d10
+				const int sides = rules.HasNamedState(attacker, "FOE_SLAYER") ? std::max(10, spellRules->markSides) : spellRules->markSides;
+				return core->Roll(spellRules->markDice, sides, 0);
 			}
 		}
 		return 0;
@@ -396,7 +486,284 @@ namespace Features5e {
 	{
 		damage += MarkDamage(attacker, target);
 		damage -= Deflect(target, attacker, damage);
+		damage -= UncannyDodge(target, damage);
 		return std::max(0, damage);
+	}
+
+	// --- the 2024 classes in combat ---
+
+	// the highest class level of the actor's classes that have a feature (a 5eclass.2da level column) from that level
+	static int FeatureLevel(const Actor& actor, int FifthEditionRules::ClassRules::*from)
+	{
+		int best = 0;
+		for (const auto& entry : Rules().classes) {
+			const int level = entry.second.*from;
+			if (level <= 0) continue;
+			const int classLevel = ClassLevel(actor, entry.first);
+			if (classLevel >= level) best = std::max(best, classLevel);
+		}
+		return best;
+	}
+
+	static EffectRef fx_set_state_ref = { "State:Set", -1 };
+
+	// once a round (a feature's "once per turn"): false when the named state is on the actor; else it is set for a round.
+	// Without the 5erules.2da row, the round's first attack counts instead.
+	static bool OncePerRound(Actor& actor, const char* name, uint8_t context)
+	{
+		const auto it = Rules().namedStates.find(name);
+		if (it == Rules().namedStates.end()) return context & FirstAttackOfRound;
+		if (actor.HasSpellState(ieDword(it->second))) return false;
+		auto fx = EffectQueue::CreateEffect(fx_set_state_ref, 0, ieDword(it->second), FX_DURATION_INSTANT_LIMITED);
+		if (!fx) return false;
+		fx->IsVariable = 1; // a SPLSTATE.IDS value
+		fx->Duration = core->Time.round_sec;
+		core->ApplyEffect(std::move(fx), &actor, &actor);
+		return true;
+	}
+
+	int RageDamage(const Actor& actor)
+	{
+		if (!Rules().HasNamedState(actor, "RAGE")) return 0;
+		const int level = FeatureLevel(actor, &FifthEditionRules::ClassRules::rageLevel);
+		if (!level) return 0;
+		if (level >= 16) return 4;
+		return level >= 9 ? 3 : 2;
+	}
+
+	int SneakAttackDice(const Actor& actor)
+	{
+		const int level = FeatureLevel(actor, &FifthEditionRules::ClassRules::sneakLevel);
+		return level > 0 ? (level + 1) / 2 : 0;
+	}
+
+	// an ally of the attacker (not incapacitated) within 5 feet of the target
+	static bool AllyNextTo(const Actor& attacker, const Actor& target)
+	{
+		const Map* area = target.GetCurrentArea();
+		if (!area) return false;
+		const bool attackerEvil = attacker.GetStat(IE_EA) >= EA_EVILCUTOFF;
+		for (const Actor* other : area->GetAllActorsInRadius(target.Pos, GA_NO_DEAD | GA_NO_UNSCHEDULED | GA_NO_HIDDEN, 5 * 16 / 5 + 16)) {
+			if (other == &attacker || other == &target || other->GetStat(IE_EA) == EA_INANIMATE) continue;
+			if ((other->GetStat(IE_EA) >= EA_EVILCUTOFF) != attackerEvil || other->GetStat(IE_EA) == EA_NEUTRAL) continue;
+			if (Combat5e::Incapacitated(*other)) continue;
+			if (PersonalDistance(other, &target) <= 5 * 16 / 5) return true;
+		}
+		return false;
+	}
+
+	// no creature but the target within 5 feet of the attacker (Rakish Audacity)
+	static bool AloneWith(const Actor& attacker, const Actor& target)
+	{
+		const Map* area = attacker.GetCurrentArea();
+		if (!area || PersonalDistance(&attacker, &target) > 5 * 16 / 5) return false;
+		for (const Actor* other : area->GetAllActorsInRadius(attacker.Pos, GA_NO_DEAD | GA_NO_UNSCHEDULED | GA_NO_HIDDEN | GA_NO_SELF, 5 * 16 / 5 + 16, &attacker)) {
+			if (other == &target || other->GetStat(IE_EA) == EA_INANIMATE) continue;
+			if (PersonalDistance(other, &attacker) <= 5 * 16 / 5) return false;
+		}
+		return true;
+	}
+
+	// the dice of a spell's NEXTHIT on the attacker (Divine Smite), its effects gone with the hit
+	static int NextHitDamage(Actor& attacker, bool critical)
+	{
+		const FifthEditionRules& rules = Rules();
+		auto it = attacker.fxqueue.GetFirstEffect();
+		while (const Effect* fx = attacker.fxqueue.GetNextEffect(it)) {
+			if (fx->TimingMode == FX_DURATION_JUST_EXPIRED) continue;
+			const auto* spellRules = rules.GetSpell(fx->SourceRef);
+			if (!spellRules || spellRules->nextHitDice <= 0 || spellRules->nextHitSides <= 0) continue;
+			const ResRef spell = fx->SourceRef;
+			const int damage = core->Roll(spellRules->nextHitDice * (critical ? 2 : 1), spellRules->nextHitSides, 0);
+			attacker.fxqueue.RemoveAllEffects(spell);
+			return damage;
+		}
+		return 0;
+	}
+
+	int ClassHit(Actor& attacker, Actor& target, const WeaponInfo& wi, int damage, uint8_t context, int advantage, bool critical)
+	{
+		const FifthEditionRules& rules = Rules();
+		if (!rules.loaded || damage <= 0) return damage;
+		const bool melee = wi.wflags & WEAPON_MELEE;
+		const int crit = critical ? 2 : 1;
+		int extra = 0;
+		// Rage: melee weapon damage
+		const int rage = melee ? RageDamage(attacker) : 0;
+		extra += rage;
+		const bool reckless = rules.HasNamedState(attacker, "RECKLESS");
+		// Frenzy (Berserker): raging and reckless, the round's first hit deals the rage bonus in d6
+		if (rage && reckless && rules.HasNamedState(attacker, "FRENZY") && OncePerRound(attacker, "FRENZY_USED", context)) {
+			extra += core->Roll(rage * crit, 6, 0);
+		}
+		// Brutal Strike: reckless, the round's first hit deals 1d10 more (2d10 from level 17)
+		if (reckless && melee && rules.HasNamedState(attacker, "BRUTAL_STRIKE") && OncePerRound(attacker, "BRUTAL_USED", context)) {
+			extra += core->Roll((rules.HasNamedState(attacker, "BRUTAL_STRIKE2") ? 2 : 1) * crit, 10, 0);
+		}
+		// Sneak Attack: a finesse or ranged weapon, with advantage or an ally next to the target, once a round
+		const int sneak = SneakAttackDice(attacker);
+		if (sneak && advantage >= 0 && (wi.wflags & (WEAPON_FINESSE | WEAPON_RANGED))) {
+			const bool rakish = rules.HasNamedState(attacker, "RAKISH") && AloneWith(attacker, target);
+			if ((advantage > 0 || rakish || AllyNextTo(attacker, target)) && OncePerRound(attacker, "SNEAK_USED", context)) {
+				const int dice = core->Roll(sneak * crit, 6, 0);
+				extra += dice;
+				if (core->HasFeedback(FT_COMBAT)) {
+					displaymsg->DisplayStringName(fmt::format(u"Sneak Attack: {} damage", dice), GUIColors::WHITE, &attacker);
+				}
+			}
+		}
+		// Divine Strike (Blessed Strikes): the round's first hit, 1d8 (2d8 from level 14)
+		if (rules.HasNamedState(attacker, "DIVINE_STRIKE") && OncePerRound(attacker, "DIVINE_USED", context)) {
+			extra += core->Roll((rules.HasNamedState(attacker, "DIVINE_STRIKE2") ? 2 : 1) * crit, 8, 0);
+		}
+		// Radiant Strikes (paladin 11): every melee hit 1d8
+		if (melee && rules.HasNamedState(attacker, "RADIANT_STRIKES")) extra += core->Roll(crit, 8, 0);
+		// Colossus Slayer (Hunter): once a round, 1d8 against a creature below its hit point maximum
+		if (rules.HasNamedState(attacker, "COLOSSUS_SLAYER") && target.GetBase(IE_HITPOINTS) < target.GetStat(IE_MAXHITPOINTS) &&
+		    OncePerRound(attacker, "COLOSSUS_USED", context)) {
+			extra += core->Roll(crit, 8, 0);
+		}
+		// Divine Smite and the like: the next hit
+		extra += NextHitDamage(attacker, critical);
+		// Fancy Footwork (Swashbuckler): the creature attacked in melee makes no opportunity attack on the attacker
+		if (melee && rules.HasNamedState(attacker, "FANCY_FOOTWORK")) Combat5e::Disengage(attacker);
+		return damage + extra;
+	}
+
+	int UncannyDodge(Actor& target, int damage)
+	{
+		if (damage <= 0 || !Combat5e::Enabled() || !Combat5e::HasReaction(target) || Combat5e::Incapacitated(target)) return 0;
+		if (!FeatureLevel(target, &FifthEditionRules::ClassRules::uncannyLevel)) return 0;
+		if (Combat5e::GetSetting(target, UncannyDodgeKey) == ActorCombat5e::Setting::Never) return 0;
+		Combat5e::UseReaction(target);
+		const int reduced = damage / 2;
+		if (core->HasFeedback(FT_COMBAT)) {
+			displaymsg->DisplayStringName(fmt::format(u"Uncanny Dodge: {} damage less", reduced), GUIColors::WHITE, &target);
+		}
+		return reduced;
+	}
+
+	int EvasionDamage(const Actor& actor, ieDword saveTypes, bool saved, int damage)
+	{
+		constexpr ieDword dexSave = 2; // breath
+		if (!(saveTypes & dexSave) || !FeatureLevel(actor, &FifthEditionRules::ClassRules::evasionLevel)) return -1;
+		if (Combat5e::Incapacitated(actor)) return -1;
+		return saved ? 0 : damage / 2;
+	}
+
+	bool RerollSave(Actor& actor, int& bonus)
+	{
+		for (const auto& entry : Rules().classes) {
+			const ResRef& pool = entry.second.rerollPool;
+			if (pool.IsEmpty() || PoolLeft(actor, pool) <= 0) continue;
+			ChangePool(actor, pool, 1);
+			bonus = ClassLevel(actor, entry.first);
+			if (core->HasFeedback(FT_COMBAT)) displaymsg->DisplayStringName(u"Indomitable: rerolls the save", GUIColors::WHITE, &actor);
+			return true;
+		}
+		return false;
+	}
+
+	int InspirationDie(Actor& actor, bool use)
+	{
+		const FifthEditionRules& rules = Rules();
+		const auto it = rules.namedStates.find("INSPIRED");
+		if (it == rules.namedStates.end() || !actor.HasSpellState(ieDword(it->second))) return 0;
+		// the die of the bard who gave it (d6, d8 at 5, d10 at 10, d12 at 15)
+		EffectQueue::ResolveEffect(fx_set_state_ref);
+		const Effect* given = nullptr;
+		auto fxIt = actor.fxqueue.GetFirstEffect();
+		while (const Effect* fx = actor.fxqueue.GetNextEffect(fxIt)) {
+			if (fx->Opcode == ieDword(fx_set_state_ref.opcode) && fx->Parameter2 == ieDword(it->second) &&
+			    fx->TimingMode != FX_DURATION_JUST_EXPIRED) {
+				given = fx;
+				break;
+			}
+		}
+		if (!given) return 0;
+		const Game* game = core->GetGame();
+		const Actor* bard = game ? game->GetActorByGlobalID(given->CasterID) : nullptr;
+		const int level = bard ? FeatureLevel(*bard, &FifthEditionRules::ClassRules::inspireLevel) : 0;
+		int sides = 6;
+		for (const int from : { 5, 10, 15 }) {
+			if (level >= from) sides += 2;
+		}
+		if (!use) return sides;
+		const ResRef spell = given->SourceRef;
+		const int roll = core->Roll(1, sides, 0);
+		actor.fxqueue.RemoveAllEffects(spell);
+		if (core->HasFeedback(FT_COMBAT)) {
+			displaymsg->DisplayStringName(fmt::format(u"Bardic Inspiration: +{}", roll), GUIColors::WHITE, &actor);
+		}
+		return roll;
+	}
+
+	int SaveBonus(const Actor& actor)
+	{
+		const FifthEditionRules& rules = Rules();
+		const auto it = rules.namedStates.find("AURA_PROTECTION");
+		const Map* area = actor.GetCurrentArea();
+		if (it == rules.namedStates.end() || !area) return 0;
+		// Aura of Protection: the best CHA modifier (at least 1) of an ally paladin within 10 feet, the actor included
+		int best = 0;
+		const bool evil = actor.GetStat(IE_EA) >= EA_EVILCUTOFF;
+		for (const Actor* other : area->GetAllActorsInRadius(actor.Pos, GA_NO_DEAD | GA_NO_UNSCHEDULED, 10 * 16 / 5 + 16)) {
+			if (!other->HasSpellState(ieDword(it->second)) || (other->GetStat(IE_EA) >= EA_EVILCUTOFF) != evil) continue;
+			if (other != &actor && (PersonalDistance(other, &actor) > 10 * 16 / 5 || Combat5e::Incapacitated(*other))) continue;
+			best = std::max(best, std::max(1, Modifier(*other, IE_CHR)));
+		}
+		return best;
+	}
+
+	int AttackAdvantage(const Actor& attacker, const Actor& target)
+	{
+		// Assassinate (simplified): advantage against a creature that has not picked a target yet
+		if (Rules().HasNamedState(attacker, "ASSASSINATE") && !target.objects.LastTarget && !target.InParty) return 1;
+		return 0;
+	}
+
+	static int SpellSchool(const ResRef& spell, int& level)
+	{
+		const Spell* spl = gamedata->GetSpell(spell, true);
+		if (!spl) return 0;
+		const int school = int(spl->PrimaryType);
+		level = int(spl->SpellLevel);
+		gamedata->FreeSpell(spl, spell, false);
+		return school;
+	}
+
+	void ModifyAnySpell(Actor& caster, const ResRef& spell, Projectile& projectile, EffectQueue& effects)
+	{
+		const FifthEditionRules& rules = Rules();
+		if (!rules.loaded || !SlottedSpell(spell)) return;
+		const bool life = rules.HasNamedState(caster, "DISCIPLE_OF_LIFE");
+		const bool sculpt = rules.HasNamedState(caster, "SCULPT_SPELLS");
+		const bool empowered = rules.HasNamedState(caster, "EMPOWERED_EVOCATION");
+		if (!life && !sculpt && !empowered) return;
+		int level = 0;
+		constexpr int evocation = 6; // BG2's invocation school
+		const int school = SpellSchool(spell, level);
+		static EffectRef fx_heal_ref = { "CurrentHPModifier", -1 };
+		EffectQueue::ResolveEffect(fx_damage_ref);
+		EffectQueue::ResolveEffect(fx_heal_ref);
+		bool damaged = false;
+		auto it = effects.GetFirstEffect();
+		while (Effect* fx = effects.GetNextEffect(it)) {
+			// Disciple of Life: healing spells heal 2 + the spell's level more
+			if (life && fx->Opcode == ieDword(fx_heal_ref.opcode) && !(fx->Parameter2 & 0xff)) fx->Parameter1 += ieDword(2 + level);
+			// Empowered Evocation: INT on one damage roll of an evocation
+			if (empowered && school == evocation && !damaged && fx->Opcode == ieDword(fx_damage_ref.opcode)) {
+				fx->Parameter1 += ieDword(std::max(0, Modifier(caster, IE_INT)));
+				damaged = true;
+			}
+		}
+		// Sculpt Spells: an evocation's area spares the caster's allies
+		if (sculpt && school == evocation && projectile.Extension) {
+			auto extension = MakeHolder<ProjectileExtension>(*projectile.Extension);
+			extension->AFlags = (extension->AFlags & ~PAF_TARGET) | PAF_ENEMY;
+			extension->APFlags &= ~APF_INVERT_TARGET;
+			projectile.Extension = extension;
+		}
 	}
 
 	// --- Unarmored Defense, Martial Arts ---
@@ -407,8 +774,8 @@ namespace Features5e {
 		if (rules.classes.empty()) return 0;
 		ieDword stat = 0;
 		const auto* kit = Kit(actor);
-		// a subclass's (kit's) Unarmored Defense comes with its features at level 3
-		if (kit && kit->unarmoredStat && actor.GetXPLevel(true) >= 3) stat = kit->unarmoredStat;
+		// a kit's Unarmored Defense from its level (5ekit.2da UNARMOREDLV: a subclass's at 3, the Barbarian's at 1)
+		if (kit && kit->unarmoredStat && int(actor.GetXPLevel(true)) >= kit->unarmoredLevel) stat = kit->unarmoredStat;
 		if (!stat) {
 			for (const auto& entry : rules.classes) {
 				if (entry.second.unarmoredStat && ClassLevel(actor, entry.first) > 0) {
@@ -623,6 +990,46 @@ namespace Features5e {
 		return offhand.extHeader && MasteryOf(actor, offhand.prof) == "NICK";
 	}
 
+	// --- features given at a class level (5egrant.2da) ---
+
+	static bool GrantApplies(const Actor& actor, const FifthEditionRules::Grant& grant)
+	{
+		if (ClassLevel(actor, grant.classID) < grant.level) return false;
+		if (!grant.kit.empty() && !KitSpecMatches(grant.kit, KitRowName(actor))) return false;
+		return grant.needs.IsEmpty() || actor.fxqueue.HasSource(grant.needs);
+	}
+
+	bool GrantDue(const Actor& actor, const ResRef& spell)
+	{
+		for (const auto& grant : Rules().grants) {
+			if (grant.spell == spell && GrantApplies(actor, grant)) return true;
+		}
+		return false;
+	}
+
+	int GrantFeatures(Actor& actor)
+	{
+		const FifthEditionRules& rules = Rules();
+		int given = 0;
+		// a grant may meet another's NEEDS (a kit's subclass, then the subclass's features), so go round until none is new
+		for (int pass = 0; pass < 4; ++pass) {
+			bool more = false;
+			for (const auto& grant : rules.grants) {
+				if (actor.fxqueue.HasSource(grant.spell) || !GrantApplies(actor, grant)) continue;
+				core->ApplySpell(grant.spell, &actor, &actor, int(actor.GetXPLevel(true)));
+				// a grant whose spell leaves nothing on the character would come back every time: never again this pass
+				if (!actor.fxqueue.HasSource(grant.spell)) {
+					Log(WARNING, "Features5e", "Grant {} leaves no effect on {}", grant.spell, fmt::WideToChar { actor.GetName() });
+					continue;
+				}
+				++given;
+				more = true;
+			}
+			if (!more) break;
+		}
+		return given;
+	}
+
 	// --- class features chosen on the level-up screen ---
 
 	static const FifthEditionRules::Feat* FeatOf(const FifthEditionRules::ChoiceOption& option)
@@ -634,6 +1041,8 @@ namespace Features5e {
 	// FEAT_MARKER effect it left, anything else once or not at all
 	static int OptionCount(const Actor& actor, const FifthEditionRules::ChoiceOption& option)
 	{
+		// an option the character's kit gives at this level (5egrant.2da: a BG2 kit's subclass) counts before the engine applies it
+		if (GrantDue(actor, option.option)) return 1;
 		if (option.innate) return actor.spellbook.KnowSpell(option.option) ? 1 : 0;
 		const auto* feat = FeatOf(option);
 		const int marker = Rules().featMarkerState;
@@ -654,10 +1063,7 @@ namespace Features5e {
 	static int ClassLevelOfGroup(const Actor& actor, const FifthEditionRules::ChoiceGroup& group)
 	{
 		if (group.raceID) return actor.GetBase(IE_RACE) == group.raceID ? CharacterLevel(actor) : 0;
-		if (!group.kit.empty()) {
-			const std::string kit = KitRowName(actor);
-			if (group.kit[0] == '!' ? kit == group.kit.substr(1) : kit != group.kit) return 0;
-		}
+		if (!group.kit.empty() && !KitSpecMatches(group.kit, KitRowName(actor))) return 0;
 		return ClassLevel(actor, group.classID);
 	}
 
@@ -788,9 +1194,13 @@ namespace Features5e {
 		if (choice->innate) {
 			return actor.LearnSpell(option, LS_MEMO) == LSR_OK;
 		}
+		const bool had = actor.fxqueue.HasSource(option) != nullptr;
 		const int before = OptionCount(actor, *choice);
 		core->ApplySpell(option, &actor, &actor, 0);
-		return OptionCount(actor, *choice) > before;
+		const bool taken = OptionCount(actor, *choice) > before || (!had && actor.fxqueue.HasSource(option));
+		// the subclass's features of the levels the character already has
+		if (taken) GrantFeatures(actor);
+		return taken;
 	}
 }
 

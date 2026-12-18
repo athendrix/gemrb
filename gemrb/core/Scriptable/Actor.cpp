@@ -3350,6 +3350,7 @@ void Actor::RollSaves()
 		for (auto& save : lastSave.savingThrow) {
 			save = RAND<ieByte>(1, saveDiceSides);
 		}
+		lastSave.rerolled = 0;
 		// only games with 5e advantage states draw the extra dice
 		if (FifthEditionRules::Active().HasSaveAdvantageStates()) {
 			for (auto& save : lastSave.secondThrow) {
@@ -3538,13 +3539,37 @@ bool Actor::GetSavingThrow5e(ieDword type, int modifier, const Effect* fx, const
 	const Game* game = core->GetGame();
 	const Actor* caster = fx && game ? game->GetActorByGlobalID(fx->CasterID) : nullptr;
 	int saveDC = rules5e.SaveDC(caster, fx);
-	// the effect's own save bonus (in modifier) and luck stay additive
-	int total = roll + rules5e.SaveModifier(*this, type) + modifier + GetStat(IE_LUCK);
+	// the effect's own save bonus (in modifier) and luck stay additive; Aura of Protection
+	const int bonus = rules5e.SaveModifier(*this, type) + modifier + GetStat(IE_LUCK) + Features5e::SaveBonus(*this);
+	int total = roll + bonus;
 	if (fx && sfx) {
 		total = AdjustSaveVsSchool(total, fx->PrimaryType, sfx);
 	}
 
 	bool success = total >= saveDC;
+	// Indomitable: a failed save rolled again with the fighter level (once for all of a spell's effects)
+	int rerollBonus = 0;
+	if (!success && !(lastSave.rerolled & (1 << type)) && Features5e::RerollSave(*this, rerollBonus)) {
+		lastSave.rerolled |= ieByte(1 << type);
+		roll = std::min(255, RAND(1, 20) + rerollBonus);
+		lastSave.savingThrow[type] = ieByte(roll);
+		lastSave.secondThrow[type] = ieByte(roll);
+		total = roll + bonus;
+		if (fx && sfx) total = AdjustSaveVsSchool(total, fx->PrimaryType, sfx);
+		success = total >= saveDC;
+	}
+	// Bardic Inspiration: a failure its die can turn into a success spends it
+	if (!success) {
+		const int sides = Features5e::InspirationDie(*this, false);
+		if (sides && saveDC - total <= sides) {
+			const int die = Features5e::InspirationDie(*this, true);
+			total += die;
+			// kept for the spell's other effects
+			lastSave.savingThrow[type] = ieByte(std::min(255, roll + die));
+			lastSave.secondThrow[type] = lastSave.savingThrow[type];
+			success = total >= saveDC;
+		}
+	}
 	if (core->HasFeedback(FT_COMBAT) && (lastSave.prevType != type || lastSave.prevRoll != total)) {
 		String msg = core->GetString(HCStrings(ieDword(HCStrings::SaveSpell) + type));
 		msg += fmt::format(u" {} (d20 {}) vs. DC {}", total, roll, saveDC);
@@ -7783,6 +7808,8 @@ void Actor::ResolveAttack(Actor* target, const WeaponInfo& wi, int tohit, int Da
 	int roll = LuckyRoll(1, attackRollDiceSides, 0, LR_CRITICAL);
 	// 5e advantage and disadvantage (5erules.2da spell states): roll twice, keep the better or worse
 	int advantage = FifthEditionRules::Active().AttackAdvantage(*this, target, wi.wflags & WEAPON_RANGED);
+	// 5e class features: Assassinate
+	if (!third && Features5e::AttackAdvantage(*this, *target) > 0) advantage = advantage < 0 ? 0 : 1;
 	if (advantage) {
 		int secondRoll = LuckyRoll(1, attackRollDiceSides, 0, LR_CRITICAL);
 		roll = advantage > 0 ? std::max(roll, secondRoll) : std::min(roll, secondRoll);
@@ -7834,6 +7861,12 @@ void Actor::ResolveAttack(Actor* target, const WeaponInfo& wi, int tohit, int Da
 			success = false;
 		} else {
 			success = (roll + rollMod) > (ReverseToHit ? tohit : defense);
+			// 5e Bardic Inspiration: a miss its die can turn into a hit spends it
+			if (!success && !third) {
+				const int need = (ReverseToHit ? tohit : defense) - (roll + rollMod) + 1;
+				const int sides = Features5e::InspirationDie(*this, false);
+				if (sides && need <= sides) success = Features5e::InspirationDie(*this, true) >= need;
+			}
 			// 5e reactions to a hit (Shield): an AC bonus that may turn it into a miss
 			if (success && Combat5e::Enabled()) {
 				int margin = (roll + rollMod) - (ReverseToHit ? tohit : defense);
@@ -7921,6 +7954,8 @@ void Actor::ResolveAttack(Actor* target, const WeaponInfo& wi, int tohit, int Da
 	if (!third) damage = Features5e::WeaponHit(*this, *target, damage);
 	// 5e feats and weapon mastery
 	if (!third) damage = Features5e::FeatHit(*this, *target, wi, damage, target->ConvertDamageType(int(damagetype)), attackContext5e);
+	// 5e 2024 classes: Rage, Sneak Attack, Divine Smite, ...
+	if (!third) damage = Features5e::ClassHit(*this, *target, wi, damage, attackContext5e, advantage, critical);
 
 	if (third && target->GetStat(IE_MC_FLAGS) & MC_INVULNERABLE) {
 		Log(COMBAT, "Actor", "Attacking invulnerable target, nulifying damage!");
@@ -10059,6 +10094,8 @@ void Actor::ModifyWeaponDamage(const WeaponInfo& wi, Actor* target, int& damage,
 	ieDword adjustedEnchantment = AdjustEnchantment(this, target, wi);
 	bool weaponImmunity = target->fxqueue.WeaponImmunity(adjustedEnchantment, wi.itemflags);
 	int multiplier = Modified[IE_BACKSTABDAMAGEMULTIPLIER];
+	// 5e Sneak Attack (Features5e::ClassHit) replaces backstabbing
+	if (!third && Features5e::SneakAttackDice(*this) > 0) multiplier = 0;
 	int extraDamage = 0; // damage unaffected by the critical multiplier
 	int level = static_cast<int>(GetXPLevel(false));
 

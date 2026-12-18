@@ -29,6 +29,8 @@ struct WeaponInfo;
 namespace Features5e {
 	/** The reaction key of Deflect Attacks (reaction settings, prompts). */
 	GEM_EXPORT extern const ResRef DeflectAttacks;
+	/** The reaction key of Uncanny Dodge. */
+	GEM_EXPORT extern const ResRef UncannyDodgeKey;
 
 	/** The actor's kit rules (5ekit.2da), or nullptr. */
 	GEM_EXPORT const FifthEditionRules::KitRules* Kit(const Actor& actor);
@@ -49,6 +51,8 @@ namespace Features5e {
 
 	/** Pact Magic (5ekit.2da CASTER PACT): the casts of every slot level are one shared set, at the highest level. */
 	GEM_EXPORT bool IsPact(const Actor& actor);
+	/** The slot levels that are Pact Magic (1-5; above them Mystic Arcanum, one cast each per long rest); 0 without it. */
+	GEM_EXPORT int PactLevels(const Actor& actor);
 	/** The highest wizard slot level (1-9) the actor has; 0 none. */
 	GEM_EXPORT int HighestSlotLevel(const Actor& actor);
 	/** A Pact Magic caster spent a cast of spell (Actor::HandleCastingStance): the other levels' casts go too, it is upcast. */
@@ -116,6 +120,40 @@ namespace Features5e {
 	GEM_EXPORT bool NickOffhand(const Actor& actor);
 	/** The mastery property the actor has of a weapon proficiency (WEAPPROF.IDS), "" for none. */
 	GEM_EXPORT std::string MasteryOf(const Actor& actor, int proficiency);
+
+	// --- the 2024 classes (5eclass.2da SNEAK, UNCANNY, EVASION, RAGE, INSPIRE, REROLL; STATE_ rows of 5erules.2da) ---
+
+	/** Rage's melee damage (+2, +3 at 9, +4 at 16 of the RAGE class) while in the RAGE state; 0 otherwise. */
+	GEM_EXPORT int RageDamage(const Actor& actor);
+	/** Sneak Attack's d6 (half the SNEAK class's level, rounded up); 0 without it. */
+	GEM_EXPORT int SneakAttackDice(const Actor& actor);
+	/**
+	 * A weapon hit's damage after the 2024 class features (Actor::ResolveAttack, after WeaponHit): Rage, Frenzy,
+	 * Brutal Strike, Sneak Attack (advantage is the attack roll's: 1, 0 or -1), Divine Strike, Radiant Strikes,
+	 * Colossus Slayer, a NEXTHIT spell (Divine Smite), Fancy Footwork. Dice double on a critical hit.
+	 */
+	GEM_EXPORT int ClassHit(Actor& attacker, Actor& target, const WeaponInfo& wi, int damage, uint8_t context, int advantage, bool critical);
+	/** Uncanny Dodge: the damage the target's reaction takes off a weapon hit (half); 0 when it can't. */
+	GEM_EXPORT int UncannyDodge(Actor& target, int damage);
+	/** Evasion: a DEX (breath) save-for-half's damage, 0 or half; -1 when the actor has no Evasion or it is not such a save. */
+	GEM_EXPORT int EvasionDamage(const Actor& actor, ieDword saveTypes, bool saved, int damage);
+	/** Indomitable (REROLL): a failed save may be rolled again; spends the pool and gives the class level as a bonus. */
+	GEM_EXPORT bool RerollSave(Actor& actor, int& bonus);
+	/** Bardic Inspiration (STATE_INSPIRED): the die's sides (use false) or a roll of it, spending the inspiration; 0 none. */
+	GEM_EXPORT int InspirationDie(Actor& actor, bool use);
+	/** Aura of Protection: the saving throw bonus of an ally paladin within 10 feet (or the actor's own). */
+	GEM_EXPORT int SaveBonus(const Actor& actor);
+	/** Attack advantage of the class features (Assassinate): 1 or 0. */
+	GEM_EXPORT int AttackAdvantage(const Actor& attacker, const Actor& target);
+	/** Any slotted spell the caster releases: Disciple of Life, Empowered Evocation, Sculpt Spells. */
+	GEM_EXPORT void ModifyAnySpell(Actor& caster, const ResRef& spell, Projectile& projectile, EffectQueue& effects);
+
+	// --- features given at a class level (5egrant.2da) ---
+
+	/** Whether a 5egrant.2da row gives the actor this spell at its levels (its kit, its NEEDS option). */
+	GEM_EXPORT bool GrantDue(const Actor& actor, const ResRef& spell);
+	/** Applies the features the actor's class levels give and it lacks (Combat5e::ActorTick, a choice); how many. */
+	GEM_EXPORT int GrantFeatures(Actor& actor);
 
 	// --- class features chosen on the level-up screen (5epicks.2da, 5echoice.2da) ---
 

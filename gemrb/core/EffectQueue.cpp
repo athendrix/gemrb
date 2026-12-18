@@ -13,6 +13,7 @@
 
 #include "DisplayMessage.h"
 #include "Effect.h"
+#include "Features5e.h"
 #include "Game.h"
 #include "GameData.h"
 #include "Interface.h"
@@ -1060,6 +1061,15 @@ static int CheckSaves(Actor* actor, Effect* fx)
 	}
 
 	bool saveForHalf = fx->IsSaveForHalfDamage || (isDamageFx && fx->IsVariable & DamageFlags::SaveForHalf);
+	// 5e Evasion: a DEX save for half deals nothing, or half on a failure
+	if (saveForHalf && isDamageFx && !globals.iwd2fx) {
+		const int evaded = Features5e::EvasionDamage(*actor, fx->SavingThrowType, saved, int(fx->Parameter1));
+		if (evaded == 0) return FX_NOT_APPLIED;
+		if (evaded > 0) {
+			fx->Parameter1 = ieDword(evaded);
+			return -1;
+		}
+	}
 	if (saved && saveForHalf) {
 		// if we have evasion, we take no damage
 		// sadly there's no feat or stat for it

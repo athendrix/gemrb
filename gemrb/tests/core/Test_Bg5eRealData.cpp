@@ -47,6 +47,7 @@
 #include <fstream>
 #include <gtest/gtest.h>
 #include <map>
+#include <set>
 #include <string>
 #include <unistd.h>
 #include <vector>
@@ -262,7 +263,8 @@ TEST_F(Bg5eRealDataTest, TheModsSwitchesAreOn)
 	EXPECT_EQ(rules.advantageSaveTypeState[2], AdvantageSaveDeath);
 	EXPECT_EQ(rules.advantageSaveTypeState[0], AdvantageSaveSpell);
 	EXPECT_EQ(rules.advantageSaveTypeState[3], AdvantageSaveWands);
-	EXPECT_EQ(rules.advantageSaveTypeState[1], -1);
+	EXPECT_EQ(rules.advantageSaveTypeState[1], 202) << "Danger Sense (component 90)";
+	EXPECT_EQ(rules.advantageSaveTypeState[4], 203) << "Rage";
 	// the combat rules (rules-spec 7a, 6) and the host options' defaults (7b), kept with the game
 	EXPECT_TRUE(rules.conditionAdvantage);
 	EXPECT_TRUE(rules.actionEconomy);
@@ -618,7 +620,7 @@ TEST_F(Bg5eRealDataTest, TheClassFeatureTablesLoad)
 	EXPECT_TRUE(Rules().GetChoice(ResRef("B5SMQK"))->innate);
 	EXPECT_EQ(Rules().GetChoice(ResRef("B5WIAGO"))->level, 2);
 	EXPECT_EQ(Rules().KitKnownTable("mxsplwlk"), "SPLWLKKN");
-	ASSERT_EQ(Rules().pools.size(), 2u);
+	ASSERT_GE(Rules().pools.size(), 2u);
 	EXPECT_EQ(Rules().pools[0].name, ResRef("FOCUS"));
 	EXPECT_EQ(Rules().pools[0].classID, 20u);
 	EXPECT_TRUE(Rules().pools[0].shortRest);
@@ -822,7 +824,7 @@ TEST_F(Bg5eRealDataTest, FeatureChoicesAtLevelUp)
 	auto warlock = choices();
 	ASSERT_EQ(warlock.count("PATRON"), 1u);
 	EXPECT_EQ(warlock["PATRON"].pending, 1);
-	EXPECT_EQ(warlock["PATRON"].options, (std::vector<ResRef> { ResRef("B5WPARC"), ResRef("B5WPFND") }));
+	EXPECT_EQ(warlock["PATRON"].options, (std::vector<ResRef> { ResRef("B5WPARC"), ResRef("B5WPFND"), ResRef("B5WPGOO"), ResRef("B5WPHEX") }));
 	ASSERT_EQ(warlock.count("INVOCATION"), 1u);
 	EXPECT_EQ(warlock.count("METAMAGIC"), 0u) << "warlocks have no metamagic";
 	choose.text = "B5SMQK";
@@ -1193,8 +1195,16 @@ TEST_F(Bg5eRealDataTest, PreGeneratedCharactersAreCheckedOnImport)
 	const std::vector<uint8_t> rolledFile = with(chrBytes(), record);
 	EXPECT_TRUE(import(rolledFile, &why)) << why;
 	{
+		// another roll's state: one whose scores add up differently (the check is the total, as the game lets
+		// points move between abilities; two rolls may share a total, so pick a state that doesn't)
 		Chargen5e::Record edited = record;
-		edited.rollState[0] ^= 0x5A5A;
+		for (uint64_t mask = 0x5A5A; mask < 0x5A5A + 64; ++mask) {
+			edited.rollState = record.rollState;
+			edited.rollState[0] ^= mask;
+			Chargen5e::LoggedRoll other;
+			ASSERT_TRUE(Chargen5e::ReplayRoll(edited.rollState, identity.race, "FIGHTER", 0, other, &why)) << why;
+			if (other.total != roll.total || other.strExtra != roll.strExtra) break;
+		}
 		edited.seal = Chargen5e::Seal(edited);
 		EXPECT_FALSE(import(with(chrBytes(), edited), &why)) << "another roll's state";
 	}
@@ -1203,5 +1213,316 @@ TEST_F(Bg5eRealDataTest, PreGeneratedCharactersAreCheckedOnImport)
 
 	EXPECT_TRUE(method(before.abilityScores));
 	EXPECT_EQ(game->options5e, before);
+}
+// --- the 2024 classes (component 90, rules-spec 7e) ---
+
+namespace {
+	// a party member made a single-classed character of another class for a test, its features and choices taken back
+	// a party member made a single-classed character of another class for a test: the features of its own class are
+	// taken off first (a cleric's Divine Strike would add to a barbarian's hits), and all put back after
+	struct Remake {
+		Actor* actor;
+		ieDword cls, kit, level;
+		ActorCombat5e combat;
+		ClassLevels5e levels;
+		std::vector<ResRef> features;
+		Remake(Actor* a, ieDword newClass, const char* newKit, int newLevel)
+			: actor(a), cls(a->GetBase(IE_CLASS)), kit(a->GetBase(IE_KIT)), level(a->GetBase(IE_LEVEL)), combat(a->combat5e), levels(a->classLevels5e)
+		{
+			// the grants, and the subclass and order options (not the feats: their ability increases are the character's own)
+			static const std::set<std::string> subclasses { "BARBPATH", "FTRARCH", "ROGUEARC", "BARDCOL", "DIVORDER", "DOMAIN",
+									"PRIMORD", "CIRCLE", "OATH", "CONCLAVE", "TRADITN" };
+			for (const auto& grant : FifthEditionRules::Active().grants) features.push_back(grant.spell);
+			for (const auto& option : FifthEditionRules::Active().choiceOptions) {
+				if (subclasses.count(option.group)) features.push_back(option.option);
+			}
+			for (const ResRef& spell : features) {
+				if (a->fxqueue.HasSource(spell)) had.push_back(spell);
+				a->fxqueue.RemoveAllEffects(spell);
+			}
+			a->classLevels5e = ClassLevels5e();
+			a->SetBase(IE_CLASS, newClass);
+			a->SetBase(IE_KIT, newKit ? KitValue(newKit) : 0x4000);
+			a->SetBase(IE_LEVEL, ieDword(newLevel));
+			a->combat5e = ActorCombat5e();
+			a->RefreshEffects();
+		}
+		~Remake()
+		{
+			for (const ResRef& spell : features) actor->fxqueue.RemoveAllEffects(spell);
+			actor->SetBase(IE_CLASS, cls);
+			actor->SetBase(IE_KIT, kit);
+			actor->SetBase(IE_LEVEL, level);
+			actor->classLevels5e = levels;
+			actor->combat5e = combat;
+			for (const ResRef& spell : had) core->ApplySpell(spell, actor, actor, int(actor->GetXPLevel(true)));
+			actor->RefreshEffects();
+		}
+		void Forget(std::initializer_list<const char*> innates) const
+		{
+			for (const char* innate : innates) {
+				while (actor->spellbook.KnowSpell(ResRef(innate))) actor->spellbook.RemoveSpell(ResRef(innate));
+			}
+		}
+
+	private:
+		std::vector<ResRef> had;
+	};
+
+	std::map<std::string, Features5e::FeatureChoice> ChoicesOf(const Actor& actor)
+	{
+		std::map<std::string, Features5e::FeatureChoice> byGroup;
+		for (auto& choice : Features5e::FeatureChoices(actor)) byGroup[choice.group] = choice;
+		return byGroup;
+	}
+
+	// a seat's ChooseFeature5e, checked as the server checks a peer's and applied
+	bool Choose(Game& game, const Actor& actor, const char* option, std::string* reason)
+	{
+		Command choose(CommandVerb::ChooseFeature5e);
+		choose.actors.push_back(actor.GetGlobalID());
+		choose.seat = uint8_t(game.GetCommandQueue().hostSeat + 1);
+		choose.text = option;
+		if (!CheckPeerCommand(game, choose, reason)) return false;
+		choose.seat = game.GetCommandQueue().hostSeat;
+		return ApplyCommand(game, choose);
+	}
+
+	WeaponInfo Weapon(ieDword flags)
+	{
+		WeaponInfo wi;
+		wi.wflags = flags;
+		return wi;
+	}
+
+	constexpr ieDword THIEF = 4, PALADIN = 6, DRUID = 11;
+}
+
+TEST_F(Bg5eRealDataTest, The2024ClassTablesLoad)
+{
+	EXPECT_GE(Rules().grants.size(), 60u);
+	const auto* rage = Rules().GetSpell(ResRef("B5BRAGE"));
+	ASSERT_NE(rage, nullptr);
+	EXPECT_EQ(rage->costPool, ResRef("RAGE"));
+	EXPECT_EQ(rage->action, FifthEditionRules::SpellRules::Action::Bonus);
+	const auto* smite = Rules().GetSpell(ResRef("B5PSMT2"));
+	ASSERT_NE(smite, nullptr);
+	EXPECT_TRUE(smite->costPriestSlot);
+	EXPECT_EQ(smite->costSlot, 2);
+	EXPECT_EQ(smite->nextHitDice, 3);
+	EXPECT_EQ(smite->nextHitSides, 8);
+	EXPECT_TRUE(Rules().GetSpell(ResRef("B5PLAYH"))->poolHeal);
+	EXPECT_EQ(Rules().GetSpell(ResRef("SPCL611"))->costPool, ResRef("WILDSHP"));
+	ASSERT_NE(Rules().GetClass(THIEF), nullptr);
+	EXPECT_EQ(Rules().GetClass(THIEF)->sneakLevel, 1);
+	EXPECT_EQ(Rules().GetClass(THIEF)->uncannyLevel, 5);
+	EXPECT_EQ(Rules().GetClass(THIEF)->evasionLevel, 7);
+	EXPECT_EQ(Rules().GetClass(FIGHTER)->rageLevel, 1);
+	EXPECT_EQ(Rules().GetClass(FIGHTER)->rerollPool, ResRef("INDOMIT"));
+	for (const char* group : { "BARBPATH", "FTRARCH", "ROGUEARC", "BARDCOL", "DIVORDER", "DOMAIN", "PRIMORD", "CIRCLE", "OATH", "CONCLAVE", "TRADITN" }) {
+		EXPECT_NE(Rules().GetChoiceGroup(group), nullptr) << group;
+	}
+	EXPECT_EQ(Rules().namedStates.at("RAGE"), 177);
+	// the BG2 class abilities the 2024 features replace are gone from the class tables
+	AutoTable barbarian = gamedata->LoadTable("clabfi05", true);
+	ASSERT_TRUE(barbarian);
+	for (TableMgr::index_t row = 0; row < barbarian->GetRowCount(); ++row) {
+		for (TableMgr::index_t col = 0; col < barbarian->GetColumnCount(); ++col) {
+			EXPECT_NE(barbarian->QueryField(row, col), "GA_SPCL152") << "BG2's Barbarian Rage";
+		}
+	}
+}
+
+TEST_F(Bg5eRealDataTest, BarbarianRageAndPrimalPath)
+{
+	Actor* pc = game->GetPC(0, false);
+	const Remake barbarian(pc, FIGHTER, "BARBARIAN", 3);
+	ASSERT_EQ(Features5e::ClassLevel(*pc, FIGHTER), 3);
+	EXPECT_GE(Features5e::GrantFeatures(*pc), 2) << "Rage at 1, Danger Sense and Reckless Attack at 2";
+	EXPECT_TRUE(pc->spellbook.KnowSpell(ResRef("B5BRAGE")));
+	EXPECT_TRUE(pc->spellbook.KnowSpell(ResRef("B5BRECK")));
+	EXPECT_EQ(Features5e::GrantFeatures(*pc), 0) << "once";
+	EXPECT_EQ(Features5e::PoolMax(*pc, ResRef("RAGE")), 3);
+	EXPECT_EQ(Features5e::PoolMax(*pc, ResRef("INDOMIT")), 0) << "a barbarian is no fighter";
+
+	// Rage: the real spell, +2 melee damage, resistance to slashing
+	ASSERT_TRUE(Features5e::CanPay(*pc, ResRef("B5BRAGE")));
+	core->ApplySpell(ResRef("B5BRAGE"), pc, pc, 3);
+	Features5e::SpellReleased(*pc, ResRef("B5BRAGE"));
+	EXPECT_EQ(Features5e::PoolLeft(*pc, ResRef("RAGE")), 2);
+	EXPECT_EQ(Features5e::RageDamage(*pc), 2);
+	EXPECT_GE(int(pc->GetStat(IE_RESISTSLASHING)), 50);
+	EXPECT_EQ(Features5e::ClassHit(*pc, *pc, Weapon(WEAPON_MELEE), 5, Features5e::FirstAttackOfRound, 0, false), 7);
+	EXPECT_EQ(Features5e::ClassHit(*pc, *pc, Weapon(WEAPON_RANGED), 5, Features5e::FirstAttackOfRound, 0, false), 5) << "melee only";
+	// a short rest gives one use back
+	core->ApplySpell(ResRef("B5SRDON"), pc, pc, 1);
+	EXPECT_EQ(Features5e::PoolLeft(*pc, ResRef("RAGE")), 3);
+
+	// level 3: a Primal Path on the level-up screen
+	auto choices = ChoicesOf(*pc);
+	ASSERT_EQ(choices.count("BARBPATH"), 1u);
+	EXPECT_EQ(choices.count("FTRARCH"), 0u) << "the fighter's archetypes are not a barbarian's";
+	std::string reason;
+	EXPECT_FALSE(Choose(*game, *pc, "B5FACHM", &reason)) << "Champion is a fighter's";
+	ASSERT_TRUE(Choose(*game, *pc, "B5BPBER", &reason)) << reason;
+	EXPECT_TRUE(Rules().HasNamedState(*pc, "FRENZY"));
+	EXPECT_EQ(ChoicesOf(*pc).count("BARBPATH"), 0u);
+	EXPECT_FALSE(Choose(*game, *pc, "B5BPWLD", &reason)) << "one path";
+	pc->fxqueue.RemoveAllEffects(ResRef("B5BRAGE"));
+	barbarian.Forget({ "B5BRAGE", "B5BRECK" });
+}
+
+TEST_F(Bg5eRealDataTest, KitsAreTheirSubclasses)
+{
+	Actor* pc = game->GetPC(0, false);
+	{
+		const Remake berserker(pc, FIGHTER, "BERSERKER", 3);
+		EXPECT_EQ(ChoicesOf(*pc).count("BARBPATH"), 0u) << "the Berserker kit is the Path of the Berserker";
+		Features5e::GrantFeatures(*pc);
+		EXPECT_NE(pc->fxqueue.HasSource(ResRef("B5BPBER")), nullptr);
+		EXPECT_TRUE(Rules().HasNamedState(*pc, "FRENZY"));
+		berserker.Forget({ "B5BRAGE", "B5BRECK" });
+	}
+	{
+		const Remake inquisitor(pc, PALADIN, "INQUISITOR", 3);
+		EXPECT_EQ(ChoicesOf(*pc).count("OATH"), 0u);
+		Features5e::GrantFeatures(*pc);
+		EXPECT_NE(pc->fxqueue.HasSource(ResRef("B5POATD")), nullptr) << "Oath of Devotion";
+		EXPECT_TRUE(pc->spellbook.KnowSpell(ResRef("B5PCDEV"))) << "Sacred Weapon";
+		inquisitor.Forget({ "B5PCDEV", "B5PLAYH", "B5PSMT1", "B5PSMT2", "B5PSMT3", "B5PSMTF" });
+	}
+	{
+		const Remake kensai(pc, FIGHTER, "KENSAI", 2);
+		EXPECT_EQ(Features5e::GrantFeatures(*pc), 0) << "nothing for a fighter 2 (Second Wind is the class table's)";
+		EXPECT_EQ(Features5e::PoolMax(*pc, ResRef("RAGE")), 0);
+	}
+}
+
+TEST_F(Bg5eRealDataTest, RogueSneakAttackAndArchetype)
+{
+	Actor* pc = game->GetPC(0, false);
+	const Remake rogue(pc, THIEF, nullptr, 7);
+	EXPECT_EQ(Features5e::SneakAttackDice(*pc), 4);
+	Features5e::GrantFeatures(*pc);
+	EXPECT_TRUE(pc->spellbook.KnowSpell(ResRef("B5TDISG"))) << "Cunning Action";
+	EXPECT_TRUE(pc->spellbook.KnowSpell(ResRef("B5TAIM"))) << "Steady Aim";
+	const WeaponInfo rapier = Weapon(WEAPON_MELEE | WEAPON_FINESSE);
+	const int hit = Features5e::ClassHit(*pc, *pc, rapier, 5, Features5e::FirstAttackOfRound, 1, false);
+	EXPECT_GE(hit, 5 + 4);
+	EXPECT_LE(hit, 5 + 24);
+	EXPECT_EQ(Features5e::EvasionDamage(*pc, 2, true, 20), 0) << "Evasion at 7";
+	std::string reason;
+	ASSERT_TRUE(Choose(*game, *pc, "B5TASWB", &reason)) << reason;
+	EXPECT_TRUE(Rules().HasNamedState(*pc, "RAKISH"));
+	rogue.Forget({ "B5TDASH", "B5TDISG", "B5THIDE", "B5TAIM" });
+}
+
+TEST_F(Bg5eRealDataTest, PaladinSmiteLayOnHandsAndAura)
+{
+	ASSERT_GE(game->GetPartySize(false), 2) << "needs a creature to heal";
+	Actor* pc = game->GetPC(0, false);
+	Actor* ally = game->GetPC(1, false);
+	const Remake paladin(pc, PALADIN, nullptr, 6);
+	Features5e::GrantFeatures(*pc);
+	EXPECT_TRUE(pc->spellbook.KnowSpell(ResRef("B5PLAYH")));
+	EXPECT_FALSE(pc->spellbook.KnowSpell(ResRef("SPCL211"))) << "BG2's Lay on Hands gave way";
+	EXPECT_EQ(Features5e::PoolMax(*pc, ResRef("LAYHAND")), 30);
+	EXPECT_TRUE(Rules().HasNamedState(*pc, "AURA_PROTECTION"));
+	EXPECT_GE(Features5e::SaveBonus(*pc), 1);
+
+	// Lay on Hands heals what the ally is missing, from the pool
+	const ieDword hp = ally->GetBase(IE_HITPOINTS);
+	const int missing = std::min(7, int(ally->GetStat(IE_MAXHITPOINTS)) - 1);
+	ally->SetBase(IE_HITPOINTS, ally->GetStat(IE_MAXHITPOINTS) - ieDword(missing));
+	static EffectRef healRef = { "CurrentHPModifier", -1 };
+	Projectile projectile;
+	projectile.GetEffects().AddEffect(EffectQueue::CreateEffect(healRef, 1, 0, FX_DURATION_INSTANT_PERMANENT));
+	Combat5e::ModifySpellProjectile(*pc, ResRef("B5PLAYH"), projectile, ally->GetGlobalID());
+	auto it = projectile.GetEffects().GetFirstEffect();
+	const Effect* heal = projectile.GetEffects().GetNextEffect(it);
+	ASSERT_NE(heal, nullptr);
+	EXPECT_EQ(int(heal->Parameter1), missing);
+	EXPECT_EQ(Features5e::PoolLeft(*pc, ResRef("LAYHAND")), 30 - missing);
+	ally->SetBase(IE_HITPOINTS, hp);
+
+	// Divine Smite: the real spell, its dice on the next hit, then gone
+	core->ApplySpell(ResRef("B5PSMTF"), pc, pc, 6);
+	ASSERT_NE(pc->fxqueue.HasSource(ResRef("B5PSMTF")), nullptr);
+	const int hit = Features5e::ClassHit(*pc, *ally, Weapon(WEAPON_MELEE), 5, 0, 0, false);
+	EXPECT_GE(hit, 5 + 2);
+	EXPECT_LE(hit, 5 + 16);
+	EXPECT_EQ(pc->fxqueue.HasSource(ResRef("B5PSMTF")), nullptr);
+
+	std::string reason;
+	pc->SetBase(IE_LEVEL, 3);
+	ASSERT_TRUE(Choose(*game, *pc, "B5POATV", &reason)) << reason;
+	EXPECT_TRUE(pc->spellbook.KnowSpell(ResRef("B5PCVEN"))) << "Vow of Enmity";
+	paladin.Forget({ "B5PLAYH", "B5PSMT1", "B5PSMT2", "B5PSMT3", "B5PSMTF", "B5PCVEN" });
+}
+
+TEST_F(Bg5eRealDataTest, DruidWildShapeAndCircle)
+{
+	Actor* pc = game->GetPC(0, false);
+	const Remake druid(pc, DRUID, nullptr, 3);
+	Features5e::GrantFeatures(*pc);
+	EXPECT_TRUE(pc->spellbook.KnowSpell(ResRef("SPCL611"))) << "Wild Shape from level 2";
+	EXPECT_EQ(Features5e::PoolMax(*pc, ResRef("WILDSHP")), 2);
+	ASSERT_TRUE(Features5e::CanPay(*pc, ResRef("SPCL611")));
+	Features5e::SpellReleased(*pc, ResRef("SPCL611"));
+	Features5e::SpellReleased(*pc, ResRef("SPCL612"));
+	EXPECT_FALSE(Features5e::CanPay(*pc, ResRef("SPCL613"))) << "two uses";
+	core->ApplySpell(ResRef("B5SRDON"), pc, pc, 1);
+	EXPECT_TRUE(Features5e::CanPay(*pc, ResRef("SPCL613"))) << "a short rest gives one back";
+	auto choices = ChoicesOf(*pc);
+	EXPECT_EQ(choices.count("PRIMORD"), 1u) << "a Primal Order at level 1";
+	EXPECT_EQ(choices.count("CIRCLE"), 1u);
+	std::string reason;
+	ASSERT_TRUE(Choose(*game, *pc, "B5NCMON", &reason)) << reason;
+	EXPECT_TRUE(pc->spellbook.KnowSpell(ResRef("SPCL643"))) << "the Moon's form";
+	druid.Forget({ "SPCL611", "SPCL612", "SPCL613", "SPCL643" });
+}
+
+TEST_F(Bg5eRealDataTest, WizardArcaneRecoveryAndTradition)
+{
+	Actor* pc = nullptr;
+	for (int slot = 0; slot < game->GetPartySize(false) && !pc; ++slot) {
+		Actor* member = game->GetPC(slot, false);
+		if (member->spellbook.GetMemorizedSpellsCount(IE_SPELL_TYPE_WIZARD, 0, false) > 0) pc = member;
+	}
+	if (!pc) GTEST_SKIP() << "no party member has a wizard spell memorised";
+	const Remake wizard(pc, MAGE, nullptr, 6);
+	EXPECT_EQ(Features5e::PoolMax(*pc, ResRef("ARCREC")), 1);
+	// spend a 1st-level slot; Arcane Recovery brings it back on the short rest, once
+	Spellbook& book = pc->spellbook;
+	const int ready = book.ReadyCharges(IE_SPELL_TYPE_WIZARD, 0);
+	ASSERT_GT(ready, 0);
+	book.DepleteLevelCharge(IE_SPELL_TYPE_WIZARD, 0);
+	EXPECT_EQ(book.ReadyCharges(IE_SPELL_TYPE_WIZARD, 0), ready - 1);
+	core->ApplySpell(ResRef("B5SRDON"), pc, pc, 1);
+	EXPECT_EQ(book.ReadyCharges(IE_SPELL_TYPE_WIZARD, 0), ready);
+	EXPECT_EQ(Features5e::PoolLeft(*pc, ResRef("ARCREC")), 0);
+	book.DepleteLevelCharge(IE_SPELL_TYPE_WIZARD, 0);
+	core->ApplySpell(ResRef("B5SRDON"), pc, pc, 1);
+	EXPECT_EQ(book.ReadyCharges(IE_SPELL_TYPE_WIZARD, 0), ready - 1) << "once per long rest";
+	book.ChargeLevelOnce(IE_SPELL_TYPE_WIZARD, 0);
+	std::string reason;
+	ASSERT_TRUE(Choose(*game, *pc, "B5ASEVO", &reason)) << reason;
+	EXPECT_TRUE(Rules().HasNamedState(*pc, "SCULPT_SPELLS"));
+}
+
+TEST_F(Bg5eRealDataTest, FighterIndomitableAndArchetype)
+{
+	Actor* pc = game->GetPC(0, false);
+	const Remake fighter(pc, FIGHTER, nullptr, 9);
+	EXPECT_EQ(Features5e::PoolMax(*pc, ResRef("INDOMIT")), 1);
+	int bonus = 0;
+	EXPECT_TRUE(Features5e::RerollSave(*pc, bonus));
+	EXPECT_EQ(bonus, 9);
+	EXPECT_FALSE(Features5e::RerollSave(*pc, bonus));
+	std::string reason;
+	ASSERT_TRUE(Choose(*game, *pc, "B5FABTM", &reason)) << reason;
+	EXPECT_TRUE(pc->spellbook.KnowSpell(ResRef("B5FMTRP"))) << "maneuvers";
+	EXPECT_EQ(Features5e::PoolMax(*pc, ResRef("SUPERIOR")), 5) << "superiority dice with the subclass";
+	fighter.Forget({ "B5FMTRP", "B5FMMEN", "B5FMPSH" });
 }
 }

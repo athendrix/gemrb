@@ -116,6 +116,7 @@ static void LoadKitRules(FifthEditionRules& rules)
 	const auto casterColumn = column("CASTER");
 	const auto unarmoredColumn = column("UNARMORED");
 	const auto killColumn = column("ONKILL");
+	const auto unarmoredLevelColumn = column("UNARMOREDLV");
 	auto field = [&table](TableMgr::index_t row, TableMgr::index_t col) -> std::string {
 		if (col == TableMgr::npos) return "";
 		std::string value = table->QueryField(row, col);
@@ -135,6 +136,8 @@ static void LoadKitRules(FifthEditionRules& rules)
 		rulesOfKit.unarmoredStat = AbilityStat(field(row, unarmoredColumn));
 		const std::string kill = field(row, killColumn);
 		if (!kill.empty() && kill.size() <= 8) rulesOfKit.onKill = ResRef(kill);
+		const std::string unarmoredLevel = field(row, unarmoredLevelColumn);
+		if (IsNumber(unarmoredLevel)) rulesOfKit.unarmoredLevel = Clamp(atoi(unarmoredLevel.c_str()), 1, 40);
 	}
 }
 
@@ -151,6 +154,7 @@ static void LoadPoolRules(FifthEditionRules& rules)
 	const auto fromColumn = column("FROM");
 	const auto maxColumn = column("MAX");
 	const auto restColumn = column("REST");
+	const auto needsColumn = column("NEEDS");
 	auto field = [&table](TableMgr::index_t row, TableMgr::index_t col) -> std::string {
 		if (col == TableMgr::npos) return "*";
 		std::string value = table->QueryField(row, col);
@@ -173,10 +177,60 @@ static void LoadPoolRules(FifthEditionRules& rules)
 		const std::string from = field(row, fromColumn);
 		pool.fromLevel = IsNumber(from) ? std::max(1, atoi(from.c_str())) : 1;
 		const std::string max = field(row, maxColumn);
-		pool.perLevel = max == "LEVEL";
+		pool.perLevel = max == "LEVEL" || max.compare(0, 6, "LEVEL*") == 0;
+		if (max.compare(0, 6, "LEVEL*") == 0 && IsNumber(max.substr(6))) pool.perLevelTimes = Clamp(atoi(max.substr(6).c_str()), 1, 20);
 		pool.fixed = IsNumber(max) ? std::max(0, atoi(max.c_str())) : 0;
-		pool.shortRest = field(row, restColumn) == "SHORT";
+		pool.abilityStat = max.size() == 3 ? AbilityStat(max) : 0;
+		if (max.find(',') != std::string::npos) {
+			for (const std::string& count : Explode<std::string, std::string>(max, ',')) {
+				pool.byLevel.push_back(IsNumber(count) ? Clamp(atoi(count.c_str()), 0, 255) : 0);
+			}
+		}
+		const std::string rest = field(row, restColumn);
+		pool.shortRest = rest == "SHORT" || rest.compare(0, 6, "SHORT:") == 0;
+		if (rest.compare(0, 6, "SHORT:") == 0 && IsNumber(rest.substr(6))) pool.shortFrom = Clamp(atoi(rest.substr(6).c_str()), 0, 40);
+		pool.shortOne = rest == "ONE";
+		const std::string needs = field(row, needsColumn);
+		if (needs != "*" && !needs.empty() && needs.size() <= 8) pool.needs = ResRef(needs);
+		const std::string recover = field(row, column("RECOVER"));
+		if (recover == "WIZARD") pool.recoverBook = 1;
+		if (recover == "PRIEST") pool.recoverBook = 0;
 		rules.pools.push_back(pool);
+	}
+}
+
+// 5egrant.2da: class features given at a class level (rows: the spells; CLASS, KIT, LEVEL, NEEDS)
+static void LoadGrantRules(FifthEditionRules& rules)
+{
+	AutoTable table = gamedata->LoadTable("5egrant", true);
+	if (!table) return;
+	int classSymbols = core->LoadSymbol("class");
+	auto classIDs = classSymbols >= 0 ? core->GetSymbol(classSymbols) : nullptr;
+	auto field = [&table](TableMgr::index_t row, const char* name) -> std::string {
+		const auto col = table->GetColumnIndex(TableMgr::key_t(name));
+		if (col == TableMgr::npos) return "*";
+		std::string value = table->QueryField(row, col);
+		std::transform(value.begin(), value.end(), value.begin(), [](unsigned char c) { return char(toupper(c)); });
+		return value;
+	};
+	for (TableMgr::index_t row = 0; row < table->GetRowCount(); ++row) {
+		const std::string& name = table->GetRowName(row);
+		const std::string className = field(row, "CLASS");
+		const int classID = IsNumber(className) ? atoi(className.c_str()) : (classIDs ? classIDs->GetValue(className) : -1);
+		if (name.empty() || name.size() > 8 || classID <= 0) {
+			Log(WARNING, "Rules5e", "Bad grant '{}' (class '{}') in 5egrant.2da", name, className);
+			continue;
+		}
+		FifthEditionRules::Grant grant;
+		grant.spell = ResRef(name);
+		grant.classID = ieDword(classID);
+		const std::string kit = field(row, "KIT");
+		grant.kit = kit == "*" || kit == "0" ? "" : kit;
+		const std::string level = field(row, "LEVEL");
+		grant.level = IsNumber(level) ? Clamp(atoi(level.c_str()), 1, 100) : 1;
+		const std::string needs = field(row, "NEEDS");
+		if (needs != "*" && !needs.empty() && needs.size() <= 8) grant.needs = ResRef(needs);
+		rules.grants.push_back(grant);
 	}
 }
 
@@ -526,6 +580,8 @@ static void LoadSpellRules(FifthEditionRules& rules)
 	const auto gainColumn = column("GAIN");
 	const auto metamagicColumn = column("METAMAGIC");
 	const auto restColumn = column("REST");
+	const auto nextHitColumn = column("NEXTHIT");
+	const auto healColumn = column("HEAL");
 	// a STATE_ row of 5erules.2da by name
 	auto namedState = [&rules](const std::string& value, const std::string& spell) {
 		if (value == "*" || value.empty()) return -1;
@@ -542,13 +598,14 @@ static void LoadSpellRules(FifthEditionRules& rules)
 		sides = Clamp(atoi(value.substr(d + 1).c_str()), 0, 100);
 		return true;
 	};
-	// POOL:N or SLOT:N
-	auto price = [](const std::string& value, ResRef& pool, int& amount, int& slot) {
+	// POOL:N, SLOT:N or PSLOT:N (a priest slot; priest is set for it)
+	auto price = [](const std::string& value, ResRef& pool, int& amount, int& slot, bool* priest = nullptr) {
 		const size_t colon = value.find(':');
 		if (colon == std::string::npos || colon == 0 || colon > 8 || !IsNumber(value.substr(colon + 1))) return false;
 		const int n = Clamp(atoi(value.substr(colon + 1).c_str()), 0, 99);
-		if (value.substr(0, colon) == "SLOT") {
+		if (value.substr(0, colon) == "SLOT" || (priest && value.substr(0, colon) == "PSLOT")) {
 			slot = Clamp(n, 1, 9);
+			if (priest) *priest = value.substr(0, colon) == "PSLOT";
 		} else {
 			pool = ResRef(value.substr(0, colon));
 			amount = n;
@@ -616,7 +673,7 @@ static void LoadSpellRules(FifthEditionRules& rules)
 		}
 		spell.disengage = number(row, disengageColumn) != 0;
 		const std::string cost = field(row, costColumn);
-		if (cost != "*" && !cost.empty() && !price(cost, spell.costPool, spell.cost, spell.costSlot)) {
+		if (cost != "*" && !cost.empty() && !price(cost, spell.costPool, spell.cost, spell.costSlot, &spell.costPriestSlot)) {
 			Log(WARNING, "Rules5e", "Bad COST '{}' of '{}' in 5espells.2da", cost, name);
 		}
 		const std::string gain = field(row, gainColumn);
@@ -635,6 +692,11 @@ static void LoadSpellRules(FifthEditionRules& rules)
 		}
 		spell.shortRest = field(row, restColumn) == "SHORT";
 		spell.atWill = field(row, restColumn) == "WILL";
+		const std::string nextHit = field(row, nextHitColumn);
+		if (nextHit != "*" && !nextHit.empty() && !parseDice(nextHit, spell.nextHitDice, spell.nextHitSides)) {
+			Log(WARNING, "Rules5e", "Bad NEXTHIT '{}' of '{}' in 5espells.2da", nextHit, name);
+		}
+		spell.poolHeal = field(row, healColumn) == "POOL" && !spell.costPool.IsEmpty();
 		rules.spells[ResRef(name)] = spell;
 	}
 }
@@ -745,6 +807,16 @@ FifthEditionRules FifthEditionRules::Load()
 		auto unarmoredColumn = classTable->GetColumnIndex("UNARMORED");
 		auto martialColumn = classTable->GetColumnIndex("MARTIAL");
 		auto deflectColumn = classTable->GetColumnIndex("DEFLECT");
+		auto level = [&classTable](TableMgr::index_t row, const char* name) {
+			const auto col = classTable->GetColumnIndex(TableMgr::key_t(name));
+			return col == TableMgr::npos ? 0 : Clamp(atoi(classTable->QueryField(row, col).c_str()), 0, 100);
+		};
+		auto pool = [&classTable](TableMgr::index_t row, const char* name) {
+			const auto col = classTable->GetColumnIndex(TableMgr::key_t(name));
+			std::string value = col == TableMgr::npos ? "*" : classTable->QueryField(row, col);
+			std::transform(value.begin(), value.end(), value.begin(), [](unsigned char c) { return char(toupper(c)); });
+			return value == "*" || value.empty() || value.size() > 8 ? ResRef() : ResRef(value);
+		};
 		for (TableMgr::index_t row = 0; row < classTable->GetRowCount(); ++row) {
 			const std::string& name = classTable->GetRowName(row);
 			int classID = IsNumber(name) ? atoi(name.c_str()) : (classIDs ? classIDs->GetValue(name) : -1);
@@ -763,11 +835,18 @@ FifthEditionRules FifthEditionRules::Load()
 			if (unarmoredColumn != TableMgr::npos) cls.unarmoredStat = AbilityStat(classTable->QueryField(row, unarmoredColumn));
 			if (martialColumn != TableMgr::npos) cls.martialArtsLevel = std::max(0, atoi(classTable->QueryField(row, martialColumn).c_str()));
 			if (deflectColumn != TableMgr::npos) cls.deflectLevel = std::max(0, atoi(classTable->QueryField(row, deflectColumn).c_str()));
+			cls.sneakLevel = level(row, "SNEAK");
+			cls.uncannyLevel = level(row, "UNCANNY");
+			cls.evasionLevel = level(row, "EVASION");
+			cls.rageLevel = level(row, "RAGE");
+			cls.inspireLevel = level(row, "INSPIRE");
+			cls.rerollPool = pool(row, "REROLL");
 		}
 	}
 
 	LoadKitRules(rules);
 	LoadPoolRules(rules);
+	LoadGrantRules(rules);
 	LoadChoiceRules(rules);
 	LoadCharacterRules(rules);
 	LoadSpellRules(rules);

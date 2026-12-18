@@ -77,6 +77,17 @@ def GroupTitle (Group):
 		"FEAT": "a Feat or Ability Score Improvement",
 		"MASTERY": "a Weapon Mastery",
 		"ANCESTRY": "your Giant Ancestry",
+		"BARBPATH": "a Primal Path",
+		"FTRARCH": "a Martial Archetype",
+		"ROGUEARC": "a Roguish Archetype",
+		"BARDCOL": "a Bard College",
+		"DIVORDER": "a Divine Order",
+		"DOMAIN": "a Divine Domain",
+		"PRIMORD": "a Primal Order",
+		"CIRCLE": "a Druid Circle",
+		"OATH": "a Sacred Oath",
+		"CONCLAVE": "a Ranger Conclave",
+		"TRADITN": "an Arcane Tradition",
 	}.get (Group, Group.title ())
 
 def Open (pc, Choices = None):

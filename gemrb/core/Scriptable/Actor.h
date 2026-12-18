@@ -303,6 +303,8 @@ struct SaveInfo {
 	ieByte savingThrow[5] {};
 	// the second die for 5e advantage and disadvantage; only rolled while 5erules.2da has such states
 	ieByte secondThrow[5] {};
+	// the save types rolled again this time (5e Indomitable)
+	ieByte rerolled = 0;
 	// for feedback rate limiting
 	ieDword prevType = ieDword(-1);
 	int prevRoll = -1;
