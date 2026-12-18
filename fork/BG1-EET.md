@@ -107,6 +107,17 @@ Candlekeep (`gemrb-sim --campaign BG1 --save`): server tick 0.58 ms, server memo
 
 ## Tests and evidence
 
+- **Live, two players, 5e** (`gemrb/client/session-eet5e.sh SMOKE CLIENT_HOST MANIFEST GEMRBPATH PLUGINSPATH
+  EET5E WORKDIR`, on the EET install with the bg5e mod): a session server and two clients in lockstep. The host
+  picks the 5e options (standard array) and Baldur's Gate; each seat makes a 5e character (background, the host's
+  name typed on the scripted keyboard, seat 1's from Random name); the game starts in Candlekeep (`BG2600`) at
+  level 1; both choose their Weapon Masteries, walk; Imoen talks to the protagonist and the host answers with the
+  keyboard; a gibberling appears and fights seat 1's thief; the host saves under a typed name and loads it.
+  The server checks every view and event ("ok"), and both clients end with the same party. What it found and
+  fixed: the lobby's Pre-generate button failed on a 5e game (`RES_2DA` not imported in `ValhallaStart.py`); a
+  load made every seat look present; EET's Baldur's Gate ran BG2's SoA upgrade on the clients (`Game.py`) and
+  could on the server; EET's action.ids has no `EquipWeapon`, so new characters started unarmed.
+
 - `EetRealDataTest.*` (`GEMRB_TEST_EET=<EET install>`, run alone: `--gtest_filter='EetRealData*'`), each
   run twice in one process and compared by state hash:
   - `BaldursGateStartsInCandlekeepAtLevelOne`: a two-seat session, `NewGame` 2: campaign `BG1`, `BG2600`,

@@ -803,6 +803,41 @@ TEST_F(ValhallaServerTest, SavesAndLoadsAreSessionCommands)
 	}
 	EXPECT_EQ(runs[0], runs[1]);
 
+	// a seat that is not there when a save loads stays out of the session, and the party member
+	// the save gives it is the host's again (as when a seat leaves)
+	Game* game = server.GetGame();
+	ASSERT_GE(game->GetPartySize(false), 2);
+	const Actor* second = game->GetPC(1, false);
+	const ieDword secondID = second->GetGlobalID();
+	server.SetOwner(second, 1);
+	save.text = "seats";
+	ASSERT_EQ(Send(server, 0, { save }).accepted, 1u);
+	server.SimTick();
+	std::string seatsFolder;
+	for (int i = 0; i < 20 && seatsFolder.empty(); ++i) {
+		for (const auto& event : SeatEvents(server, 0)) {
+			if (event.type == Valhalla::EventType::SaveReady) seatsFolder = event.text;
+		}
+		if (seatsFolder.empty()) server.SimTick();
+	}
+	ASSERT_FALSE(seatsFolder.empty());
+	server.SetSeatActive(1, false);
+	server.SimTick();
+	EXPECT_EQ(server.ActiveSeats(), 1u);
+	Command load(CommandVerb::LoadGame);
+	load.text = seatsFolder;
+	ASSERT_EQ(Send(server, 0, { load }).accepted, 1u);
+	server.SimTick();
+	ASSERT_TRUE(server.Started());
+	EXPECT_EQ(server.ActiveSeats(), 1u) << "seat 1 is still away";
+	Valhalla::ViewData view;
+	ASSERT_TRUE(Valhalla::DecodeView(server.View(0).data(), server.View(0).size(), view));
+	EXPECT_EQ(view.activeSeats, 1u) << "the view says so at once";
+	EXPECT_EQ(server.OwnerOf(server.GetGame()->GetActorByGlobalID(secondID)), 1) << "as saved, until the next tick";
+	server.SimTick();
+	server.SimTick();
+	EXPECT_EQ(server.OwnerOf(server.GetGame()->GetActorByGlobalID(secondID)), 0) << "the host's";
+
 	core->config.SavePath = oldSavePath;
 }
 

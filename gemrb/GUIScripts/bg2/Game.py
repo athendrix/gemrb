@@ -134,6 +134,10 @@ def GameExpansion():
 
 	if not GameCheck.HasTOB():
 		return
+	# EET's Baldur's Gate and Siege of Dragonspear: not an old SoA game (their PlayMode is 0 too);
+	# the campaign's own MoveToCampaign moves on to SoA
+	if GemRB.GetCampaign ().upper () in ("BG1", "SOD"):
+		return
 
 	# old singleplayer soa or bgt soa/tutorial hybrid
 	# bgt reuses the tutorial for its soa mode (playmode==0 is bg1)

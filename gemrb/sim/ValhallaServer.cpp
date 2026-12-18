@@ -948,7 +948,16 @@ namespace Valhalla {
 		core->SetDeterministicMode(true, config.seed);
 		ServerConfig cfg = config;
 		cfg.demoParty = false;
+		const std::vector<bool> present = active; // Start makes every seat active again
 		if (!Start(cfg, why)) return false;
+		// the seats that are not here stay out (the views say so), and party members the save gives
+		// them go back to the host, as when a seat leaves
+		if (present != active) {
+			for (size_t seat = 0; seat < present.size() && seat < active.size(); ++seat) {
+				if (!present[seat]) SetSeatActive(uint8_t(seat), false, false);
+			}
+			BuildViews(); // Start's were made with every seat in
+		}
 		SetSessionSave(folder, master);
 		return true;
 	}

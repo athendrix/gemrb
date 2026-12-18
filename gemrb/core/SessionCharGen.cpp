@@ -1549,6 +1549,8 @@ namespace SessionCharGen {
 		const ieDword version = game.Expansion;
 		if (version < 3) game.SetReputation(100);
 		if (!gamedata->Exists(ResRef("worldm25"), IE_WMP_CLASS_ID, true)) return false;
+		// EET's Baldur's Gate and Siege of Dragonspear are no old SoA games (bg2 Game.GameExpansion)
+		if (game.CurrentCampaign == ResRef("BG1") || game.CurrentCampaign == ResRef("SOD")) return false;
 		auto& vars = core->GetDictionary();
 		if (version < 5 && vars.Get("PlayMode", 0) == 0 && vars.Get("oldgame", 0)) {
 			// old single-player SoA: upgraded to SoA with ToB's areas
@@ -1806,7 +1808,8 @@ namespace SessionCharGen {
 	void FinishCharacter(Game& game, Actor& pc, const Campaign& campaign)
 	{
 		Steps steps(game, pc);
-		steps.Execute("EquipWeapon()");
+		// what the EquipWeapon action does (CharGenEnd.py); EET's action.ids has no EquipWeapon
+		pc.inventory.EquipBestWeapon(EQUIP_MELEE | EQUIP_RANGED);
 		Table clskills("clskills");
 		const std::string className = ClassRowName(long(pc.GetBase(IE_CLASS)));
 		const std::string book = clskills.Get(className, "BOOKTYPE");

@@ -364,7 +364,9 @@ layer, beside any save runes provide. The client has no layer (`EROFS`) and cann
   Saving is `SaveGameIterator::CreateSaveGame` as in a local game (it changes nothing in the simulation:
   `Test_SimulationSave`), without `PruneQuickSave` (Valhalla cannot rename folders). Loading does what a session's
   start does (`Server::LoadNow`: the master script, a new GameControl, `SimHarness::LoadSaveFolder`, unpaused,
-  deterministic with the session's seed, `Server::Start`), keeping the session's tick count. A refused save or load
+  deterministic with the session's seed, `Server::Start`), keeping the session's tick count and the seats in the
+  session: a seat that is not there stays out, and a party member the save gives it goes back to the host, as when a
+  seat leaves (before, every seat looked present after a load). A refused save or load
   (a cutscene, dialogue, store, combat; no such folder) is a `CommandRejected` event to that seat.
 - **The save channel.** The server sends each savegame folder it writes (`SaveAction::Saved`) or plays from
   (`SaveAction::Join`: the start save to each seat as it becomes active, a loaded one to all) as `SaveFile` events

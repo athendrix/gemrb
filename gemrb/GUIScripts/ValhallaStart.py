@@ -21,6 +21,7 @@
 
 import GemRB
 from GUIDefines import *
+from ie_restype import RES_2DA
 
 StartWindow = None
 StatusLabel = None
