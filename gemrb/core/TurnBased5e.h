@@ -138,8 +138,9 @@ namespace TurnBased5e {
 	GEM_EXPORT bool CheckEndTurn(const Game& game, const Command& cmd, std::string* reason);
 	GEM_EXPORT bool ApplyEndTurn(Game& game, const Command& cmd);
 
-	// SwitchTurnBased5e (CommandVerb::SwitchTurnBased5e)
-	/** Whether cmd may switch the mode: the host's seat, a 5e game, ints[0] 0 or 1, nothing else set. */
+	// SwitchTurnBased5e (CommandVerb::SwitchTurnBased5e): retired. The mode is a whole-run setting chosen at the new
+	// game; the verb keeps its number and is always refused (reason says why: malformed, not the host, not a 5e game,
+	// or the mode is the game's for the whole run).
 	GEM_EXPORT bool CheckSwitch(const Game& game, const Command& cmd, std::string* reason);
 	GEM_EXPORT bool ApplySwitch(Game& game, const Command& cmd);
 }

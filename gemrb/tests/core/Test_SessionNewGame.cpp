@@ -21,6 +21,10 @@
 #include "../../core/Command.h"
 #include "../../core/CommandVerbs.h"
 #include "../../core/Determinism.h"
+#include "../../core/Dialog.h"
+#include "../../core/DialogHandler.h"
+#include "../../core/DialogMgr.h"
+#include "../../core/GUI/GameControl.h"
 #include "../../core/Game.h"
 #include "../../core/GameData.h"
 #include "../../core/GameScript/GSUtils.h"
@@ -30,6 +34,7 @@
 #include "../../core/Inventory.h"
 #include "../../core/Item.h"
 #include "../../core/Map.h"
+#include "../../core/PluginMgr.h"
 #include "../../core/Rules5e.h"
 #include "../../core/SaveGameIterator.h"
 #include "../../core/Scriptable/Actor.h"
@@ -1533,13 +1538,15 @@ public:
 		return ResRef(Eet() ? "BG2600" : "AR2600"); // EET renames BG1's areas
 	}
 
-	/** A two-seat new game of the campaign (NewGame's number), started; the server's game. */
+	/** A two-seat new game of the campaign (NewGame's number), started; the server's game. options: the host's 5e
+	 * game options chosen in the lobby (NewGame's text, NAME=VALUE;...). */
 	static Game* StartCampaign(Server& server, int number, Valhalla::SessionCampaign expected, const ResRef& row, const char* second = "FIGHTER",
-				   const char* name = "Gorion's Ward")
+				   const char* name = "Gorion's Ward", const char* options = "")
 	{
 		StartLobby(server, 2);
 		Command cmd(CommandVerb::NewGame);
 		cmd.ints[0] = number;
+		cmd.text = options;
 		EXPECT_EQ(Send(server, 0, { cmd }).accepted, 1u);
 		server.SimTick();
 		EXPECT_EQ(server.Phase(), SessionPhase::CharGen);
@@ -2202,7 +2209,223 @@ TEST_F(Eet5eRealDataTest, XanBeginsWithTheMoonblade)
 	EXPECT_EQ(hashes[0], hashes[1]);
 }
 
-// The turn-based mode (core/TurnBased5e.h, rules-spec 7a.6) in a real fight: the host switches it on in Candlekeep,
+// Xan in Siege of Dragonspear (the mod's component 120, its docs/xan-sod-script.md): his files and SoD's are whole (each
+// state's text is there, every transition to another dialogue lands on a state it has; the interjections hang on
+// Caelar's parley, Belhifet's welcome and Skie's death; the companions' banter files exist and open on Xan's); he waits
+// in the Coast Way Crossing's Flaming Fist camp from the party's arrival (bd_plot 100); the meeting has him join; the
+// camp talks start one at a time (the next waits for its clock); back from Avernus (bd_plot 586) he says goodbye and
+// leaves. The Moonblade's bond: without a Xan in the party his own copy is the one blade, it joins and leaves with him;
+// with a protagonist named Xander, Xander holds it all along and he joins and leaves without it.
+TEST_F(Eet5eRealDataTest, XanInSiegeOfDragonspear)
+{
+	if (!gamedata->Exists("B5XSOD", IE_CRE_CLASS_ID, true)) {
+		GTEST_SKIP() << "the mod's component 120 (Xan in SoD) is not installed (reinstall-eet.sh)";
+	}
+	auto load = [](const char* name) {
+		PluginHolder<DialogMgr> dm = GetImporter<DialogMgr>(IE_DLG_CLASS_ID);
+		DataStream* stream = gamedata->GetResourceStream(ResRef(name), IE_DLG_CLASS_ID);
+		Holder<Dialog> dlg = stream && dm->Open(stream) ? dm->GetDialog() : nullptr;
+		if (dlg) dlg->resRef = ResRef(name);
+		return dlg;
+	};
+	// the files (checked once a game runs: some lines name <CHARNAME>, which needs the party)
+	auto checkFiles = [&load]() {
+		// his dialogue and the files it adds to: every state says something, every external transition lands
+		for (const char* name : { "B5XSOD", "B5XSODP", "B5XSODJ", "B5XSODB", "BDCORWIB", "BDGLINTB", "BDVOGHIB", "BDMKHIIB", "BDBAELOB", "BDCAELAR", "BDBELHIF", "BDBENCE" }) {
+			Holder<Dialog> dlg = load(name);
+			ASSERT_TRUE(dlg) << name;
+			for (const auto& state : dlg->initialStates) {
+				EXPECT_FALSE(core->GetString(state->StrRef).empty()) << name;
+				for (const auto& tr : state->transitions) {
+					if (tr->Flags & IE_DLG_TR_FINAL) continue;
+					const ResRef target = tr->Dialog.IsEmpty() ? dlg->resRef : tr->Dialog;
+					Holder<Dialog> other = target == dlg->resRef ? dlg : load(target.c_str());
+					ASSERT_TRUE(other) << name << " -> " << target.c_str();
+					EXPECT_LT(tr->stateIndex, other->initialStates.size()) << name << " -> " << target.c_str();
+				}
+			}
+		}
+		// the interjections: Caelar's last words at the Coast Way (34), Belhifet's welcome (0 or 1), Bence at Skie (6)
+		auto leadsToXan = [&load](const char* name, unsigned int state) {
+			Holder<Dialog> dlg = load(name);
+			if (!dlg || state >= dlg->initialStates.size()) return false;
+			for (const auto& tr : dlg->initialStates[state]->transitions) {
+				if (tr->Dialog == ResRef("B5XSODJ")) return true;
+			}
+			return false;
+		};
+		EXPECT_TRUE(leadsToXan("BDCAELAR", 34));
+		EXPECT_TRUE(leadsToXan("BDBELHIF", 0));
+		EXPECT_TRUE(leadsToXan("BDBELHIF", 1));
+		EXPECT_TRUE(leadsToXan("BDBENCE", 6));
+		// the banters: Xan's file opens one (Corwin), each companion's opens one
+		for (const char* name : { "B5XSODB", "BDGLINTB", "BDVOGHIB", "BDMKHIIB", "BDBAELOB" }) {
+			Holder<Dialog> dlg = load(name);
+			ASSERT_TRUE(dlg);
+			// the states with a trigger, in the order the engine tries them (DLGImporter leaves the rest of Order
+			// at 0, and gives a state without a trigger the file's first trigger, so count distinct entries)
+			const std::set<unsigned int> opens(dlg->Order.begin(), dlg->Order.end());
+			EXPECT_EQ(opens.size(), 1u) << name;
+		}
+		// his rows: the join and post dialogues, the banter file, in SoD's own tables (EET's campaign.2da gives
+		// the SOD campaign BDDIALOG and BDBANTER for pdialog and interdia)
+		EXPECT_EQ(gamedata->TableAliases().at(ResRef("pdialog")), ResRef("BDDIALOG"));
+		EXPECT_EQ(gamedata->TableAliases().at(ResRef("interdia")), ResRef("BDBANTER"));
+		AutoTable pdialog = gamedata->LoadTable("pdialog", true);
+		ASSERT_TRUE(pdialog);
+		EXPECT_EQ(pdialog->QueryField("B5XANSOD", "POST_DIALOG_FILE"), "B5XSODP");
+		EXPECT_EQ(pdialog->QueryField("B5XANSOD", "JOIN_DIALOG_FILE"), "B5XSODJ");
+		AutoTable interdia = gamedata->LoadTable("interdia", true);
+		ASSERT_TRUE(interdia);
+		EXPECT_EQ(interdia->QueryField("B5XANSOD", "FILE"), "B5XSODB");
+	};
+	const ResRef blade("SW1H13");
+
+	auto genuine = [&blade](const Actor* actor) {
+		int count = 0;
+		for (int i = 0; actor && i < actor->inventory.GetSlotCount(); ++i) {
+			const CREItem* item = actor->inventory.GetSlotItem(unsigned(i));
+			if (item && item->ItemResRef == blade && Unique5e::IsGenuine(*item)) ++count;
+		}
+		return count;
+	};
+	auto set = [](Game* game, const char* name, ieDword value) { game->locals[ieVariable(name)] = value; };
+	// plays the dialogue open on the host's seat: each state's choice is the one whose text begins with the next
+	// answer (a state without one presses its button); returns the states' texts once it closes
+	auto converse = [](Server& server, const std::vector<std::string>& answers, unsigned int ticks = 900) {
+		std::vector<std::string> said;
+		size_t next = 0;
+		bool open = core->GetGameControl() && core->GetGameControl()->InDialog();
+		for (unsigned int tick = 0; tick < ticks; ++tick) {
+			Run(server, 1);
+			for (const Valhalla::EventData& event : SeatEvents(server, 0)) {
+				if (event.type == Valhalla::EventType::DialogOpen) open = true;
+				if (event.type != Valhalla::EventType::DialogState) continue;
+				said.push_back(event.text);
+				Command choose(CommandVerb::DialogChoose);
+				choose.ints[1] = int32_t(event.serial);
+				bool picked = false;
+				for (const auto& choice : event.choices) {
+					if (next < answers.size() && choice.second.rfind(answers[next], 0) == 0) {
+						choose.ints[0] = choice.first;
+						++next;
+						picked = true;
+						break;
+					}
+				}
+				if (!picked && event.button) {
+					choose.ints[0] = event.buttonChoice;
+					choose.ints[2] = 1;
+					picked = true;
+				}
+				if (!picked) {
+					ADD_FAILURE() << "nothing to answer to: " << event.text;
+					return said;
+				}
+				EXPECT_EQ(Send(server, 0, { choose }).accepted, 1u);
+			}
+			if (open && !core->GetGameControl()->InDialog()) {
+				// another talk that never showed a line (SoD's own scripts start some as the plot moves on, for
+				// companions elsewhere): wait for his
+				if (said.empty()) {
+					open = false;
+					continue;
+				}
+				EXPECT_EQ(next, answers.size()) << "answers left";
+				return said;
+			}
+		}
+		ADD_FAILURE() << "the dialogue did not end";
+		return said;
+	};
+
+	for (int scenario = 0; scenario < 2; ++scenario) {
+		const bool xander = scenario == 1;
+		SCOPED_TRACE(xander ? "with Xander" : "without a Xan");
+		Server server;
+		Game* game = StartCampaign(server, 3, Valhalla::SessionCampaign::SiegeOfDragonspear, ResRef("SOD"), "FIGHTER", xander ? "Xander" : "Gorion's Ward");
+		ASSERT_NE(game, nullptr);
+		// (past the first 1000 ticks: until then the engine counts a new creature as fresh out of character
+		// generation and adds its Constitution bonus again, Actor::RefreshEffects)
+		Run(server, 1000);
+		Actor* protagonist = game->FindPC(1);
+		ASSERT_NE(protagonist, nullptr);
+		EXPECT_EQ(genuine(protagonist), xander ? 1 : 0);
+		if (scenario == 0) checkFiles();
+		ASSERT_NE(FifthEditionRules::Active().GetUnique(blade), nullptr) << "5eunique.2da (component 110)";
+
+		// the party arrives at the Coast Way Crossing, as BDCUT10.BCS brings it (chapter 8, bd_plot 100)
+		// (out of the opening's talk and cutscene, which stop area scripts: BDCUT10 ends its own the same way)
+		if (core->GetGameControl()->InDialog()) core->GetGameControl()->dialoghandler->EndDialog(true);
+		core->SetCutSceneMode(false);
+		for (unsigned int slot = 1; slot <= 2; ++slot) game->FindPC(slot)->ClearActions();
+		set(game, "bd_plot", 100);
+		set(game, "chapter", 8);
+		set(game, "bd_npc_camp_chapter", 2);
+		for (unsigned int slot = 1; slot <= 2; ++slot) {
+			MoveBetweenAreasCore(game->FindPC(slot), ResRef("BD1000"), Point(970 + int(slot) * 30, 3385), -1, true);
+		}
+		ASSERT_NE(game->GetMap(ResRef("BD1000"), true), nullptr);
+		Run(server, 60);
+		Map* area = game->GetCurrentArea();
+		ASSERT_NE(area, nullptr);
+		ASSERT_EQ(area->GetScriptRef(), ResRef("BD1000"));
+		EXPECT_EQ(game->GetGlobal("B5XanSoDSpawn", 0), 1u);
+		Actor* xan = area->GetActorByScriptName(ieVariable("B5XanSoD"));
+		ASSERT_NE(xan, nullptr) << "he waits in the Flaming Fist's camp";
+		EXPECT_LT(Distance(xan->Pos, Point(1000, 3350)), 60u);
+		EXPECT_EQ(xan->GetDialog(), ResRef("B5XSOD"));
+		EXPECT_EQ(genuine(xan), xander ? 0 : 1) << "his own copy: the one blade, unless a Xan in the party holds it";
+		EXPECT_EQ(genuine(protagonist), xander ? 1 : 0);
+
+		// the meeting: he joins
+		ASSERT_EQ(Send(server, 0, { Command::Action(protagonist->GetGlobalID(), "NIDSpecial1()", CommandFlag::ClearModal | CommandFlag::DialogTarget, xan->GetGlobalID()) }).accepted, 1u);
+		std::vector<std::string> said = converse(server, { "Xan? What are you doing", "Watch, and report", "Then march with us" });
+		ASSERT_GE(said.size(), 4u);
+		EXPECT_NE(said[0].find("I had hoped the crusade would be the only disaster"), std::string::npos) << said[0];
+		EXPECT_EQ(said.back().rfind("I can see the end coming from anywhere", 0), 0u) << said.back();
+		Run(server, 5);
+		ASSERT_TRUE(xan->InParty) << "he joined";
+		EXPECT_EQ(xan->GetDialog(), ResRef("B5XSODJ"));
+		EXPECT_EQ(game->GetGlobal("B5XanSoDMet", 0), 1u);
+		EXPECT_EQ(game->GetGlobal("B5XanSoDTalk", 0), 1u) << "the first camp talk's clock runs";
+		EXPECT_EQ(genuine(xan), xander ? 0 : 1);
+		EXPECT_EQ(genuine(protagonist), xander ? 1 : 0) << "the player's Xan keeps the bond";
+
+		// a camp talk (its clock run out): he starts it; the next waits for its own clock
+		set(game, "B5XanSoDTalk", 2);
+		said = converse(server, { "Like they're waiting" });
+		ASSERT_GE(said.size(), 3u);
+		EXPECT_NE(said[0].find("Have you noticed the way the soldiers look at you"), std::string::npos) << said[0];
+		EXPECT_EQ(game->GetGlobal("B5XanSoDTalk", 0), 3u);
+		Run(server, 300);
+		EXPECT_EQ(game->GetGlobal("B5XanSoDTalk", 0), 3u) << "not straight into the next one";
+		// the Moonblade's talk: he carries it, or it is in Xander's pack (somewhere else for him)
+		set(game, "B5XanSoDTalk", 4);
+		said = converse(server, { "Your moonblade?" });
+		ASSERT_GE(said.size(), 2u);
+		EXPECT_EQ(said[1].rfind(xander ? "It is not with me." : "It hums before a battle.", 0), 0u) << said[1];
+		EXPECT_EQ(game->GetGlobal("B5XanSoDTalk", 0), 5u);
+
+		// back from Avernus (BD4300 sets bd_plot 586): he is recalled, and leaves
+		set(game, "bd_plot", 586);
+		said = converse(server, { "Go, then. Thank you, Xan.", "Then we may meet again." });
+		ASSERT_GE(said.size(), 4u);
+		EXPECT_NE(said[0].find("A Greycloak courier found me last night."), std::string::npos) << said[0];
+		EXPECT_EQ(game->GetGlobal("B5XanSoDLeave", 0), 2u);
+		Run(server, 5);
+		EXPECT_FALSE(xan->InParty) << "he left";
+		Run(server, 600);
+		EXPECT_EQ(area->GetActorByScriptName(ieVariable("B5XanSoD")), nullptr) << "and is gone (EscapeArea)";
+		EXPECT_EQ(genuine(protagonist), xander ? 1 : 0) << "it went with him, or stays with Xander";
+		int inParty = 0;
+		for (int slot = 0; slot < game->GetPartySize(false); ++slot) inParty += genuine(game->GetPC(slot, false));
+		EXPECT_EQ(inParty, xander ? 1 : 0);
+	}
+}
+
+// The turn-based mode (core/TurnBased5e.h, rules-spec 7a.6) in a real fight: the host chooses it in the lobby (a
+// whole-run setting: switching it during the game is refused, from the host too),
 // a gibberling comes, the fight goes in turns, each seat plays its own character's turns (attacks and ends them with
 // EndTurn5e; the other seat's End Turn is refused), saving in the fight is refused as BG does with enemies near while
 // the fight's state goes through the sidecar and back, two clients show the same turns as the server, and the fight
@@ -2212,15 +2435,16 @@ TEST_F(Eet5eRealDataTest, TurnBasedFightWithTwoSeats)
 	uint64_t hashes[2] = {};
 	for (int replica = 0; replica < 2; ++replica) {
 		Server server;
-		Game* game = StartCampaign(server, 2, Valhalla::SessionCampaign::BaldursGate, ResRef("BG1"));
+		Game* game = StartCampaign(server, 2, Valhalla::SessionCampaign::BaldursGate, ResRef("BG1"), "FIGHTER", "Gorion's Ward", "TURN_BASED=1");
 		ASSERT_NE(game, nullptr);
+		ASSERT_TRUE(game->options5e.turnBased) << "chosen in the lobby";
 		Run(server, 900);
 		ASSERT_EQ(server.Phase(), SessionPhase::Playing);
-		// the host switches it on in the game (a player seat may not)
+		// a whole-run setting: nobody switches it during the game, not even the host
 		Command option(CommandVerb::SwitchTurnBased5e);
-		option.ints[0] = 1;
-		EXPECT_EQ(Send(server, 1, { option }).rejected, 1u) << "the host's option";
-		ASSERT_EQ(Send(server, 0, { option }).accepted, 1u);
+		option.ints[0] = 0;
+		EXPECT_EQ(Send(server, 1, { option }).rejected, 1u) << "not a player seat's";
+		EXPECT_EQ(Send(server, 0, { option }).rejected, 1u) << "nor the host's";
 		Run(server, 1);
 		ASSERT_TRUE(game->options5e.turnBased);
 		EXPECT_FALSE(game->turnBased5e.active) << "nothing hostile in sight in Candlekeep's yard";

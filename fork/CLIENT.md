@@ -683,6 +683,7 @@ command, then the scripts that call them (`GUIScripts/`, `bg2/`, `demo/`).
 | container (`Container.py`) | contents (details kind 3) | take, put: commands; leave (`LeaveContainer`: now a command) |
 | dialogue (`GUIWORLD.py`) | events 5–7 | choices and buttons (`DialogChoose`); skipping a cutscene (`EndCutSceneMode`: now `EndCutScene` 44, host only in a session) |
 | party reform (`PartyReform.py`) | party | `LeaveParty`: now `LeaveParty` 43, host only in a session |
+| 5e turn-based strip (`TurnBased5e.py`) | the fight (details kind 2) | End Turn (`EndTurn5e` 63); the mode itself is the host's option at the new game (`NewGame`'s options) for the whole run, and `SwitchTurnBased5e` 64 is retired: refused from every seat |
 
 Client-local by design (GUI state, never simulation): selection, `GameControlSetTargetMode`, `GameSetScreenFlags`/
 `GameControlSetScreenFlags`, the radial menu, `SetVar`/`GetVar` of GUI variables, timers of GUI windows

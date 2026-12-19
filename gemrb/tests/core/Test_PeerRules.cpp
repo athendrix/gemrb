@@ -1095,4 +1095,41 @@ TEST_F(PeerRulesTest, PrepareFromAPeerSeatIsTheOwnersAndBounded)
 	queue.seatOwnership = false;
 	game->rules5e = saved;
 }
+
+// the 5e turn-based mode is a whole-run setting (user decision 2026-12-19): SwitchTurnBased5e (64) stays a known verb
+// and is refused from every seat, the host's too, and where it is applied, changing nothing; fuzzed ones are safe
+TEST_F(PeerRulesTest, TurnBasedModeIsNotSwitchedDuringTheGame)
+{
+	Game* game = Load();
+	ASSERT_NE(game, nullptr);
+	const FifthEditionRules saved = game->rules5e;
+	game->rules5e.loaded = true;
+	const FifthEditionRules::HostOptions options = game->options5e;
+	const uint64_t before = ComputeStateHash(*game);
+	Command on(CommandVerb::SwitchTurnBased5e);
+	on.ints[0] = 1;
+	std::string reason;
+	for (uint8_t seat : { uint8_t(Game::HostSeat), uint8_t(1) }) {
+		EXPECT_FALSE(CheckPeerCommand(*game, Peer(on, seat), &reason)) << int(seat);
+		EXPECT_FALSE(ApplyCommand(*game, Peer(on, seat))) << int(seat);
+	}
+	EXPECT_EQ(reason, "host only");
+	EXPECT_FALSE(CheckPeerCommand(*game, Peer(on, Game::HostSeat), &reason));
+	EXPECT_EQ(reason, "the turn-based mode is chosen when the game starts, for the whole game");
+	// the verb still decodes (its number is reserved, the enum append-only)
+	std::vector<Command> decoded;
+	ASSERT_TRUE(DeserializeCommands(SerializeCommands({ Peer(on) }), decoded));
+	ASSERT_EQ(decoded.size(), 1u);
+	EXPECT_EQ(decoded[0].verb, CommandVerb::SwitchTurnBased5e);
+	EXPECT_EQ(uint8_t(CommandVerb::SwitchTurnBased5e), 64u);
+
+	EXPECT_TRUE(game->options5e == options);
+	EXPECT_EQ(ComputeStateHash(*game), before);
+
+	// fuzzed ones are checked safely (Fuzz applies whatever decodes, other verbs too, so only safety is asked here)
+	Command off = on;
+	off.ints[0] = 0;
+	Fuzz(game, { on, off }, 7);
+	game->rules5e = saved;
+}
 }

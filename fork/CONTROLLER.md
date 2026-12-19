@@ -73,8 +73,8 @@ action-bar function, quick slot, window toggle and quick save is bindable.
 **Turn-based mode** (5e, [5e/README.md](5e/README.md) "Turn-based mode"): the initiative strip at the top of the
 screen (`TurnBased5e.py`) is a window like the others (the cursor on its End Turn button and A press it). LT + R3
 ends the turn directly (the `End_Turn` row of `keymap.2da`, also Ctrl+E on the keyboard and the radial menu's last
-wedge on the player's turn); the host switches the mode with the `Turn_Based` row (add a key in `keymap.ini`, as for
-`Radial Menu`).
+wedge on the player's turn). The mode itself is chosen once, with the host's game options at a new game, and is not
+switched during the game.
 
 **Cursor.** Radial dead zone (`GamepadLDeadZone`), quadratic response curve, up to 2× acceleration after 0.6 s at full
 deflection, `ControllerCursorSpeed` px/s. Within ~36 px (or an object's own size) of an interactive object (visible

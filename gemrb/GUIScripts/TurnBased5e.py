@@ -13,9 +13,8 @@
 # the radial menu or the controller (LT + right stick click); other seats see whose turn they wait
 # for. Up to 12 creatures are shown (the order goes on in the game's feedback).
 #
-# The host switches the mode on or off with the Turn_Based key (GemRB.SetTurnBased5e, the
-# host-only SwitchTurnBased5e command): switched off during a fight, it ends when the current turn
-# does.
+# The mode is a whole-run setting: the host chooses it with the other 5e game options when a new
+# game starts (GameOptions5e.py), and the game keeps it to the end.
 #
 # The strip only reads the game (GemRB.GetTurnBased5e); ending a turn is a command
 # (GemRB.EndTurn5e), checked again where it applies.
@@ -55,10 +54,6 @@ def State ():
 def MySeat ():
 	seats = GemRB.GetSessionSeats ()
 	return 0 if seats is None else seats["Seat"]
-
-def IsHost ():
-	seats = GemRB.GetSessionSeats ()
-	return seats is None or bool (seats["Host"])
 
 def MyTurn (state):
 	"""Whether this machine's seat plays the current turn."""
@@ -162,13 +157,6 @@ def EndTurnPressed (btn = None):
 
 def CanEndTurn ():
 	return MyTurn (State ())
-
-def TogglePressed (btn = None):
-	"""keymap.2da Turn_Based: the host switches the mode (from the end of the current turn in a fight)."""
-	options = GemRB.GetGameOptions5e ()
-	if options is None or "TURN_BASED" not in options or not IsHost ():
-		return
-	GemRB.SetTurnBased5e (0 if options["TURN_BASED"] else 1)
 
 def Close ():
 	global Window, Shown

@@ -207,46 +207,57 @@ TEST_F(TurnBased5eTest, HostOptionsAndTimeout)
 	EXPECT_EQ(TurnBased5e::TimeoutTicks(*game), 0u);
 }
 
-TEST_F(TurnBased5eTest, TheHostSwitchesIt)
+// The mode is a whole-run setting (user decision 2026-12-19): chosen with the host's options at the new game, never
+// switched during it. SwitchTurnBased5e (64) keeps its number and is refused from every seat, the host's too, with
+// the reason; malformed ones and other seats' are refused for that first. Nothing of the game changes.
+TEST_F(TurnBased5eTest, TheModeIsChosenForTheWholeGame)
 {
 	game->rules5e.loaded = true;
+	const uint64_t before = ComputeStateHash(*game);
 	std::string reason;
 	Command on(CommandVerb::SwitchTurnBased5e);
 	on.ints[0] = 1;
 	on.seat = Game::HostSeat;
+	EXPECT_FALSE(CheckPeerCommand(*game, on, &reason));
+	EXPECT_EQ(reason, "the turn-based mode is chosen when the game starts, for the whole game");
+	EXPECT_FALSE(ApplyCommand(*game, on));
+	EXPECT_FALSE(game->options5e.turnBased);
+	EXPECT_FALSE(TurnBased5e::Enabled(*game));
 	Command bad = on;
 	bad.seat = 1;
 	EXPECT_FALSE(CheckPeerCommand(*game, bad, &reason));
 	EXPECT_EQ(reason, "host only");
-	EXPECT_FALSE(ApplyCommand(*game, bad));
-	EXPECT_FALSE(game->options5e.turnBased);
 	bad = on;
 	bad.ints[0] = 2;
 	EXPECT_FALSE(CheckPeerCommand(*game, bad, &reason));
+	EXPECT_EQ(reason, "on or off");
 	bad = on;
 	bad.actors.push_back(pc->GetGlobalID());
 	EXPECT_FALSE(CheckPeerCommand(*game, bad, &reason));
-	bad = on;
-	bad.text = "TURN_TIMEOUT";
-	EXPECT_FALSE(CheckPeerCommand(*game, bad, &reason));
-	bad = on;
-	bad.ints[3] = 1;
-	EXPECT_FALSE(ApplyCommand(*game, bad));
-	EXPECT_FALSE(game->options5e.turnBased);
+	EXPECT_EQ(reason, "malformed switch");
 
-	EXPECT_TRUE(CheckPeerCommand(*game, on, &reason)) << reason;
-	EXPECT_TRUE(ApplyCommand(*game, on));
-	EXPECT_TRUE(game->options5e.turnBased);
+	// chosen at the new game (the host options), it stays on: switching it off is refused just the same
+	FifthEditionRules::HostOptions options = game->options5e;
+	ASSERT_TRUE(options.Set("TURN_BASED", 1));
+	game->SetHostOptions5e(options);
 	EXPECT_TRUE(TurnBased5e::Enabled(*game));
+	const uint64_t chosen = ComputeStateHash(*game);
 	Command off = on;
 	off.ints[0] = 0;
-	EXPECT_TRUE(ApplyCommand(*game, off));
-	EXPECT_FALSE(game->options5e.turnBased);
+	EXPECT_FALSE(CheckPeerCommand(*game, off, &reason));
+	EXPECT_FALSE(ApplyCommand(*game, off));
+	EXPECT_TRUE(game->options5e.turnBased);
+	EXPECT_EQ(ComputeStateHash(*game), chosen);
 
-	// not without the 5e rules
+	// without the 5e rules, for that reason
 	game->rules5e.loaded = false;
+	EXPECT_FALSE(CheckPeerCommand(*game, on, &reason));
+	EXPECT_EQ(reason, "not a 5e game");
 	EXPECT_FALSE(ApplyCommand(*game, on));
-	EXPECT_FALSE(game->options5e.turnBased);
+	game->rules5e.loaded = true;
+	options.Set("TURN_BASED", 0);
+	game->SetHostOptions5e(options);
+	EXPECT_EQ(ComputeStateHash(*game), before);
 }
 
 TEST_F(TurnBased5eTest, InitiativeIsDeterministicAndOrdered)

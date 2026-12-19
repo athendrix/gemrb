@@ -571,26 +571,21 @@ namespace TurnBased5e {
 			return Refuse(reason, "malformed switch");
 		}
 		if (cmd.ints[0] != 0 && cmd.ints[0] != 1) return Refuse(reason, "on or off");
-		// the host's alone, as the game's other options
 		if (cmd.seat != Game::HostSeat) return Refuse(reason, "host only");
 		if (!game.rules5e.loaded) return Refuse(reason, "not a 5e game");
-		return true;
+		// the mode is a whole-run setting (user decision 2026-12-19, rules-spec 7a.6): the host chooses TURN_BASED
+		// with the other options when the new game starts (the NewGame command's options, or the single-player new
+		// game's own), and the game keeps it to the end; a save keeps the mode it was made with
+		return Refuse(reason, "the turn-based mode is chosen when the game starts, for the whole game");
 	}
 
 	bool ApplySwitch(Game& game, const Command& cmd)
 	{
+		// refused everywhere it is applied, as at the intake: nothing changes
 		std::string reason;
-		if (!CheckSwitch(game, cmd, &reason)) {
-			Log(DEBUG, "TurnBased5e", "Switch refused: {}", reason);
-			return false;
-		}
-		FifthEditionRules::HostOptions options = game.options5e;
-		if (!options.Set("TURN_BASED", cmd.ints[0])) return false;
-		if (options == game.options5e) return true;
-		game.SetHostOptions5e(options);
-		// in a fight, off takes effect when the current turn ends (NextTurn)
-		Feedback(game, cmd.ints[0] ? u"Turn-based combat: on" : (game.turnBased5e.active ? u"Turn-based combat: off after this turn" : u"Turn-based combat: off"), nullptr);
-		return true;
+		CheckSwitch(game, cmd, &reason);
+		Log(DEBUG, "TurnBased5e", "Switch refused: {}", reason);
+		return false;
 	}
 }
 

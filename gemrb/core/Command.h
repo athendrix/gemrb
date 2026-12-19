@@ -343,9 +343,9 @@ enum class CommandVerb : uint8_t {
 	 */
 	EndTurn5e = 63,
 	/**
-	 * The host switches the turn-based mode (the TURN_BASED option) on (ints[0] 1) or off (0) during the game;
-	 * nothing else set. Only the host's seat (Game::HostSeat, also in a session, where GameOption5e is not
-	 * a player seat's); in a fight, off takes effect when the current turn ends (TurnBased5e::CheckSwitch).
+	 * Retired, kept so the numbers after it stay (the verbs are append-only): it switched the turn-based mode during
+	 * the game. The mode is a whole-run setting now, chosen with the other host options at the new game (user
+	 * decision 2026-12-19); this verb is refused from every seat, also the host's (TurnBased5e::CheckSwitch).
 	 */
 	SwitchTurnBased5e = 64,
 

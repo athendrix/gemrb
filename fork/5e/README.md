@@ -256,11 +256,14 @@ rules-spec 7a.6. `core/TurnBased5e.{h,cpp}`, the state `Game::turnBased5e`; the 
   clock (`Game::ActionTime`).
 - **Cutscenes, dialogue.** While a cutscene runs or a dialogue is open the fight is suspended: the game runs in real
   time and the fight resumes at the same turn afterwards (the same places the auto-pause is suppressed).
-- **Switching.** The host chooses `TURN_BASED` with the other game options at a new game and switches it during the
-  game with the `Turn_Based` key (`GemRB.SetTurnBased5e`, the `SwitchTurnBased5e` command, wire number 64: `ints[0]`
-  1 on or 0 off, nothing else; only from the host's seat, also in a session, where `GameOption5e` is no player
-  seat's): on, a fight starts on the next tick hostiles are in sight; off during a fight, it ends when the current
-  turn does.
+- **A whole-run setting** (user decision 2026-12-19). The host chooses `TURN_BASED` with the other game options at a
+  new game (in a session's lobby, the `NewGame` command's options; in single player, the new game's options screen),
+  and the game keeps it to the end: there is no key or button to switch it during the game. The `SwitchTurnBased5e`
+  command that did (wire number 64) stays reserved, as the verbs are append-only, and is refused from every seat,
+  the host's too ("the turn-based mode is chosen when the game starts, for the whole game"; malformed ones, other
+  seats' and those of a game without the 5e rules are refused for that first). A save keeps the mode it was made
+  with (`TURN_BASED` is in the sidecar's host options), so an older save that was switched during its game loads
+  with the mode it had.
 - **End Turn** (`CommandVerb::EndTurn5e`, wire number 63): `actors` the current creature, `ints[0]` the turn's serial
   (`TurnBasedState5e::turnSerial`, so a late or doubled press is dropped), nothing else set. Accepted only from the
   seat that commands that party member, on its own turn, while a seat plays it (`TurnBased5e::CheckEndTurn`, on the

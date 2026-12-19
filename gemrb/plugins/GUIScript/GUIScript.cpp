@@ -12297,28 +12297,6 @@ static PyObject* GemRB_EndTurn5e(PyObject* /*self*/, PyObject* /*args*/)
 	Py_RETURN_TRUE;
 }
 
-PyDoc_STRVAR(GemRB_SetTurnBased5e__doc,
-	     "===== SetTurnBased5e =====\n\
-\n\
-**Prototype:** GemRB.SetTurnBased5e (on)\n\
-\n\
-**Description:** The host switches the 5e turn-based mode on or off during the game \n\
-(the SwitchTurnBased5e command; other seats' are refused). In a fight, off takes \n\
-effect when the current turn ends.\n\
-\n\
-**Return value:** N/A");
-
-static PyObject* GemRB_SetTurnBased5e(PyObject* /*self*/, PyObject* args)
-{
-	int on = 0;
-	PARSE_ARGS(args, "i", &on);
-	GET_GAME();
-	Command cmd(CommandVerb::SwitchTurnBased5e);
-	cmd.ints[0] = on ? 1 : 0;
-	SubmitPlayerCommand(std::move(cmd));
-	Py_RETURN_NONE;
-}
-
 PyDoc_STRVAR(GemRB_AnswerReaction5e__doc,
 	     "===== AnswerReaction5e =====\n\
 \n\
@@ -14568,7 +14546,6 @@ static PyMethodDef GemRBMethods[] = {
 	METHOD(GetFeatureChoices5e, METH_VARARGS),
 	METHOD(ChooseFeature5e, METH_VARARGS),
 	METHOD(EndTurn5e, METH_NOARGS),
-	METHOD(SetTurnBased5e, METH_VARARGS),
 	METHOD(RollAbilities5e, METH_VARARGS),
 	METHOD(GetBackgrounds5e, METH_NOARGS),
 	METHOD(CheckBackground5e, METH_VARARGS),
