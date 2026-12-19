@@ -512,6 +512,8 @@ namespace Valhalla {
 			const std::vector<std::string> assets = AssetFiles();
 			if (!assets.empty()) StreamAssets(seat, assets);
 			if (!game || phase != SessionPhase::Playing) return;
+			// what the seats may do, once the host changed it (with the defaults, nothing: the goldens stay)
+			if (!game->GetSeatPermissions().empty()) AddEvent(seat, PermissionsEvent());
 			for (std::vector<uint8_t>& event : DetailsForJoin(seat)) {
 				AddEvent(seat, std::move(event));
 			}
@@ -602,6 +604,12 @@ namespace Valhalla {
 				++result.rejected;
 				continue;
 			}
+			// what the host allows the seat (fork/CLIENT.md §10b); checked again when it applies
+			if (!CommandDetail::CheckSeatPermissions(*game, cmd, &why)) {
+				Reject(seat, i, RejectReason::NotPermitted, why);
+				++result.rejected;
+				continue;
+			}
 			if (seat != config.hostSeat && !CheckPeerCommand(*game, cmd, &why)) {
 				Reject(seat, i, RejectReason::Refused, why);
 				++result.rejected;
@@ -689,6 +697,7 @@ namespace Valhalla {
 
 		OpenDialogue();
 		AnnounceSequencerOffers();
+		AnnouncePermissions();
 		hash = ComputeStateHash(*game);
 		BuildViews();
 		if (config.details) BuildDetails(false);
@@ -1072,6 +1081,25 @@ namespace Valhalla {
 			saveStream.clear();
 			saveStreamAt = 0;
 		}
+	}
+
+	std::vector<uint8_t> Server::PermissionsEvent() const
+	{
+		std::vector<uint8_t> bytes = EventStart(EventType::Permissions, game ? game->RealTime : 0);
+		Writer w(bytes);
+		const uint8_t count = std::min<uint8_t>(config.seats, MaxSeats);
+		w.U8(count);
+		for (uint8_t seat = 0; seat < count; ++seat) {
+			w.U8(game ? game->SeatPermissions(seat) : uint8_t(seat == Game::HostSeat ? SeatPermission::All : SeatPermission::Default));
+		}
+		return bytes;
+	}
+
+	void Server::AnnouncePermissions()
+	{
+		if (!game || game->GetSeatPermissions() == sentPermissions) return;
+		sentPermissions = game->GetSeatPermissions();
+		AddEvent(-1, PermissionsEvent());
 	}
 
 	void Server::AnnounceSequencerOffers()

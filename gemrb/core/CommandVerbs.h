@@ -87,9 +87,19 @@ namespace CommandDetail {
 	/**
 	 * Whether cmd.seat commands every actor cmd names (CommandQueue::seatOwnership): party members
 	 * assigned to it (Game::SeatOf), charmed creatures and summons; a DropItem's giver, both of
-	 * SwapPCs' slots, a batch's parts alike. AssignSeat names other seats' party members: exempt.
+	 * SwapPCs' slots, a batch's parts alike. AssignSeat names other seats' party members: exempt; with
+	 * SeatPermission::OthersInventory the item verbs (PickUpItem, DropItem, ContainerItem) may name any party member.
 	 */
 	GEM_EXPORT bool CheckSeatOwnership(const Game& game, const Command& cmd, std::string* reason);
+	/** SetPermissions' arguments: a player seat in range (not the host's) and known SeatPermission bits. */
+	GEM_EXPORT bool CheckSetPermissions(const Game& game, const Command& cmd, std::string* reason);
+	bool ApplySetPermissions(Game& game, const Command& cmd);
+	/**
+	 * Whether cmd.seat may do what cmd does (Game::SeatPermissions, fork/CLIENT.md §10b): spending the party's gold in
+	 * stores, travelling, starting conversations, pausing, levelling up and changing characters, a batch part by part.
+	 * The host's seat and the session's own may do everything. The inventory permission is CheckSeatOwnership's.
+	 */
+	GEM_EXPORT bool CheckSeatPermissions(const Game& game, const Command& cmd, std::string* reason);
 	/** The GUI's dragged item shows what the local seat holds. */
 	void ShowHeldItem(const Game& game);
 

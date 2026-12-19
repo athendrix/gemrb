@@ -6,16 +6,20 @@
 // seat-stamped, validated command intake, per-seat views and events, the host tick rate,
 // determinism across instances, and fuzzed input and output decoding.
 
+#include "ie_stats.h"
+
 #include "LiveGameFixture.h"
 #include "ValhallaSeats.h"
 
 #include "../../core/Command.h"
+#include "../../core/CommandVerbs.h"
 #include "../../core/Determinism.h"
 #include "../../core/Game.h"
 #include "../../core/Map.h"
 #include "../../core/SaveGameIterator.h"
 #include "../../core/Scriptable/Actor.h"
 #include "../../core/StateHash.h"
+#include "../../core/Store.h"
 #include "../../sim/GoldenScenarios.h"
 #include "../../sim/ValhallaServer.h"
 
@@ -431,6 +435,271 @@ TEST_F(ValhallaServerTest, AJoiningSeatIsSentThePartysDetails)
 		EXPECT_TRUE(joined.count(PC(server, size_t(i)))) << "party member " << i;
 	}
 	EXPECT_EQ(View(server, 1).activeSeats, 0x3);
+}
+
+static Command SetPermissions(int seat, int bits)
+{
+	Command cmd(CommandVerb::SetPermissions);
+	cmd.ints[0] = seat;
+	cmd.ints[1] = bits;
+	return cmd;
+}
+
+/** Sends one command from seat and runs a tick: whether it was refused, and why (Accepted: it was not). */
+static constexpr int Accepted = -1;
+
+static int Refusal(Server& server, uint8_t seat, const Command& cmd)
+{
+	const std::vector<uint8_t> bytes = SerializeCommands({ cmd });
+	server.Submit(seat, bytes.data(), bytes.size());
+	server.SimTick();
+	int reason = Accepted;
+	for (const Valhalla::OutEvent& out : server.Events()) {
+		if (out.seat != seat) continue;
+		Valhalla::EventData event;
+		EXPECT_TRUE(Valhalla::DecodeEvent(out.bytes.data(), out.bytes.size(), event));
+		if (event.type == Valhalla::EventType::CommandRejected) reason = int(event.reason);
+	}
+	return reason;
+}
+
+// fork/CLIENT.md §10b: the host sets what each seat may do; simulation state, host only
+TEST_F(ValhallaServerTest, TheHostSetsTheSeatsPermissions)
+{
+	Server server;
+	Start(server, TwoSeats());
+	Game* game = server.GetGame();
+	EXPECT_EQ(game->SeatPermissions(1), uint8_t(SeatPermission::Default));
+	EXPECT_EQ(game->SeatPermissions(Game::HostSeat), uint8_t(SeatPermission::All));
+	EXPECT_FALSE(game->SeatMay(1, SeatPermission::OthersInventory));
+
+	// a player may not, for itself or for another seat
+	EXPECT_EQ(Refusal(server, 1, SetPermissions(1, SeatPermission::All)), int(RejectReason::NotPermitted));
+	EXPECT_EQ(Refusal(server, 1, SetPermissions(0, 0)), int(RejectReason::NotPermitted));
+	// malformed: no such seat, the host's own seat, unknown bits, unexpected arguments
+	EXPECT_EQ(Refusal(server, 0, SetPermissions(Game::MaxSeats, 0)), int(RejectReason::Refused));
+	EXPECT_EQ(Refusal(server, 0, SetPermissions(-1, 0)), int(RejectReason::Refused));
+	EXPECT_EQ(Refusal(server, 0, SetPermissions(Game::HostSeat, 0)), int(RejectReason::Refused));
+	EXPECT_EQ(Refusal(server, 0, SetPermissions(1, SeatPermission::All + 1)), int(RejectReason::Refused));
+	EXPECT_EQ(Refusal(server, 0, SetPermissions(1, -1)), int(RejectReason::Refused));
+	Command extra = SetPermissions(1, 0);
+	extra.actors.push_back(PC(server, 0));
+	EXPECT_EQ(Refusal(server, 0, extra), int(RejectReason::Refused));
+	extra = SetPermissions(1, 0);
+	extra.ints[2] = 1;
+	EXPECT_EQ(Refusal(server, 0, extra), int(RejectReason::Refused));
+	EXPECT_TRUE(game->GetSeatPermissions().empty());
+
+	// the host takes travel away from seat 1: in the hash and announced to every seat
+	const uint8_t noTravel = SeatPermission::Default & ~SeatPermission::Travel;
+	EXPECT_EQ(Refusal(server, 0, SetPermissions(1, noTravel)), Accepted);
+	EXPECT_EQ(game->SeatPermissions(1), noTravel);
+	const uint64_t withPermissions = ComputeStateHash(*game);
+	game->SetSeatPermissions(1, SeatPermission::Default);
+	EXPECT_NE(ComputeStateHash(*game), withPermissions);
+	game->SetSeatPermissions(1, noTravel);
+	EXPECT_EQ(ComputeStateHash(*game), withPermissions);
+	for (int seat = 0; seat < 2; ++seat) {
+		bool announced = false;
+		for (const auto& event : SeatEvents(server, seat)) {
+			if (event.type != Valhalla::EventType::Permissions) continue;
+			announced = true;
+			ASSERT_EQ(event.permissions.size(), 2u);
+			EXPECT_EQ(event.permissions[0], uint8_t(SeatPermission::All));
+			EXPECT_EQ(event.permissions[1], noTravel);
+		}
+		EXPECT_TRUE(announced) << "seat " << seat;
+	}
+	// the event decodes strictly: seat count, the host's seat with every permission, known bits, nothing more
+	std::vector<uint8_t> sent;
+	for (const Valhalla::OutEvent& out : server.Events()) {
+		Valhalla::EventData event;
+		if (Valhalla::DecodeEvent(out.bytes.data(), out.bytes.size(), event) && event.type == Valhalla::EventType::Permissions) sent = out.bytes;
+	}
+	ASSERT_GE(sent.size(), 3u);
+	const auto decodes = [](std::vector<uint8_t> bytes, size_t fromEnd, int value) {
+		if (value < 0) {
+			bytes.resize(bytes.size() - fromEnd);
+		} else if (fromEnd == 0) {
+			bytes.push_back(uint8_t(value));
+		} else {
+			bytes[bytes.size() - fromEnd] = uint8_t(value);
+		}
+		Valhalla::EventData event;
+		return Valhalla::DecodeEvent(bytes.data(), bytes.size(), event);
+	};
+	EXPECT_TRUE(decodes(sent, 1, noTravel));
+	EXPECT_FALSE(decodes(sent, 1, SeatPermission::All + 1)); // unknown bit
+	EXPECT_FALSE(decodes(sent, 2, SeatPermission::Default)); // the host's seat lacks one
+	EXPECT_FALSE(decodes(sent, 3, 0)); // no seats
+	EXPECT_FALSE(decodes(sent, 3, 3)); // more seats than sent
+	EXPECT_FALSE(decodes(sent, 3, Game::MaxSeats + 1));
+	EXPECT_FALSE(decodes(sent, 0, 0)); // left over
+	EXPECT_FALSE(decodes(sent, 1, -1)); // cut short
+
+	// once: the next tick says nothing
+	server.SimTick();
+	for (const auto& event : SeatEvents(server, 1)) {
+		EXPECT_NE(event.type, Valhalla::EventType::Permissions);
+	}
+
+	// back to the default: nothing kept (no hash section, nothing saved)
+	EXPECT_EQ(Refusal(server, 0, SetPermissions(1, SeatPermission::Default)), Accepted);
+	EXPECT_TRUE(game->GetSeatPermissions().empty());
+}
+
+TEST_F(ValhallaServerTest, ASeatDoesOnlyWhatTheHostAllows)
+{
+	ServerConfig config = TwoSeats();
+	config.autoUnpause = false;
+	Server server;
+	Start(server, config);
+	Game* game = server.GetGame();
+	// sent: also sent while allowed, and by the host (not where it would leave the demo's area, which has no world map,
+	// or talk); otherwise only the check is asked
+	const auto refusedFor = [&](uint8_t permission, const Command& cmd, bool sent = true) {
+		// with the permission the seat's command is not refused for it, without it is (the host never is)
+		if (sent) {
+			EXPECT_NE(Refusal(server, 1, cmd), int(RejectReason::NotPermitted)) << cmd.dump();
+		} else {
+			Command stamped = cmd;
+			stamped.seat = 1;
+			EXPECT_TRUE(CommandDetail::CheckSeatPermissions(*game, stamped, nullptr)) << cmd.dump();
+		}
+		EXPECT_EQ(Refusal(server, 0, SetPermissions(1, SeatPermission::All & ~permission)), Accepted);
+		EXPECT_EQ(Refusal(server, 1, cmd), int(RejectReason::NotPermitted)) << cmd.dump();
+		if (sent) {
+			Command host = cmd;
+			for (ieDword& id : host.actors) {
+				if (id == PC(server, 1)) id = PC(server, 0);
+			}
+			EXPECT_NE(Refusal(server, 0, host), int(RejectReason::NotPermitted)) << host.dump();
+		}
+		EXPECT_EQ(Refusal(server, 0, SetPermissions(1, SeatPermission::All)), Accepted);
+	};
+
+	Command donate(CommandVerb::StoreItem);
+	donate.actors.push_back(PC(server, 1));
+	donate.ints[0] = 10;
+	donate.ints[3] = 4;
+	refusedFor(SeatPermission::StoreGold, donate);
+	Command buy(CommandVerb::StoreItem);
+	buy.actors.push_back(PC(server, 1));
+	buy.resref = "nostore";
+	buy.ints[1] = int(StoreActionFlags::Buy);
+	buy.ints[3] = 5;
+	refusedFor(SeatPermission::StoreGold, buy);
+
+	Command travel(CommandVerb::Travel);
+	travel.resref = "ar0001";
+	refusedFor(SeatPermission::Travel, travel, false);
+	Command walkOut(CommandVerb::UseExit);
+	walkOut.actors.push_back(PC(server, 1));
+	refusedFor(SeatPermission::Travel, walkOut, false);
+
+	refusedFor(SeatPermission::Dialogue, Command::Action(PC(server, 1), "Dialogue([ANYONE])", CommandFlag::DialogTarget, Rabbit(server)), false);
+	refusedFor(SeatPermission::Dialogue, Command::Action(PC(server, 1), "PlayerDialogue([ANYONE])", 0, Rabbit(server)), false);
+
+	Command pause(CommandVerb::Pause);
+	pause.ints[0] = 1;
+	pause.ints[1] = PF_QUIET;
+	refusedFor(SeatPermission::Pause, pause);
+
+	Command level(CommandVerb::TakeClassLevel);
+	level.actors.push_back(PC(server, 1));
+	level.ints[0] = 1;
+	refusedFor(SeatPermission::LevelUp, level);
+	Command stat(CommandVerb::SetStat);
+	stat.actors.push_back(PC(server, 1));
+	stat.ints[0] = IE_STR;
+	stat.ints[1] = 18;
+	refusedFor(SeatPermission::LevelUp, stat);
+	// inside a batch, too
+	Command batch(CommandVerb::Batch);
+	const std::vector<uint8_t> parts = SerializeCommands({ stat });
+	batch.text.assign(parts.begin(), parts.end());
+	refusedFor(SeatPermission::LevelUp, batch);
+
+	// a plain walk needs no permission at all
+	EXPECT_EQ(Refusal(server, 0, SetPermissions(1, 0)), Accepted);
+	EXPECT_EQ(Refusal(server, 1, Command::Action(PC(server, 1), "MoveToPoint([700.800])")), Accepted);
+	EXPECT_EQ(game->SeatPermissions(1), 0);
+}
+
+TEST_F(ValhallaServerTest, OthersInventoriesNeedThePermission)
+{
+	Server server;
+	Start(server, TwoSeats());
+	Game* game = server.GetGame();
+	// seat 1 picks up from the host's character's inventory: not its own
+	Command take(CommandVerb::PickUpItem);
+	take.actors.push_back(PC(server, 0));
+	take.ints[0] = 0;
+	EXPECT_EQ(Refusal(server, 1, take), int(RejectReason::NotOwner));
+	EXPECT_EQ(Refusal(server, 0, SetPermissions(1, SeatPermission::Default | SeatPermission::OthersInventory)), Accepted);
+	EXPECT_TRUE(game->SeatMay(1, SeatPermission::OthersInventory));
+	EXPECT_NE(Refusal(server, 1, take), int(RejectReason::NotOwner));
+	// still only items: commanding the character is not allowed by it
+	EXPECT_EQ(Refusal(server, 1, Command::Action(PC(server, 0), "MoveToPoint([700.800])")), int(RejectReason::NotOwner));
+	EXPECT_EQ(Refusal(server, 0, SetPermissions(1, SeatPermission::Default)), Accepted);
+	EXPECT_EQ(Refusal(server, 1, take), int(RejectReason::NotOwner));
+}
+
+TEST_F(ValhallaServerTest, ARevokedPermissionAppliesBeforeTheSeatsCommands)
+{
+	ServerConfig config = TwoSeats();
+	config.autoUnpause = false;
+	Server server;
+	Start(server, config);
+	Game* game = server.GetGame();
+	server.SimTick();
+	// in one tick the host takes pausing away and seat 1 pauses: both valid when sent, but the
+	// host's seat applies first and the permission is checked again at apply time
+	Command unpause(CommandVerb::Pause);
+	unpause.ints[0] = 0;
+	unpause.ints[1] = PF_QUIET;
+	EXPECT_EQ(Send(server, 0, { unpause }).accepted, 1u);
+	server.SimTick();
+	ASSERT_FALSE(View(server, 1).flags & uint8_t(Valhalla::ViewFlag::Paused));
+	Command pause = unpause;
+	pause.ints[0] = 1;
+	EXPECT_EQ(Send(server, 0, { SetPermissions(1, SeatPermission::Default & ~SeatPermission::Pause) }).accepted, 1u);
+	EXPECT_EQ(Send(server, 1, { pause }).accepted, 1u);
+	server.SimTick();
+	EXPECT_FALSE(game->SeatMay(1, SeatPermission::Pause));
+	EXPECT_FALSE(View(server, 1).flags & uint8_t(Valhalla::ViewFlag::Paused));
+
+	// walking out of the area: the travel region refuses a party member whose seat may not travel
+	Map* area = game->GetCurrentArea();
+	EXPECT_TRUE(area->SeatMayTravel(game->GetPC(0, false)));
+	EXPECT_EQ(Send(server, 0, { SetPermissions(1, SeatPermission::Default) }).accepted, 1u);
+	server.SimTick();
+	EXPECT_TRUE(area->SeatMayTravel(game->GetPC(1, false)));
+	EXPECT_EQ(Send(server, 0, { SetPermissions(1, SeatPermission::Default & ~SeatPermission::Travel) }).accepted, 1u);
+	server.SimTick();
+	EXPECT_FALSE(area->SeatMayTravel(game->GetPC(1, false)));
+	EXPECT_TRUE(area->SeatMayTravel(game->GetPC(0, false)));
+}
+
+// a joining seat learns the permissions; with the defaults nothing is sent (the goldens stay)
+TEST_F(ValhallaServerTest, AJoiningSeatIsSentThePermissions)
+{
+	Server server;
+	Start(server, TwoSeats());
+	const auto joinPermissions = [&]() {
+		server.SetSeatActive(1, false);
+		server.SimTick();
+		server.SetSeatActive(1, true);
+		server.SimTick();
+		int found = 0;
+		for (const auto& event : SeatEvents(server, 1)) {
+			if (event.type == Valhalla::EventType::Permissions) ++found;
+		}
+		return found;
+	};
+	EXPECT_EQ(joinPermissions(), 0);
+	EXPECT_EQ(Refusal(server, 0, SetPermissions(1, 0)), Accepted);
+	EXPECT_EQ(joinPermissions(), 1);
 }
 
 TEST_F(ValhallaServerTest, RunsAtTheDeclaredHostTickRate)

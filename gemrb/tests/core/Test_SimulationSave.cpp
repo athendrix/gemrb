@@ -295,6 +295,9 @@ TEST_F(SimulationSaveTest, SidecarKeepsSimulationClocksAndOptions)
 	const ieDword pcID = game->GetPC(0, false)->GetGlobalID();
 	// a session's seat assignment (Game::AssignSeat) is simulation state too
 	game->AssignSeat(game->GetPC(1, false)->GetGlobalID(), 3);
+	// and what the host allows the seats (SeatPermission)
+	game->SetSeatPermissions(3, SeatPermission::Default & ~SeatPermission::Travel);
+	game->SetSeatPermissions(5, SeatPermission::All);
 
 	const path_t root = SaveRoot();
 	const path_t folder = Save(root);
@@ -318,6 +321,11 @@ TEST_F(SimulationSaveTest, SidecarKeepsSimulationClocksAndOptions)
 	EXPECT_EQ(loaded->SeatOf(loaded->GetPC(0, false)), uint8_t(Game::HostSeat));
 	EXPECT_EQ(loaded->SeatOf(loaded->GetPC(1, false)), 3);
 	EXPECT_EQ(loaded->GetSeatAssignments().size(), 1u);
+	EXPECT_EQ(loaded->SeatPermissions(3), uint8_t(SeatPermission::Default & ~SeatPermission::Travel));
+	EXPECT_EQ(loaded->SeatPermissions(5), uint8_t(SeatPermission::All));
+	EXPECT_EQ(loaded->SeatPermissions(1), uint8_t(SeatPermission::Default));
+	EXPECT_EQ(loaded->SeatPermissions(Game::HostSeat), uint8_t(SeatPermission::All));
+	EXPECT_EQ(loaded->GetSeatPermissions().size(), 2u);
 	loaded->SetRestingUntilHealed(false);
 	core->timer.SetSimState(timerBefore);
 
@@ -581,6 +589,22 @@ TEST_F(StateHashCoverageTest, SeatAssignments)
 	EXPECT_EQ(game->ReleaseSeat(1), 1u);
 	EXPECT_TRUE(OnlyChanged({ "game/seats" }));
 	EXPECT_FALSE(before.count("game/seats"));
+}
+
+TEST_F(StateHashCoverageTest, SeatPermissions)
+{
+	// no section while every seat has the default permissions (the goldens keep their hashes)
+	EXPECT_FALSE(before.count("game/permissions"));
+	game->SetSeatPermissions(2, SeatPermission::Default & ~SeatPermission::Pause);
+	EXPECT_TRUE(OnlyChanged({ "game/permissions" }));
+	game->SetSeatPermissions(2, SeatPermission::All);
+	EXPECT_TRUE(OnlyChanged({ "game/permissions" }));
+	// the host's seat always has them all: nothing to store
+	game->SetSeatPermissions(uint8_t(Game::HostSeat), 0);
+	EXPECT_TRUE(OnlyChanged({}));
+	game->SetSeatPermissions(2, SeatPermission::Default);
+	EXPECT_TRUE(OnlyChanged({ "game/permissions" }));
+	EXPECT_FALSE(before.count("game/permissions"));
 }
 
 TEST_F(StateHashCoverageTest, Journal)

@@ -829,6 +829,17 @@ void ClientPresenter::PresentEvents(const std::vector<Valhalla::EventData>& even
 			case EventType::CommandRejected:
 				Log(WARNING, "Client", "The server refused a command: {}", event.text);
 				break;
+			case EventType::Permissions:
+				// what the seats may do (the server's Game::SeatPermissions): the mirror's copy, which the GUI reads
+				if (Game* mirror = core->GetGame()) {
+					std::map<uint8_t, uint8_t> permissions;
+					for (size_t seat = 1; seat < event.permissions.size(); ++seat) {
+						permissions[uint8_t(seat)] = event.permissions[seat];
+					}
+					mirror->SetAllSeatPermissions(permissions);
+					core->SetEventFlag(EF_PORTRAIT);
+				}
+				break;
 			case EventType::SequencerOffer:
 				// what the effect sets for GUIMG.OpenSequencerWindow on the server (P0 the party
 				// slot, the spell cast on the actor), then the window; the answer is an

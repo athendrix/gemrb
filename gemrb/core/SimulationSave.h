@@ -75,6 +75,11 @@ class Game;
  *         seat and scripting name. Applied in every mode with NOTE and CLSL; a slot whose
  *         member is no longer that one goes back to the host.
  *
+ *   PERM  (only while a seat's permissions differ from the defaults) what the seats may do
+ *         (Game::SeatPermissions, CommandVerb::SetPermissions): count, then per seat its number
+ *         and SeatPermission bits. Applied in every mode with SEAT; a seat out of range, the host's
+ *         or unknown bits refuse the chunk.
+ *
  *   C5EG  (only in games with 5erules.2da, or with open reaction questions) the 5e host options
  *         (Game::options5e): count, then name and value per option (FifthEditionRules::HostOptions
  *         names); then the next prompt ID and the open reaction prompts (Game::reactionPrompts5e):
@@ -94,7 +99,7 @@ class Game;
  * Later versions may only append (new chunks, or new fields at the end of a chunk); a reader
  * takes the version 1 prefix of any newer file and the chunks it knows.
  *
- * Saving always writes the file. Loading applies it (except CLSL, NOTE, SEAT) only in deterministic mode, so normal play
+ * Saving always writes the file. Loading applies it (except CLSL, NOTE, SEAT, PERM) only in deterministic mode, so normal play
  * keeps its time-seeded RNG and a reload still rerolls. A missing, unreadable or stale file
  * (its game time or real time does not match the GAM, e.g. because another engine rewrote the
  * save) leaves the freshly seeded RNG in place.

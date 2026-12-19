@@ -628,6 +628,9 @@ public:
 
 	void SetBackground(const ResRef& bgResref, ieDword duration);
 
+	/** Whether a session's seat commanding actor may move the party to another area (SeatPermission::Travel). */
+	bool SeatMayTravel(const Actor* actor);
+
 private:
 	AreaAnimation* GetNextAreaAnimation(aniIterator& iter, ieDword gametime) const;
 	Particles* GetNextSpark(const spaIterator& iter) const;

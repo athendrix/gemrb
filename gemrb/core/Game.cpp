@@ -332,6 +332,33 @@ void Game::AssignSeat(ieDword globalID, uint8_t seat)
 	}
 }
 
+uint8_t Game::SeatPermissions(uint8_t seat) const
+{
+	if (seat == HostSeat) return SeatPermission::All;
+	const auto it = seatPermissions.find(seat);
+	return it == seatPermissions.end() ? uint8_t(SeatPermission::Default) : it->second;
+}
+
+void Game::SetSeatPermissions(uint8_t seat, uint8_t bits)
+{
+	SimulationWriteGuard::Note("Game::SetSeatPermissions");
+	bits &= SeatPermission::All;
+	if (seat == HostSeat || seat >= MaxSeats || bits == SeatPermission::Default) {
+		seatPermissions.erase(seat);
+	} else {
+		seatPermissions[seat] = bits;
+	}
+}
+
+void Game::SetAllSeatPermissions(const std::map<uint8_t, uint8_t>& permissions)
+{
+	seatPermissions.clear();
+	for (const auto& entry : permissions) {
+		if (entry.first == HostSeat || entry.first >= MaxSeats || (entry.second & ~SeatPermission::All)) continue;
+		if (entry.second != SeatPermission::Default) seatPermissions[entry.first] = entry.second;
+	}
+}
+
 size_t Game::ReleaseSeat(uint8_t seat)
 {
 	if (seat == HostSeat) return 0;

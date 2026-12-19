@@ -877,6 +877,16 @@ uint64_t ComputeStateHash(const Game& game, std::vector<StateHashSection>* secti
 				}
 			});
 		}
+		// what the seats may do (only when the host changed a seat's defaults: older hashes stay valid)
+		if (!game.GetSeatPermissions().empty()) {
+			sec.Part(g, "game/permissions", [&](StateHasher& p) {
+				p.Add32(uint32_t(game.GetSeatPermissions().size()));
+				for (const auto& entry : game.GetSeatPermissions()) {
+					p.Add8(entry.first);
+					p.Add8(entry.second);
+				}
+			});
+		}
 	});
 
 	const size_t mapCount = game.GetLoadedMapCount();

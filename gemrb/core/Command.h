@@ -325,6 +325,15 @@ enum class CommandVerb : uint8_t {
 	 */
 	ConvertImport = 61,
 
+	// --- the host's session management (fork/CLIENT.md §10b) -----------------------------------
+
+	/**
+	 * Seat ints[0] (1 to Game::MaxSeats - 1: the host's own seat always has every permission) gets the
+	 * permissions ints[1] (SeatPermission bits, at most SeatPermission::All). Host only: refused from every
+	 * other seat. Simulation state (Game::SeatPermissions), applied with its tick.
+	 */
+	SetPermissions = 62,
+
 	Count
 };
 
@@ -354,6 +363,25 @@ constexpr size_t MaxCharacterDescription = 960;
 
 /** The longest player note of the journal, in UTF-8 bytes. */
 constexpr size_t MaxJournalNote = 1024;
+
+/**
+ * What a player's seat may do in a session (CommandVerb::SetPermissions, fork/CLIENT.md §10b). The host's seat
+ * always has every permission; the others start with Default. Serialised (commands, saves, events); append only.
+ */
+namespace SeatPermission {
+	enum : uint8_t {
+		StoreGold = 1u << 0, // spend the party's gold in stores (buy, identify, cures, drinks, rooms, donations)
+		Travel = 1u << 1, // move the party to another area (area exits, the world map)
+		Dialogue = 1u << 2, // start conversations
+		ViewSheets = 1u << 3, // look at other seats' characters' sheets (a filter of the client's windows)
+		Pause = 1u << 4, // pause and unpause the game
+		LevelUp = 1u << 5, // level up and change its own characters (level-up, class features, record screen)
+		OthersInventory = 1u << 6, // move items of party members another seat commands
+		All = (1u << 7) - 1,
+		Default = All & ~OthersInventory,
+		Count = 7
+	};
+}
 
 /** Flags of the Action verb (and of the generic part of others). Serialised; append only. */
 namespace CommandFlag {

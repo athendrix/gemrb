@@ -153,8 +153,40 @@ namespace CommandDetail {
 		return true;
 	}
 
+	bool CheckSetPermissions(const Game&, const Command& cmd, std::string* reason)
+	{
+		if (!cmd.actors.empty() || cmd.target || !cmd.text.empty() || !cmd.resref.IsEmpty() || cmd.flags || !cmd.point.IsZero() || cmd.ints[2] || cmd.ints[3]) {
+			return RefuseSeat(reason, "unexpected arguments");
+		}
+		if (!SeatInRange(cmd.ints[0])) return RefuseSeat(reason, "no such seat");
+		if (cmd.ints[0] == Game::HostSeat) return RefuseSeat(reason, "the host's seat has every permission");
+		if (cmd.ints[1] < 0 || cmd.ints[1] > int32_t(SeatPermission::All)) return RefuseSeat(reason, "unknown permissions");
+		return true;
+	}
+
+	bool ApplySetPermissions(Game& game, const Command& cmd)
+	{
+		std::string reason = "host only";
+		if (cmd.seat != Game::HostSeat || !CheckSetPermissions(game, cmd, &reason)) {
+			Log(WARNING, "Command", "Permissions refused: {}: {}", reason, cmd.dump());
+			return false;
+		}
+		const uint8_t seat = uint8_t(cmd.ints[0]);
+		if (game.SeatPermissions(seat) == uint8_t(cmd.ints[1])) return true;
+		game.SetSeatPermissions(seat, uint8_t(cmd.ints[1]));
+		core->SetEventFlag(EF_PORTRAIT); // the party control window shows them
+		return true;
+	}
+
 	namespace {
-		bool SeatCommands(const Game& game, ieDword id, uint8_t seat, std::string* reason)
+		// the verbs that move items (inventory, ground, containers): SeatPermission::OthersInventory lets a seat name
+		// the party members of other seats in them
+		bool InventoryVerb(CommandVerb verb)
+		{
+			return verb == CommandVerb::PickUpItem || verb == CommandVerb::DropItem || verb == CommandVerb::ContainerItem;
+		}
+
+		bool SeatCommands(const Game& game, ieDword id, uint8_t seat, std::string* reason, bool anyPartyMember = false)
 		{
 			const Actor* actor = game.GetActorByGlobalID(id);
 			if (!actor) {
@@ -162,7 +194,7 @@ namespace CommandDetail {
 				return false;
 			}
 			if (actor->InParty) {
-				if (game.SeatOf(actor) == seat) return true;
+				if (game.SeatOf(actor) == seat || anyPartyMember) return true;
 				if (reason) *reason = fmt::format("actor {} belongs to another seat", id);
 				return false;
 			}
@@ -177,13 +209,15 @@ namespace CommandDetail {
 	{
 		// the host hands party members over; whom it names are not commanded by it
 		if (cmd.verb == CommandVerb::AssignSeat) return true;
+		// with SeatPermission::OthersInventory a seat moves the items of every party member
+		const bool others = InventoryVerb(cmd.verb) && game.SeatMay(cmd.seat, SeatPermission::OthersInventory);
 		for (ieDword id : cmd.actors) {
-			if (!SeatCommands(game, id, cmd.seat, reason)) return false;
+			if (!SeatCommands(game, id, cmd.seat, reason, others)) return false;
 		}
 		switch (cmd.verb) {
 			case CommandVerb::DropItem:
 				// the party member handing the item over
-				if (cmd.target && !SeatCommands(game, cmd.target, cmd.seat, reason)) return false;
+				if (cmd.target && !SeatCommands(game, cmd.target, cmd.seat, reason, others)) return false;
 				break;
 			case CommandVerb::SwapPCs:
 				for (size_t i = 0; i < 2; ++i) {
@@ -210,6 +244,93 @@ namespace CommandDetail {
 						}
 						part.seat = cmd.seat;
 						if (!CheckSeatOwnership(game, part, reason)) return false;
+					}
+					break;
+				}
+			default:
+				break;
+		}
+		return true;
+	}
+
+	namespace {
+		bool Forbidden(std::string* reason, const char* what)
+		{
+			if (reason) *reason = fmt::format("the host has not allowed this seat to {}", what);
+			return false;
+		}
+
+		// StoreItem's modes that spend the party's gold: a cure, a donation, a trade buying or identifying, a drink, a room
+		bool SpendsGold(const Command& cmd)
+		{
+			switch (cmd.ints[3]) {
+				case 3:
+				case 4:
+				case 6:
+				case 7:
+					return true;
+				case 5:
+					{
+						const auto action = static_cast<StoreActionFlags>(cmd.ints[1]);
+						return bool(action & (StoreActionFlags::Buy | StoreActionFlags::ID));
+					}
+				default:
+					return false;
+			}
+		}
+
+		bool StartsDialogue(const Command& cmd)
+		{
+			if (cmd.verb != CommandVerb::Action) return false;
+			if (cmd.flags & CommandFlag::DialogTarget) return true;
+			const std::string name = ActionName(cmd.text);
+			return name == "Dialogue" || name == "Dialog" || name == "Interact" || name == "PlayerDialogue";
+		}
+	}
+
+	bool CheckSeatPermissions(const Game& game, const Command& cmd, std::string* reason)
+	{
+		const uint8_t seat = cmd.seat;
+		if (seat == Game::HostSeat || seat >= Game::MaxSeats) return true; // the host, the session's own commands
+		switch (cmd.verb) {
+			case CommandVerb::StoreItem:
+				if (SpendsGold(cmd) && !game.SeatMay(seat, SeatPermission::StoreGold)) return Forbidden(reason, "spend the party's gold");
+				break;
+			case CommandVerb::Travel:
+			case CommandVerb::ClickTravel:
+			case CommandVerb::UseExit:
+				if (!game.SeatMay(seat, SeatPermission::Travel)) return Forbidden(reason, "move the party to another area");
+				break;
+			case CommandVerb::Action:
+				if (StartsDialogue(cmd) && !game.SeatMay(seat, SeatPermission::Dialogue)) return Forbidden(reason, "start conversations");
+				break;
+			case CommandVerb::Pause:
+				if (!game.SeatMay(seat, SeatPermission::Pause)) return Forbidden(reason, "pause the game");
+				break;
+			case CommandVerb::LevelUp:
+			case CommandVerb::TakeClassLevel:
+			case CommandVerb::ChooseFeature5e:
+			case CommandVerb::SetStat:
+			case CommandVerb::PlayerSetting:
+				if (!game.SeatMay(seat, SeatPermission::LevelUp)) return Forbidden(reason, "level up or change characters");
+				break;
+			case CommandVerb::SetPermissions:
+				return Forbidden(reason, "manage permissions (host only)");
+			case CommandVerb::Batch:
+				{
+					std::vector<uint8_t> bytes(cmd.text.begin(), cmd.text.end());
+					std::vector<Command> parts;
+					if (!DeserializeCommands(bytes, parts)) {
+						if (reason) *reason = "malformed batch";
+						return false;
+					}
+					for (Command& part : parts) {
+						if (part.verb == CommandVerb::Batch) {
+							if (reason) *reason = "nested batch";
+							return false;
+						}
+						part.seat = seat;
+						if (!CheckSeatPermissions(game, part, reason)) return false;
 					}
 					break;
 				}

@@ -145,7 +145,8 @@ namespace Valhalla {
 		SaveReady = 34, // the savegame folder is complete: its name, the master script, what to do
 		Session = 35, // the session's state: its phase, the party's seats, the saves to continue from (fork/VALHALLA.md, "A new game")
 		AbilityRoll = 36, // the seat's ability roll (CommandVerb::RollAbilities), to that seat
-		ImportConversion = 37 // the server's conversion of a seat's import (CommandVerb::ConvertImport), to that seat
+		ImportConversion = 37, // the server's conversion of a seat's import (CommandVerb::ConvertImport), to that seat
+		Permissions = 38 // what each seat may do (CommandVerb::SetPermissions), to every seat once it differs from the defaults
 	};
 
 	/** What a session does (fork/VALHALLA.md, "A new game"). */
@@ -212,7 +213,8 @@ namespace Valhalla {
 		TooMany = 3, // more than MaxCommandsPerSubmit commands
 		NotOwner = 4, // an actor is another seat's or nobody's to command
 		Refused = 5, // CheckPeerCommand() refused it
-		NoSeat = 6 // the seat is not in the session
+		NoSeat = 6, // the seat is not in the session
+		NotPermitted = 7 // the host has not allowed the seat to do it (Game::SeatPermissions)
 	};
 
 	struct ServerConfig {
@@ -386,6 +388,10 @@ namespace Valhalla {
 		void Emit(const PresentationEvent& event) override;
 		void OpenDialogue();
 		void AnnounceSequencerOffers();
+		/** The seats' permissions changed (or a load brought others): a Permissions event to every seat. */
+		void AnnouncePermissions();
+		/** The Permissions event: every seat's SeatPermission bits. */
+		std::vector<uint8_t> PermissionsEvent() const;
 		std::map<ieDword, std::tuple<ResRef, ieDword, ieDword>> announcedOffers; // the offers seats were told of
 		bool CheckOwnership(const Command& cmd, uint8_t seat, std::string* why) const;
 		std::vector<Map*> SeatAreas(uint8_t seat) const;
@@ -454,6 +460,7 @@ namespace Valhalla {
 		uint32_t simTicks = 0;
 		uint64_t hostTicks = 0;
 		std::vector<bool> active; // per seat: in the session (SetSeatActive)
+		std::map<uint8_t, uint8_t> sentPermissions; // the seats' permissions the last Permissions event had (none: the defaults)
 		std::vector<Command> accepted; // waiting for the next simulation tick
 		std::vector<OutEvent> pendingEvents; // rejections reported before the next tick
 		std::vector<OutEvent> events; // the last tick's
@@ -687,6 +694,8 @@ namespace Valhalla {
 		std::string race;
 		uint16_t kit = 0;
 		std::string background;
+		// Permissions: per seat (0 .. count - 1) its SeatPermission bits
+		std::vector<uint8_t> permissions;
 	};
 
 	/** Decodes one event; false if it is malformed or of an unknown type. */

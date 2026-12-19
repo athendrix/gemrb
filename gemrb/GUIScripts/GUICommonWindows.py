@@ -178,6 +178,16 @@ def CreateTopWinLoader(id, pack, loader, initer = None, selectionHandler = None,
 		topwin = GemRB.GetView("WIN_TOP")
 		if topwin and topwin.HasFocus == False:
 			return None # we cannot close the current WIN_TOP unless it has focus
+
+		# a session's player may look at other players' sheets only if the host allows it (PartyControl.CanViewSheet)
+		import PartyControl
+		selected = GemRB.GameGetSelectedPCSingle ()
+		if selectionHandler and not PartyControl.CanViewSheet (selected):
+			own = PartyControl.OwnCharacter ()
+			if not own:
+				PartyControl.SheetRefused (selected)
+				return None
+			GemRB.GameSelectPCSingle (own)
 	
 		window = loader(id, pack, pos)
 
@@ -325,6 +335,11 @@ def PortraitButtonOnPress (btn):
 			GemRB.GameControlSetScreenFlags (SF_CENTERONACTOR, OP_OR)
 		GemRB.GameSelectPC (pcID, True, SELECT_REPLACE)
 	else:
+		# a sheet is open: another player's character only with the host's permission
+		import PartyControl
+		if not PartyControl.CanViewSheet (pcID):
+			PartyControl.SheetRefused (pcID)
+			return
 		GemRB.GameSelectPCSingle (pcID)
 	return
 
@@ -353,6 +368,14 @@ def SelectionChanged ():
 		ActionsWindow.UpdateActionsWindow ()
 	else:
 		pc = GemRB.GameGetSelectedPCSingle();
+		# a sheet is open (bumpers, keys): another player's character only with the host's permission
+		import PartyControl
+		if not PartyControl.CanViewSheet (pc):
+			own = PartyControl.OwnCharacter ()
+			if own and own != pc:
+				PartyControl.SheetRefused (pc)
+				GemRB.GameSelectPCSingle (own)
+				pc = own
 		GUICommon.UpdateMageSchool (pc)
 
 	UpdatePortraitWindow()

@@ -414,6 +414,8 @@ bool CheckPeerCommand(const Game& game, const Command& cmd, std::string* reason)
 {
 	// a session server's seats command only their own party members (fork/CLIENT.md §10a)
 	if (game.GetCommandQueue().seatOwnership && !CommandDetail::CheckSeatOwnership(game, cmd, reason)) return false;
+	// and only what the host allows them (fork/CLIENT.md §10b)
+	if (game.GetCommandQueue().seatOwnership && !CommandDetail::CheckSeatPermissions(game, cmd, reason)) return false;
 	return CheckPeer(game, cmd, nullptr, reason);
 }
 
@@ -466,6 +468,10 @@ namespace {
 				// the host hands party members to the seats; a leaving seat's go back (the session's own)
 				if (cmd.seat != Game::HostSeat && cmd.seat != CommandQueue::SessionSeat) return Refuse(reason, "host only");
 				return CommandDetail::CheckAssignSeat(game, cmd, reason);
+			case CommandVerb::SetPermissions:
+				// the host manages what the seats may do (fork/CLIENT.md §10b)
+				if (cmd.seat != Game::HostSeat) return Refuse(reason, "host only");
+				return CommandDetail::CheckSetPermissions(game, cmd, reason);
 			case CommandVerb::LeaveParty:
 			case CommandVerb::EndCutScene:
 				// they change the party and the game flow for every seat (fork/CLIENT.md §10)

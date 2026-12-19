@@ -71,6 +71,8 @@ struct StateHashSection {
  *   loads), and the cached copies are not hashed;
  * - game/seats: only while a party member is assigned to another seat than the host's
  *   (Game::SeatOf): the assignments by global ID;
+ * - game/permissions: only while a seat's permissions differ from the defaults (Game::SeatPermissions,
+ *   CommandVerb::SetPermissions): the seats and their SeatPermission bits;
  * - every loaded map, in load order, "map NAME" with the parts
  *   - core: name, area flags; doors (name, flags, open state, trap state, key), containers
  *     (name, flags, trap state, inventory), info points: trigger regions, traps and travel

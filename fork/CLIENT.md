@@ -361,6 +361,7 @@ points are only cosmetic; a click's map point is the same on any client).
 | 8 text screen | the GUI's own text screen (chapter text, Done); closing it sends `DismissTextScreen` with the serial (§8a) |
 | 16 area change | load the new camera area (§6) |
 | 17 command rejected | log; the message window in debug builds |
+| 38 permissions | the mirror's seat permissions (§10b); refreshes the Party control and Permissions windows |
 | 18 events dropped | log |
 | 19 sequencer offer | to the seat owning the actor: u32 actor, u32 highest spell level, u32 count \| target << 16, name8 source spell; the presenter sets `P0` (the mirror's party slot), `P1`, `P2` and the actor's spell cast on it, then raises `EF_SEQUENCER` (`GUIMG.OpenSequencerWindow`); the window's answer is the `ApplyEffect` the server checks against its offer (§10) |
 | 32 detail | reassemble, then import (§5) |
@@ -591,6 +592,46 @@ Every mutator already produces a `Command` (S3; ARCHITECTURE.md lists them). In 
   (`keymap.2da`). It lists the
   party, one button per member that cycles host → joined seats (left click forward, right click back; D-pad and
   A in controller mode); Escape or Done closes it.
+
+## 10b. Seat permissions: what the host allows each seat
+
+The host is an ordinary player in play; its extra powers are session management: handing party members to seats
+(§10a) and deciding what each other seat may do. Seven switches per seat (`SeatPermission` in `Command.h`):
+
+| bit | switch | default | checked by |
+|---|---|---|---|
+| 0 `StoreGold` | spend the party's gold in stores | on | `StoreItem` modes that pay: a cure (3), a donation (4), a trade buying or identifying (5 with `Buy`/`ID`), a drink (6), a room (7). Selling and browsing stay allowed |
+| 1 `Travel` | move the party to another area | on | `Travel`, `ClickTravel`, `UseExit`, and the travel region itself (`Map::SeatMayTravel`: a member of such a seat walking onto an exit does not take the party along; a throttled message says why) |
+| 2 `Dialogue` | start conversations | on | `Action` with `CommandFlag::DialogTarget` or a `Dialogue`/`Dialog`/`Interact`/`PlayerDialogue` action. Answering a conversation someone else started stays allowed |
+| 3 `ViewSheets` | view other players' character sheets | on | the client only (below) |
+| 4 `Pause` | pause and unpause | on | `Pause` |
+| 5 `LevelUp` | level up and change its own characters | on | `LevelUp`, `TakeClassLevel`, `ChooseFeature5e`, `SetStat`, `PlayerSetting` (the level-up, class feature, record and customisation screens) |
+| 6 `OthersInventory` | manage other players' inventories | off | lets `PickUpItem`, `DropItem` and `ContainerItem` name the party members of other seats (§10a's ownership check otherwise refuses them) |
+
+- `SetPermissions` (verb 62): seat `ints[0]` (1–15) gets the bits `ints[1]` (0–127); no actors, target, text,
+  resref, flags, point or further numbers. Only the host seat sends it (`CheckPeerCommand()` refuses it from any
+  other seat, the server's intake as `NotPermitted`); the host's own seat always has every permission and cannot
+  be named. The permissions are simulation state: `Game::SeatPermissions()`, the `game/permissions` state hash
+  section and the sidecar's `PERM` chunk (seat, bits; untrusted on load: a bad chunk is ignored), both only for
+  seats that differ from the defaults, so sessions that never change them keep their hashes and goldens.
+- **Enforcement** (`CommandDetail::CheckSeatPermissions`): at the server's intake (refused with `CommandRejected`
+  reason 7, *not permitted*, and the text "the host has not allowed this seat to …") and again by
+  `CheckPeerCommand()` when the command applies, so a permission revoked earlier in the same tick wins; batches
+  part by part.
+- **Events**: `Permissions` (38, to every seat whenever they change, and to a joining seat when they are not the
+  defaults): u8 seat count (1–16), then u8 bits per seat; seat 0 must have every bit, nothing may be left over.
+  The presenter copies them into the mirror (`Game::SetAllSeatPermissions`).
+- **Viewing sheets** is a client-side filter: the server still sends every party member's details (portraits,
+  giving items and the party's HP bars need them). With the switch off, the record, inventory, spellbook and
+  level-up windows only show the seat's own characters (`PartyControl.CanViewSheet`): opening one with another
+  seat's character selected switches to an own character or says it is not allowed, and so does clicking another
+  seat's portrait while one is open.
+- **GUI** (`PartyControl.py`): a Permissions button beside Done in the Party control window opens a table, one row
+  per joined seat and seven On/Off buttons (tooltips name the switch). The host toggles them (left click, or A in
+  controller mode with the D-pad moving between buttons); a change shows "..." until the server's event confirms it.
+  Other players open it from the same key (`Party_Control`) or the portrait menu and see their own row read-only.
+  GUIScript: `GemRB.GetSeatPermissions(seat)`, `GemRB.SetSeatPermissions(seat, bits)` (host only, validated, sent
+  as `SetPermissions`).
 
 ## 11. Inventory: direct reads of simulation objects
 

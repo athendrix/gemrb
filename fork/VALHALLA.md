@@ -106,7 +106,9 @@ command format: LEB128, ~10–60 bytes per command) and:
 Refused input is reported to its seat as a `CommandRejected` event (index, reason, text), at most 16 per seat
 and tick (`Submit()` counts all of them). Seat ownership: the host (seat 0) commands every party member until it hands one to a seat
 with `AssignSeat` (verb 46, host only; CLIENT.md §10a), which is simulation state (`Game::SeatOf()`, hashed,
-saved); a seat that leaves gives its members back (below). Pause is a command like
+saved); a seat that leaves gives its members back (below). What else a seat may do (spend gold, travel, start
+conversations, pause, level up, other players' inventories) the host sets with `SetPermissions` (verb 62, host
+only; CLIENT.md §10b), simulation state as well; a command the seat may not send is refused as *not permitted*. Pause is a command like
 any other: one player pausing pauses everyone, as in the original multiplayer. (The demo pauses itself when its
 scripts first run; a player unpauses.)
 
@@ -169,13 +171,14 @@ length (u8 for resource names), cut at a character boundary to fit. `Valhalla::D
 | 7 dialogue close | `DialogHandler::EndDialog` | — |
 | 8 text screen | `Game::StartTextScreen` (the `TextScreen`/`IncrementChapter` actions, dreams) | u32 the `CHAPTER` global, the text screen's table resource (empty: the chapter's) |
 | 16 area change | the server, per seat | char[8] old camera area, char[8] new |
-| 17 command rejected | the server, per seat | u16 index in the seat's list, u8 reason (1 malformed, 2 too long, 3 too many, 4 not the seat's actor, 5 refused by the peer check, 6 no such seat), text |
+| 17 command rejected | the server, per seat | u16 index in the seat's list, u8 reason (1 malformed, 2 too long, 3 too many, 4 not the seat's actor, 5 refused by the peer check, 6 no such seat, 7 not permitted by the host, CLIENT.md §10b), text |
 | 18 events dropped | the server | u32 count (more than 256 simulation events in one tick) |
 | 32 detail | the server, everyone | a chunk of a party member's or the game's detail: u32 subject, u32 version, u16 chunk, u16 chunks, u32 total, u8 kind, payload ([CLIENT.md](CLIENT.md) §5) |
 | 33 save file, 34 save ready | the server | a save folder's files and its end ("Saves" below) |
 | 35 session | the server, per seat | the session's phase, campaign, party and saves ("A new game" below) |
 | 36 ability roll | the server, the seat that asked | a chargen roll ("A new game" below) |
 | 37 import conversion | the server, the seat that asked | an imported character converted to the host's 5e rules ("A new game" below) |
+| 38 permissions | the server, every seat when they change; a joining seat when not the defaults | u8 seat count, u8 permission bits per seat (CLIENT.md §10b) |
 
 A dialogue choice is answered with a `DialogChoose` command naming the state's serial. A text screen pauses
 the game until a player closes it: the clients show it, and closing it sends the GUI's unpause (a `Pause`

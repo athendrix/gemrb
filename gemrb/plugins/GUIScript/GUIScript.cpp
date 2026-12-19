@@ -1756,6 +1756,64 @@ static PyObject* GemRB_AssignPlayerSeat(PyObject* /*self*/, PyObject* args)
 	Py_RETURN_NONE;
 }
 
+PyDoc_STRVAR(GemRB_GetSeatPermissions__doc,
+	     "===== GetSeatPermissions =====\n\
+\n\
+**Prototype:** GemRB.GetSeatPermissions (seat)\n\
+\n\
+**Description:** What a seat may do in a session (fork/CLIENT.md 10b), as \n\
+SeatPermission bits: 1 spend the party's gold in stores, 2 move the party to \n\
+another area, 4 start conversations, 8 view other seats' characters' sheets, \n\
+16 pause, 32 level up and change its own characters, 64 move the items of \n\
+other seats' characters. The host's seat (0) has them all.\n\
+\n\
+**Parameters:**\n\
+  * seat - the seat (0 the host)\n\
+\n\
+**Return value:** int\n\
+\n\
+**See also:** [SetSeatPermissions](SetSeatPermissions.md)\n\
+");
+
+static PyObject* GemRB_GetSeatPermissions(PyObject* /*self*/, PyObject* args)
+{
+	int seat = 0;
+	PARSE_ARGS(args, "i", &seat);
+	GET_GAME();
+	if (seat < 0 || seat >= Game::MaxSeats) return RuntimeError("No such seat!\n");
+	return PyLong_FromLong(game->SeatPermissions(uint8_t(seat)));
+}
+
+PyDoc_STRVAR(GemRB_SetSeatPermissions__doc,
+	     "===== SetSeatPermissions =====\n\
+\n\
+**Prototype:** GemRB.SetSeatPermissions (seat, bits)\n\
+\n\
+**Description:** The host sets what a player's seat may do (see \n\
+GetSeatPermissions). A command (SetPermissions), refused from every seat but \n\
+the host's and for the host's own seat; it shows once it has applied.\n\
+\n\
+**Parameters:**\n\
+  * seat - a player's seat (1 or more)\n\
+  * bits - the SeatPermission bits\n\
+\n\
+**Return value:** N/A\n\
+");
+
+static PyObject* GemRB_SetSeatPermissions(PyObject* /*self*/, PyObject* args)
+{
+	int seat = 0;
+	int bits = 0;
+	PARSE_ARGS(args, "ii", &seat, &bits);
+	GET_GAME();
+	if (seat <= 0 || seat >= Game::MaxSeats || bits < 0 || bits > int(SeatPermission::All)) return RuntimeError("No such seat or permissions!\n");
+	Command cmd(CommandVerb::SetPermissions);
+	cmd.ints[0] = seat;
+	cmd.ints[1] = bits;
+	SubmitPlayerCommand(std::move(cmd));
+	Py_RETURN_NONE;
+}
+
 PyDoc_STRVAR(GemRB_EndCutSceneMode__doc,
 	     "===== EndCutSceneMode =====\n\
 \n\
@@ -14205,6 +14263,8 @@ static PyMethodDef GemRBMethods[] = {
 	METHOD(GetSessionSeats, METH_NOARGS),
 	METHOD(GetPlayerSeat, METH_VARARGS),
 	METHOD(AssignPlayerSeat, METH_VARARGS),
+	METHOD(GetSeatPermissions, METH_VARARGS),
+	METHOD(SetSeatPermissions, METH_VARARGS),
 	METHOD(EndCutSceneMode, METH_NOARGS),
 	METHOD(EnterGame, METH_NOARGS),
 	METHOD(EnterStore, METH_VARARGS),

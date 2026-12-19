@@ -306,6 +306,35 @@ namespace SimulationSave {
 			return read;
 		}
 
+		// what the seats may do (CommandVerb::SetPermissions): only the seats the host changed
+		void WriteSeatPermissions(Writer& w, const Game& game)
+		{
+			if (game.GetSeatPermissions().empty()) return; // no chunk while every seat has the defaults
+			const size_t chunk = w.BeginChunk("PERM");
+			w.U32(uint32_t(game.GetSeatPermissions().size()));
+			for (const auto& entry : game.GetSeatPermissions()) {
+				w.U32(entry.first);
+				w.U32(entry.second);
+			}
+			w.EndChunk(chunk);
+		}
+
+		// untrusted: player seats in range (never the host's), known permission bits only
+		size_t ReadSeatPermissions(Reader& r, Game& game)
+		{
+			const uint32_t count = r.U32();
+			if (r.Failed() || count >= Game::MaxSeats) return 0;
+			std::map<uint8_t, uint8_t> permissions;
+			for (uint32_t i = 0; i < count; ++i) {
+				const uint32_t seat = r.U32();
+				const uint32_t bits = r.U32();
+				if (r.Failed() || seat == Game::HostSeat || seat >= Game::MaxSeats || bits > SeatPermission::All) return 0;
+				permissions[uint8_t(seat)] = uint8_t(bits);
+			}
+			game.SetAllSeatPermissions(permissions);
+			return game.GetSeatPermissions().size();
+		}
+
 		// untrusted like any file: the note rules, the strref range, the count and size caps
 		size_t ReadPlayerNotes(Reader& r, Game& game)
 		{
@@ -951,6 +980,9 @@ namespace SimulationSave {
 			} else if (std::memcmp(tag, "SEAT", 4) == 0) {
 				Reader r(data.data() + V1Size + chunks.Pos(), chunkSize);
 				applied += ReadSeatAssignments(r, game);
+			} else if (std::memcmp(tag, "PERM", 4) == 0) {
+				Reader r(data.data() + V1Size + chunks.Pos(), chunkSize);
+				applied += ReadSeatPermissions(r, game);
 			} else if (std::memcmp(tag, "C5EG", 4) == 0) {
 				Reader r(data.data() + V1Size + chunks.Pos(), chunkSize);
 				applied += ReadCombat5eGame(r, game);
@@ -993,6 +1025,7 @@ namespace SimulationSave {
 		WritePlayerNotes(w, game);
 		WriteTextScreen(w, game);
 		WriteSeatAssignments(w, game);
+		WriteSeatPermissions(w, game);
 		WriteCombat5eGame(w, game);
 		WriteCombat5eActors(w, game);
 		WriteFeatures5eActors(w, game);

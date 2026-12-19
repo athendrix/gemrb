@@ -301,6 +301,9 @@ private:
 	// which player seat commands a party member (CommandVerb::AssignSeat): global ID -> seat;
 	// party members without an entry are the host's (single player: all of them)
 	std::map<ieDword, uint8_t> seatAssignments;
+	// what the players' seats may do (CommandVerb::SetPermissions): seat -> SeatPermission bits; only the
+	// seats whose permissions differ from SeatPermission::Default (none: every seat has the defaults)
+	std::map<uint8_t, uint8_t> seatPermissions;
 
 public:
 	std::vector<Actor*> selected;
@@ -621,6 +624,16 @@ public:
 	/** The party members given to other seats than the host's, by global ID (only party members). */
 	const std::map<ieDword, uint8_t>& GetSeatAssignments() const noexcept { return seatAssignments; }
 	void SetSeatAssignments(std::map<ieDword, uint8_t> assignments);
+	/** What seat may do (SeatPermission bits): the host's seat everything, the others the default or what the host set. */
+	uint8_t SeatPermissions(uint8_t seat) const;
+	/** Whether seat may do what permission (one SeatPermission bit) allows. */
+	bool SeatMay(uint8_t seat, uint8_t permission) const { return (SeatPermissions(seat) & permission) == permission; }
+	/** Seat's permissions become bits (within SeatPermission::All); the host's seat keeps everything. */
+	void SetSeatPermissions(uint8_t seat, uint8_t bits);
+	/** The seats whose permissions differ from the defaults, by seat. */
+	const std::map<uint8_t, uint8_t>& GetSeatPermissions() const noexcept { return seatPermissions; }
+	/** Replaces them all (a save's, the client's mirror); entries out of range or equal to the default are dropped. */
+	void SetAllSeatPermissions(const std::map<uint8_t, uint8_t>& permissions);
 	CommandQueue& GetCommandQueue() noexcept { return commands; }
 	const CommandQueue& GetCommandQueue() const noexcept { return commands; }
 	bool IsPaused() const noexcept { return paused; }

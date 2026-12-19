@@ -343,7 +343,7 @@ namespace Valhalla {
 				{
 					uint8_t reason;
 					if (!r.U16(event.index) || !r.U8(reason) || !r.Text(event.text)) return false;
-					if (reason < uint8_t(RejectReason::Malformed) || reason > uint8_t(RejectReason::NoSeat)) return false;
+					if (reason < uint8_t(RejectReason::Malformed) || reason > uint8_t(RejectReason::NotPermitted)) return false;
 					event.reason = RejectReason(reason);
 					break;
 				}
@@ -424,6 +424,18 @@ namespace Valhalla {
 					}
 					if (!r.U8(event.strExtra) || event.strExtra > 100 || !r.Text(event.background, true) || event.background.size() > 64) return false;
 					if (!r.Text(event.text) || event.text.size() > 600) return false;
+					break;
+				}
+			case EventType::Permissions:
+				{
+					// u8 count (1 .. MaxSeats), then each seat's SeatPermission bits; the host's seat has them all
+					uint8_t count = 0;
+					if (!r.U8(count) || count == 0 || count > MaxSeats || !r.Has(count)) return false;
+					event.permissions.resize(count);
+					for (uint8_t& bits : event.permissions) {
+						if (!r.U8(bits) || bits > SeatPermission::All) return false;
+					}
+					if (event.permissions[0] != SeatPermission::All) return false;
 					break;
 				}
 			default:

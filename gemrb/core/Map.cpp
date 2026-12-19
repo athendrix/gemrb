@@ -355,6 +355,18 @@ void Map::MoveToNewArea(const ResRef& newArea, const ieVariable& entrance, unsig
 	}
 }
 
+bool Map::SeatMayTravel(const Actor* actor)
+{
+	const Game* game = core->GetGame();
+	if (!game || !actor || !actor->InParty || !game->GetCommandQueue().seatOwnership) return true;
+	if (game->SeatMay(game->SeatOf(actor), SeatPermission::Travel)) return true;
+	if (LastGoCloser < game->Ticks) {
+		displaymsg->DisplayStringName(u"The host has not allowed this player to move the party to another area.", GUIColors::WHITE, actor);
+		LastGoCloser = game->Ticks + core->Time.round_size;
+	}
+	return false;
+}
+
 void Map::UseExit(Actor* actor, InfoPoint* ip)
 {
 	const Game* game = core->GetGame();
@@ -609,6 +621,8 @@ void Map::UpdateScripts()
 					displaymsg->DisplayConstantString(HCStrings::DialogNoAreaMove, GUIColors::WHITE, actor);
 					continue;
 				}
+				// a session's seat the host did not allow to move the party (fork/CLIENT.md §10b)
+				if (!SeatMayTravel(actor)) continue;
 				// this is needed, otherwise the travel
 				// trigger would be activated anytime
 				// Well, i don't know why is it here, but lets try this
