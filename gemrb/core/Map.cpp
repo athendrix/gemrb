@@ -1809,7 +1809,7 @@ void Map::DeleteActor(size_t idx)
 	if (actor) {
 		actor->Stop(); // just in case
 		Game* game = core->GetGame();
-		// a unique item (5eunique.2da) an actor that goes for good holds comes home (a party member's: LeaveParty)
+		// a unique item (5eunique.2da) an actor that goes for good holds: to a party wielder, else away (a party member: LeaveParty)
 		if (!actor->InParty && game->InStore(actor) < 0) Unique5e::Removed(*game, *actor);
 		//this makes sure that a PC will be demoted to NPC
 		game->LeaveParty(actor);

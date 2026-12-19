@@ -42,6 +42,7 @@
 #include "../../core/Spellbook.h"
 #include "../../core/StateHash.h"
 #include "../../core/Streams/FileStream.h"
+#include "../../core/Strings/StringConversion.h"
 #include "../../core/System/VFS.h"
 #include "../../core/TableMgr.h"
 #include "../../core/TurnBased5e.h"
@@ -2065,7 +2066,8 @@ TEST_F(Eet5eRealDataTest, CampaignsFollowOneAnotherUnderTheMod)
 }
 // The Moonblade (component 110, docs/xan-moonblade.md) with Kulyok's Xan installed: a created "Xander" begins BG1
 // holding the one blade; Kulyok's Xan (O#Xan09, his own Moonblade O#XANMB) joins without one while a party Xan holds
-// it; handed to someone who is not a Xan, a new creation moves it to the companion instead; it stays through the
+// it; handed to someone who is not a Xan, the party keeps it (a new creation goes); handed to Kulyok's Xan, the bond
+// moves to him, and when he leaves Xander takes it up; Kulyok's line @1600 tells of the bond; it stays through the
 // move to SoA (Irenicus's dungeon takes the party's gear). Kulyok's creature files are converted as companions are.
 // Two replicas end alike.
 TEST_F(Eet5eRealDataTest, XanBeginsWithTheMoonblade)
@@ -2134,29 +2136,59 @@ TEST_F(Eet5eRealDataTest, XanBeginsWithTheMoonblade)
 		EXPECT_EQ(genuine(xander), 1);
 		EXPECT_EQ(Unique5e::Generation(*game, *row), 1);
 
-		// handed to someone who is not a Xan, a new one (a script, a mod) moves it to the new holder instead
-		for (int i = 0; i < xander->inventory.GetSlotCount(); ++i) {
-			const CREItem* item = xander->inventory.GetSlotItem(unsigned(i));
-			if (!item || item->ItemResRef != blade) continue;
-			CREItem* moved = xander->inventory.RemoveItem(unsigned(i));
-			ASSERT_NE(moved, nullptr);
-			ASSERT_EQ(cousin->inventory.AddSlotItem(moved, SLOT_ONLYINVENTORY), ASI_SUCCESS);
-			break;
-		}
+		// handed to someone who is not a Xan, the party still carries it (a Xan is in the party): a new copy on
+		// Kulyok's Xan (a script, a mod) goes
+		auto hand = [&blade](Actor* from, Actor* to) {
+			for (int i = 0; i < from->inventory.GetSlotCount(); ++i) {
+				const CREItem* item = from->inventory.GetSlotItem(unsigned(i));
+				if (!item || item->ItemResRef != blade) continue;
+				CREItem* moved = from->inventory.RemoveItem(unsigned(i));
+				return moved && to->inventory.AddSlotItem(moved, SLOT_ONLYINVENTORY) == ASI_SUCCESS;
+			}
+			return false;
+		};
+		ASSERT_TRUE(hand(xander, cousin));
 		ASSERT_EQ(genuine(cousin), 1);
 		auto* created = new CREItem();
 		ASSERT_TRUE(CreateItemCore(created, ResRef("O#XANMB"), 0, 0, 0));
 		ASSERT_EQ(xan->inventory.AddSlotItem(created, SLOT_ONLYINVENTORY), ASI_SUCCESS);
 		Run(server, 2);
-		EXPECT_EQ(genuine(cousin), 0) << "moved";
-		EXPECT_EQ(genuine(xan), 1) << "to the companion, as the one blade";
+		EXPECT_EQ(genuine(cousin), 1) << "kept";
 		EXPECT_EQ(copies(xan, ResRef("O#XANMB")), 0);
-		EXPECT_EQ(Unique5e::Generation(*game, *row), 2);
-		// he leaves (is removed from the game) holding it: it comes home, to the party's Xan
-		Unique5e::Removed(*game, *xan);
+		EXPECT_EQ(Unique5e::Generation(*game, *row), 1);
+		// Kulyok's Xan joins and is handed it (the bond moves to him); he leaves: Xander takes up the bond
+		ASSERT_GE(game->JoinParty(xan, JP_JOIN), 0);
+		ASSERT_TRUE(hand(cousin, xan));
+		Run(server, 2);
+		EXPECT_EQ(genuine(xan), 1);
+		EXPECT_TRUE(xan->spellbook.KnowSpell(ResRef("B5MBLITE"), IE_SPELL_TYPE_INNATE)) << "a wielder in the party: the runes";
+		ASSERT_GE(game->LeaveParty(xan), 0);
+		Run(server, 2);
+		EXPECT_EQ(genuine(xan), 0);
+		EXPECT_EQ(genuine(xander), 1) << "another wielder in the party takes it up";
+		EXPECT_EQ(Unique5e::Generation(*game, *row), 1);
+		// he is removed from the game: nothing of the blade's goes with him
 		map->RemoveActor(xan);
-		delete xan;
-		EXPECT_EQ(genuine(xander), 1);
+		const int npc = game->InStore(xan);
+		if (npc >= 0) game->DelNPC(unsigned(npc), true);
+
+		// Kulyok's line @1600 (O#XANJ): the bond, not the separation-death (component 110)
+		DataStream* dlg = gamedata->GetResourceStream("O#XANJ", IE_DLG_CLASS_ID);
+		ASSERT_NE(dlg, nullptr);
+		std::vector<uint8_t> bytes(dlg->Size());
+		dlg->Read(bytes.data(), bytes.size());
+		delete dlg;
+		ASSERT_GT(bytes.size(), 0x10u);
+		auto u32 = [&bytes](size_t at) { return at + 4 <= bytes.size() ? uint32_t(bytes[at]) | uint32_t(bytes[at + 1]) << 8 | uint32_t(bytes[at + 2]) << 16 | uint32_t(bytes[at + 3]) << 24 : 0u; };
+		int bond = 0;
+		int death = 0;
+		for (uint32_t state = 0; state < u32(0x08); ++state) {
+			const std::string text = MBStringFromString(core->GetString(ieStrRef(u32(u32(0x0c) + state * 16))));
+			if (text.rfind("And another thing I should tell you. A moonblade does not merely choose its wielder; it binds itself to them.", 0) == 0) ++bond;
+			if (text.find("the wielder will die") != std::string::npos) ++death;
+		}
+		EXPECT_EQ(bond, 1) << "the new line";
+		EXPECT_EQ(death, 0) << "the old one is gone";
 
 		// to SoA: it stays with its holder (Irenicus's dungeon takes the party's gear)
 		MoveTo(server, "SoA");
@@ -2164,7 +2196,7 @@ TEST_F(Eet5eRealDataTest, XanBeginsWithTheMoonblade)
 		Run(server, 300);
 		ASSERT_EQ(server.Phase(), SessionPhase::Playing);
 		EXPECT_EQ(genuine(game->FindPC(1)), 1) << "through the move to SoA";
-		EXPECT_EQ(Unique5e::Generation(*game, *row), 2);
+		EXPECT_EQ(Unique5e::Generation(*game, *row), 1);
 		hashes[replica] = server.StateHash();
 	}
 	EXPECT_EQ(hashes[0], hashes[1]);

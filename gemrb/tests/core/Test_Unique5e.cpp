@@ -3,7 +3,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 // Unique items (core/Unique5e.h, fork/5e/README.md "Unique items"): the wielder rule, the scaling, the runes, only
-// ever one (also in areas swapped out), never lost (scripts, death, leaving the party), the players' commands.
+// ever one (also in areas swapped out), never lost (scripts), the bond (away with its wielder and back, two wielders,
+// death and bodies left behind, found before any Xan held it), the players' commands.
 
 // FIXME: remove once fixed, this is excluding non-linux build bots
 #if defined(USE_OPENGL_BACKEND) || (!defined(__APPLE__) && !defined(WIN32))
@@ -240,6 +241,46 @@ protected:
 
 	ieWord Generation() const { return Unique5e::Generation(*game, Row()); }
 
+	// a creature outside the party in map (companion Xan with the wielders' script name, or someone else)
+	static Actor* Creature(Map* map, const Point& at, const char16_t* name, const char* script = "")
+	{
+		Actor* npc = gamedata->GetCreature(ResRef("rabbit"));
+		if (!npc) return nullptr;
+		npc->SetName(String(name), 0);
+		npc->SetScriptName(ieVariable(script));
+		map->AddActor(npc, true);
+		npc->SetPosition(at, true);
+		return npc;
+	}
+
+	static void Gone(Map* map, Actor* npc)
+	{
+		map->RemoveActor(npc);
+		delete npc;
+	}
+
+	// the one item, created for the test on a creature
+	void GiveGenuineTo(Actor* actor, ieWord generation = 1) const
+	{
+		auto* item = new CREItem();
+		ASSERT_TRUE(CreateItemCore(item, Blade, 0, Unique5e::Mark(Row()), generation));
+		game->locals[Unique5e::GenerationVariable(Row())] = generation;
+		ASSERT_EQ(actor->inventory.AddSlotItem(item, SLOT_ONLYINVENTORY), ASI_SUCCESS);
+	}
+
+	// the other area of the demo (not the current one), loaded
+	ResRef OtherArea() const
+	{
+		const Map* current = game->GetCurrentArea();
+		return current && current->GetScriptRef() == ResRef("ar0110") ? ResRef("ar0100") : ResRef("ar0110");
+	}
+
+	void Unload(const ResRef& area) const
+	{
+		const int index = game->FindMap(area);
+		if (index >= 0) game->DelMap(unsigned(index), 1);
+	}
+
 	// the one item, created for the test (as the start does)
 	void GiveGenuine(Actor* actor) const
 	{
@@ -370,11 +411,13 @@ TEST_F(Unique5eTest, CreatedXanStartsWithItOnceAndCompanionsDont)
 	EXPECT_EQ(Count(pc0, Blade) + Count(pc1, Blade), 1) << "only once";
 	EXPECT_EQ(Generation(), 1);
 
-	// the start is a game's: once it existed, a new Xan gets nothing (it can't have been lost)
+	// the start is a game's: once it existed, a Xan in the party gets the one back (it was away), not a new start
 	Clear();
 	game->locals[Unique5e::GenerationVariable(Row())] = 1;
 	Unique5e::Tick(*game);
-	EXPECT_EQ(Count(pc0, Blade), 0);
+	EXPECT_TRUE(HoldsGenuine(pc0));
+	EXPECT_EQ(Generation(), 2);
+	EXPECT_EQ(Count(pc0, Blade) + Count(pc1, Blade), 1);
 }
 
 TEST_F(Unique5eTest, AnotherCopyStaysWithAPartyXan)
@@ -392,71 +435,112 @@ TEST_F(Unique5eTest, AnotherCopyStaysWithAPartyXan)
 	EXPECT_EQ(Generation(), 1);
 }
 
-TEST_F(Unique5eTest, AnotherCopyMovesTheOneOtherwise)
+TEST_F(Unique5eTest, AnotherCopyOnAWielderAwayTakesTheBond)
 {
-	// the protagonist (no Xan) holds it: a copy given to someone moves it there (an alias becomes the item)
-	GiveGenuine(pc0);
-	ASSERT_EQ(pc1->inventory.AddSlotItem(Copy(Alias), SLOT_ONLYINVENTORY), ASI_SUCCESS);
-	Unique5e::Tick(*game);
-	EXPECT_EQ(Count(pc0, Blade), 0) << "the old one went";
-	EXPECT_TRUE(HoldsGenuine(pc1)) << "it moved to whoever was meant to get it";
-	EXPECT_EQ(Count(pc1, Alias), 0);
-	EXPECT_EQ(Generation(), 2);
-
-	// a copy lying in a container goes once the item exists
+	// away with companion Xan (no wielder in the party); Kulyok's Xan appears with his own: the one moves to him
 	Map* map = game->GetCurrentArea();
 	ASSERT_NE(map, nullptr);
+	Actor* bg1Xan = Creature(map, pc0->Pos + Point(40, 0), u"Xan", "xanscript");
+	Actor* soaXan = Creature(map, pc0->Pos + Point(60, 0), u"Xan", "xanscript");
+	ASSERT_TRUE(bg1Xan && soaXan);
+	GiveGenuineTo(bg1Xan);
+	Unique5e::Tick(*game);
+	EXPECT_TRUE(HoldsGenuine(bg1Xan)) << "away with its wielder";
+	ASSERT_EQ(soaXan->inventory.AddSlotItem(Copy(Alias), SLOT_ONLYINVENTORY), ASI_SUCCESS);
+	Unique5e::Tick(*game);
+	EXPECT_EQ(Count(bg1Xan, Blade), 0) << "the old one went";
+	EXPECT_TRUE(HoldsGenuine(soaXan)) << "an alias became the one";
+	EXPECT_EQ(Count(soaXan, Alias), 0);
+	EXPECT_EQ(Generation(), 2);
+
+	// a copy lying in a container goes once the item exists; one picked up by a party without a wielder goes too
 	map->AddItemToLocation(pc0->Pos, Copy(Blade));
+	ASSERT_EQ(pc1->inventory.AddSlotItem(Copy(Blade), SLOT_ONLYINVENTORY), ASI_SUCCESS);
 	Unique5e::Tick(*game);
 	const Container* pile = map->GetPile(pc0->Pos);
 	EXPECT_TRUE(!pile || pile->inventory.CountItems(Blade, false) == 0);
-	EXPECT_EQ(Count(pc0, Blade) + Count(pc1, Blade), 1);
+	EXPECT_EQ(Count(pc0, Blade) + Count(pc1, Blade), 0);
+	EXPECT_TRUE(HoldsGenuine(soaXan));
+	EXPECT_EQ(Generation(), 2);
+	Gone(map, bg1Xan);
+	Gone(map, soaXan);
 }
 
-TEST_F(Unique5eTest, BeforeItExistsACopyIsJustAnItem)
+TEST_F(Unique5eTest, FoundBeforeAnyXanHeldItGoesToXan)
 {
-	// BG1's Moonblade lying in the Nashkel mines, for a party without a Xan
+	// BG1's Moonblade lying in the Nashkel mines: an ordinary item until someone takes it
 	Map* map = game->GetCurrentArea();
 	ASSERT_NE(map, nullptr);
-	map->AddItemToLocation(pc0->Pos + Point(30, 0), Copy(Blade));
+	const Point at = pc0->Pos + Point(30, 0);
+	map->AddItemToLocation(at, Copy(Blade));
 	Unique5e::Tick(*game);
-	const Container* pile = map->GetPile(pc0->Pos + Point(30, 0));
+	Container* pile = map->GetPile(at);
 	ASSERT_NE(pile, nullptr);
 	EXPECT_EQ(pile->inventory.CountItems(Blade, false), 1);
 	EXPECT_EQ(Generation(), 0);
-	// picked up, it becomes the one
-	CREItem* taken = const_cast<Container*>(pile)->RemoveItem(0, 0);
-	ASSERT_EQ(pc1->inventory.AddSlotItem(taken, SLOT_ONLYINVENTORY), ASI_SUCCESS);
+
+	// picked up by a party without a wielder: it goes to companion Xan, imprisoned nearby (bonded to him)
+	Actor* xan = Creature(map, pc0->Pos + Point(50, 0), u"Xan", "xanscript");
+	ASSERT_NE(xan, nullptr);
+	ASSERT_EQ(pc1->inventory.AddSlotItem(pile->RemoveItem(0, 0), SLOT_ONLYINVENTORY), ASI_SUCCESS);
 	Unique5e::Tick(*game);
-	EXPECT_TRUE(HoldsGenuine(pc1));
+	EXPECT_EQ(Count(pc1, Blade), 0) << "it disappears from the pack";
+	EXPECT_TRUE(HoldsGenuine(xan));
+	EXPECT_EQ(Generation(), 1);
+	// he joins: the party carries it now
+	ASSERT_GE(game->JoinParty(xan, JP_JOIN), 0);
+	Unique5e::Tick(*game);
+	EXPECT_TRUE(HoldsGenuine(xan));
+	ASSERT_GE(game->LeaveParty(xan), 0);
+	EXPECT_TRUE(HoldsGenuine(xan)) << "and he takes it when he leaves";
+	map->RemoveActor(xan);
+	const int npc = game->InStore(xan);
+	if (npc >= 0) game->DelNPC(unsigned(npc), true);
+
+	// found with no Xan anywhere: no one holds it, until a wielder joins
+	Clear();
+	map->AddItemToLocation(at, Copy(Blade));
+	pile = map->GetPile(at);
+	ASSERT_NE(pile, nullptr);
+	ASSERT_EQ(pc1->inventory.AddSlotItem(pile->RemoveItem(0, 0), SLOT_ONLYINVENTORY), ASI_SUCCESS);
+	Unique5e::Tick(*game);
+	EXPECT_EQ(Count(pc0, Blade) + Count(pc1, Blade), 0);
+	EXPECT_EQ(Generation(), 1) << "it exists, away";
+	pc1->SetName(u"Xanthe", 0);
+	Unique5e::Tick(*game);
+	EXPECT_TRUE(HoldsGenuine(pc1)) << "returns to a wielder's hand the moment one joins";
+	EXPECT_EQ(Generation(), 2);
+
+	// found by a party with a wielder: to the wielder
+	Clear();
+	pc1->SetName(u"Imoen", 0);
+	MakeXan(pc0);
+	game->locals[Unique5e::GenerationVariable(Row())] = 0;
+	ASSERT_EQ(pc1->inventory.AddSlotItem(Copy(Blade), SLOT_ONLYINVENTORY), ASI_SUCCESS);
+	Unique5e::Tick(*game);
+	EXPECT_TRUE(HoldsGenuine(pc0));
+	EXPECT_EQ(Count(pc1, Blade), 0);
 	EXPECT_EQ(Generation(), 1);
 }
 
 TEST_F(Unique5eTest, AnOutOfDateOneInAnAreaSwappedOutGoesWhenItIsLoaded)
 {
-	// the one lies with a creature of another area (Kulyok's Xan before he joins), which the game swaps out
-	Map* current = game->GetCurrentArea();
-	ASSERT_NE(current, nullptr);
-	const ResRef other = current->GetScriptRef() == ResRef("ar0110") ? ResRef("ar0100") : ResRef("ar0110");
+	// away with companion Xan in another area, which the game swaps out
+	const ResRef other = OtherArea();
 	Map* away = game->GetMap(other, false);
 	ASSERT_NE(away, nullptr);
-	Actor* npc = gamedata->GetCreature(ResRef("rabbit"));
+	Actor* npc = Creature(away, Point(200, 200), u"Xan");
 	ASSERT_NE(npc, nullptr);
-	npc->SetName(u"Xan", 0);
-	away->AddActor(npc, true);
-	auto* item = new CREItem();
-	ASSERT_TRUE(CreateItemCore(item, Blade, 0, Unique5e::Mark(Row()), 1));
-	game->locals[Unique5e::GenerationVariable(Row())] = 1;
-	ASSERT_EQ(npc->inventory.AddSlotItem(item, SLOT_ONLYINVENTORY), ASI_SUCCESS);
+	GiveGenuineTo(npc);
 	Unique5e::Tick(*game);
-	EXPECT_EQ(Count(npc, Blade), 1) << "a living creature outside the party keeps it";
+	EXPECT_EQ(Count(npc, Blade), 1) << "a living wielder outside the party keeps it";
 	const int index = game->FindMap(other);
 	ASSERT_GE(index, 0);
 	ASSERT_EQ(game->DelMap(unsigned(index), 1), 1) << "swapped out to the cache";
 	ASSERT_LT(game->FindMap(other), 0);
 
-	// meanwhile a script gives the party a copy: it becomes the one, the swapped-out one is out of date
-	ASSERT_EQ(pc1->inventory.AddSlotItem(Copy(Blade), SLOT_ONLYINVENTORY), ASI_SUCCESS);
+	// meanwhile a wielder joins the party: it returns to their hand, the swapped-out one is out of date
+	MakeXan(pc1);
 	Unique5e::Tick(*game);
 	EXPECT_TRUE(HoldsGenuine(pc1));
 	EXPECT_EQ(Generation(), 2);
@@ -476,8 +560,7 @@ TEST_F(Unique5eTest, AnOutOfDateOneInAnAreaSwappedOutGoesWhenItIsLoaded)
 	}
 	EXPECT_EQ(there, 0) << "out of date: gone";
 	EXPECT_TRUE(HoldsGenuine(pc1));
-	const int again = game->FindMap(other);
-	if (again >= 0) game->DelMap(unsigned(again), 1);
+	Unload(other);
 }
 
 TEST_F(Unique5eTest, ScriptsCannotTakeDestroyOrDropIt)
@@ -499,44 +582,132 @@ TEST_F(Unique5eTest, ScriptsCannotTakeDestroyOrDropIt)
 	EXPECT_EQ(pc1->inventory.DestroyItem(Blade, 0, 1), 1u);
 }
 
-TEST_F(Unique5eTest, ComesHomeWhenItsHolderLeavesOrDiesOutside)
+TEST_F(Unique5eTest, ItGoesWithItsWielderAndComesBackWithThem)
+{
+	// companion Xan holds it and leaves: it goes with him (the party has no other wielder)
+	pc1->SetName(u"Xan", 0);
+	GiveGenuineTo(pc1);
+	Unique5e::Tick(*game);
+	ASSERT_TRUE(HoldsGenuine(pc1));
+	ASSERT_GE(game->LeaveParty(pc1), 0);
+	Unique5e::Tick(*game);
+	EXPECT_TRUE(HoldsGenuine(pc1)) << "away with its wielder";
+	EXPECT_EQ(Count(pc0, Blade), 0);
+	ASSERT_GE(game->JoinParty(pc1, JP_JOIN), 0);
+	Unique5e::Tick(*game);
+	EXPECT_TRUE(HoldsGenuine(pc1)) << "back with him";
+	EXPECT_EQ(Generation(), 1);
+
+	// carried for him by someone else: it still goes with him
+	Clear();
+	GiveGenuineTo(pc0);
+	ASSERT_GE(game->LeaveParty(pc1), 0);
+	EXPECT_EQ(Count(pc0, Blade), 0);
+	EXPECT_TRUE(HoldsGenuine(pc1));
+	// a wielder joins while it is away: it returns to their hand
+	MakeXan(pc0);
+	Unique5e::Tick(*game);
+	EXPECT_TRUE(HoldsGenuine(pc0));
+	EXPECT_EQ(Count(pc1, Blade), 0);
+	EXPECT_EQ(Generation(), 1) << "moved, not made again";
+	ASSERT_GE(game->JoinParty(pc1, JP_JOIN), 0);
+}
+
+TEST_F(Unique5eTest, TwoWieldersAnotherTakesUpTheBond)
+{
+	// a player's Xan... begins bonded; companion Xan joins without it
+	MakeXan(pc0);
+	pc1->SetName(u"Xan", 0);
+	Unique5e::Tick(*game);
+	ASSERT_TRUE(HoldsGenuine(pc0));
+	EXPECT_EQ(Count(pc1, Blade), 0);
+	// handed to the companion, the bond moves with it; he leaves, and the player's Xan takes it up
+	CREItem* item = pc0->inventory.RemoveItem(unsigned(SlotOf(pc0, Blade)));
+	ASSERT_NE(item, nullptr);
+	ASSERT_EQ(pc1->inventory.AddSlotItem(item, SLOT_ONLYINVENTORY), ASI_SUCCESS);
+	Unique5e::Tick(*game);
+	EXPECT_TRUE(HoldsGenuine(pc1));
+	ASSERT_GE(game->LeaveParty(pc1), 0);
+	EXPECT_TRUE(HoldsGenuine(pc0)) << "another wielder in the party takes up the bond";
+	EXPECT_EQ(Count(pc1, Blade), 0);
+	// the companion rejoins: it stays where it is
+	ASSERT_GE(game->JoinParty(pc1, JP_JOIN), 0);
+	Unique5e::Tick(*game);
+	EXPECT_TRUE(HoldsGenuine(pc0));
+	EXPECT_EQ(Generation(), 1);
+}
+
+TEST_F(Unique5eTest, DeathKeepsItWithTheBodyUntilLeftBehind)
 {
 	MakeXan(pc0);
-	GiveGenuine(pc1);
-	// its holder leaves the party: to the party's Xan
-	ASSERT_GE(game->LeaveParty(pc1), 0);
-	EXPECT_EQ(Count(pc1, Blade), 0);
-	EXPECT_TRUE(HoldsGenuine(pc0));
-	ASSERT_GE(game->JoinParty(pc1, JP_JOIN), 0);
-
-	// given to someone outside the party who then dies: home, now to the protagonist (no Xan in the party)
-	pc0->SetName(u"Gorion's Ward", 0);
-	Clear();
-	Map* map = game->GetCurrentArea();
-	ASSERT_NE(map, nullptr);
-	Actor* npc = gamedata->GetCreature(ResRef("rabbit"));
-	ASSERT_NE(npc, nullptr);
-	map->AddActor(npc, true);
-	npc->SetPosition(pc0->Pos + Point(20, 20), true);
-	GiveGenuine(npc);
+	pc1->SetName(u"Xan", 0);
+	GiveGenuineTo(pc1);
+	// dead in the party: it stays with the body (to be raised), though another wielder lives
+	pc1->SetBaseBit(IE_STATE_ID, STATE_DEAD, true);
 	Unique5e::Tick(*game);
-	EXPECT_EQ(Count(npc, Blade), 1);
+	EXPECT_TRUE(HoldsGenuine(pc1));
+	pc1->SetBaseBit(IE_STATE_ID, STATE_DEAD, false);
+
+	// dead outside the party, where the party is: it stays with the body
+	Clear();
+	const ResRef other = OtherArea();
+	Map* here = game->GetCurrentArea();
+	ASSERT_NE(here, nullptr);
+	Actor* npc = Creature(here, pc0->Pos + Point(20, 20), u"Xan");
+	ASSERT_NE(npc, nullptr);
+	GiveGenuineTo(npc);
+	npc->SetBaseBit(IE_STATE_ID, STATE_DEAD, true);
+	Unique5e::Tick(*game);
+	EXPECT_TRUE(HoldsGenuine(npc));
+	EXPECT_EQ(Count(pc0, Blade), 0);
+	Gone(here, npc);
+
+	// a body in an area the party left: it passes to the party's wielder
+	Clear();
+	Map* away = game->GetMap(other, false);
+	ASSERT_NE(away, nullptr);
+	npc = Creature(away, Point(200, 200), u"Xan");
+	ASSERT_NE(npc, nullptr);
+	GiveGenuineTo(npc);
 	npc->SetBaseBit(IE_STATE_ID, STATE_DEAD, true);
 	Unique5e::Tick(*game);
 	EXPECT_EQ(Count(npc, Blade), 0);
 	EXPECT_TRUE(HoldsGenuine(pc0));
+	EXPECT_EQ(Generation(), 1);
 
-	// someone who goes for good (removed from the game) holding it
+	// with no wielder in the party, it waits with the body; when the body is gone, no one holds it until a wielder joins
 	Clear();
-	npc->SetBaseBit(IE_STATE_ID, STATE_DEAD, false);
-	GiveGenuine(npc);
+	pc0->SetName(u"Gorion's Ward", 0);
+	pc1->SetName(u"Imoen", 0);
+	GiveGenuineTo(npc);
+	Unique5e::Tick(*game);
+	EXPECT_TRUE(HoldsGenuine(npc)) << "waits with the body";
+	Unique5e::Removed(*game, *npc);
+	EXPECT_EQ(Count(npc, Blade), 0);
+	Gone(away, npc);
+	Unique5e::Tick(*game);
+	EXPECT_EQ(Count(pc0, Blade) + Count(pc1, Blade), 0);
+	MakeXan(pc1, u"XANDER");
+	Unique5e::Tick(*game);
+	EXPECT_TRUE(HoldsGenuine(pc1)) << "a wielder joins";
+	EXPECT_EQ(Generation(), 2);
+	Unload(other);
+}
+
+TEST_F(Unique5eTest, RemovedOrLyingAroundItGoesToAWielder)
+{
+	Map* map = game->GetCurrentArea();
+	ASSERT_NE(map, nullptr);
+	// someone who goes for good holding it: to the party's wielder
+	MakeXan(pc0);
+	Actor* npc = Creature(map, pc0->Pos + Point(20, 20), u"Imoen's double");
+	ASSERT_NE(npc, nullptr);
+	GiveGenuineTo(npc);
 	Unique5e::Removed(*game, *npc);
 	EXPECT_EQ(Count(npc, Blade), 0);
 	EXPECT_TRUE(HoldsGenuine(pc0));
-	map->RemoveActor(npc);
-	delete npc;
 
-	// lying on the ground (a seat dropped it some other way): home
+	// lying on the ground (a seat dropped it some other way): to the party's wielder
 	Clear();
 	auto* item = new CREItem();
 	ASSERT_TRUE(CreateItemCore(item, Blade, 0, Unique5e::Mark(Row()), 1));
@@ -544,9 +715,27 @@ TEST_F(Unique5eTest, ComesHomeWhenItsHolderLeavesOrDiesOutside)
 	map->AddItemToLocation(pc1->Pos, item);
 	Unique5e::Tick(*game);
 	EXPECT_TRUE(HoldsGenuine(pc0));
+
+	// with no wielder in the party: away, to companion Xan (by script name) where he is
+	Clear();
+	pc0->SetName(u"Gorion's Ward", 0);
+	Actor* xan = Creature(map, pc0->Pos + Point(40, 0), u"Xan", "xanscript");
+	ASSERT_NE(xan, nullptr);
+	GiveGenuineTo(npc);
+	Unique5e::Removed(*game, *npc);
+	EXPECT_TRUE(HoldsGenuine(xan));
+	// a creature named Xan... with no wielder's script name is not sought out
+	Clear();
+	xan->SetScriptName(ieVariable("someone"));
+	GiveGenuineTo(npc);
+	Unique5e::Removed(*game, *npc);
+	EXPECT_EQ(Count(xan, Blade), 0);
+	EXPECT_EQ(Generation(), 1) << "away, held by no one";
+	Gone(map, npc);
+	Gone(map, xan);
 }
 
-TEST_F(Unique5eTest, HomeMakesRoomInAFullPack)
+TEST_F(Unique5eTest, TakingUpTheBondMakesRoomInAFullPack)
 {
 	MakeXan(pc0);
 	// fill the protagonist's backpack with rubies
@@ -594,15 +783,23 @@ TEST_F(Unique5eTest, RunesWhileThePartyHasIt)
 	pc0->SetBase(IE_LEVEL, 5);
 	Unique5e::Tick(*game);
 	EXPECT_TRUE(pc0->spellbook.KnowSpell(Rune, IE_SPELL_TYPE_INNATE));
-	// the blade leaves the party: gone
-	Clear();
-	game->locals[Unique5e::GenerationVariable(Row())] = 1;
+	// another wielder in the party has them too
+	pc1->SetName(u"Xan", 0);
+	pc1->SetBase(IE_LEVEL, 5);
 	Unique5e::Tick(*game);
+	EXPECT_TRUE(pc1->spellbook.KnowSpell(Rune, IE_SPELL_TYPE_INNATE));
+	// no wielder left in the party: the blade goes away, and the runes with it
+	pc0->SetName(u"Gorion's Ward", 0);
+	pc1->SetName(u"Imoen", 0);
+	Unique5e::Tick(*game);
+	EXPECT_EQ(Count(pc0, Blade), 0);
 	EXPECT_FALSE(pc0->spellbook.KnowSpell(Rune, IE_SPELL_TYPE_INNATE));
+	EXPECT_FALSE(pc1->spellbook.KnowSpell(Rune, IE_SPELL_TYPE_INNATE));
 }
 
 TEST_F(Unique5eTest, PlayersMayPassItButNeverLeaveItAnywhere)
 {
+	MakeXan(pc0);
 	GiveGenuine(pc0);
 	pc1->SetPosition(pc0->Pos + Point(40, 0), true);
 	// picked up (undroppable, but movable), it can't go on the ground
@@ -648,24 +845,34 @@ TEST_F(Unique5eTest, PlayersMayPassItButNeverLeaveItAnywhere)
 
 TEST_F(Unique5eTest, TheSameOnEveryMachine)
 {
-	// the same game state, the same decisions: two runs of a start and a move end alike
-	auto run = [this]() {
+	// the same game state, the same decisions: two runs of a start, a copy, going away and coming back end alike
+	Map* map = game->GetCurrentArea();
+	ASSERT_NE(map, nullptr);
+	Actor* xan = Creature(map, pc0->Pos + Point(40, 0), u"Xan", "xanscript");
+	ASSERT_NE(xan, nullptr);
+	auto run = [this, xan]() {
 		Clear();
 		MakeXan(pc0);
 		Unique5e::Tick(*game);
-		pc0->SetName(u"Gorion's Ward", 0);
-		pc1->inventory.AddSlotItem(Copy(Alias), SLOT_ONLYINVENTORY);
+		xan->inventory.AddSlotItem(Copy(Alias), SLOT_ONLYINVENTORY);
 		Unique5e::Tick(*game);
-		const int slot = SlotOf(pc1, Blade);
-		const CREItem* item = slot >= 0 ? pc1->inventory.GetSlotItem(unsigned(slot)) : nullptr;
-		return std::make_tuple(slot, item ? item->Usages[1] : 0, item ? item->Usages[2] : 0, Generation(), Count(pc0, Blade));
+		pc0->SetName(u"Gorion's Ward", 0);
+		Unique5e::Tick(*game);
+		const int away = Count(xan, Blade);
+		MakeXan(pc0, u"Xanthe");
+		Unique5e::Tick(*game);
+		const int slot = SlotOf(pc0, Blade);
+		const CREItem* item = slot >= 0 ? pc0->inventory.GetSlotItem(unsigned(slot)) : nullptr;
+		return std::make_tuple(slot, item ? item->Usages[1] : 0, item ? item->Usages[2] : 0, Generation(), away, Count(xan, Blade));
 	};
 	const auto first = run();
 	const auto second = run();
 	EXPECT_EQ(first, second);
 	EXPECT_GE(std::get<0>(first), 0);
-	EXPECT_EQ(std::get<3>(first), 2);
-	EXPECT_EQ(std::get<4>(first), 0);
+	EXPECT_EQ(std::get<3>(first), 1);
+	EXPECT_EQ(std::get<4>(first), 1) << "away with companion Xan";
+	EXPECT_EQ(std::get<5>(first), 0) << "back";
+	Gone(map, xan);
 }
 
 }

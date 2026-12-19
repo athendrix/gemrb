@@ -22,8 +22,22 @@
 //     nothing has to edit a saved area.
 // - Never lost: scripts cannot take, destroy or drop it (Protected); players cannot drop it, put it in a container or
 //   a store, or give it to anyone outside the party (MayLeaveInventories, MayGive); it is critical (stores refuse it,
-//   nothing destroys it). When its holder leaves the party, is removed from the game, or dies outside the party, or
-//   when it lies in a container or on the ground, it comes home: to a wielder in the party, else the protagonist.
+//   nothing destroys it).
+// - The bond: the one item belongs with a wielder. The party carries it only while a wielder (alive or dead) is in the
+//   party; whoever holds it there, handing it between wielders moves the bond. Each tick:
+//   - in the party with no wielder in it: it goes away, to a living wielder outside the party (Away: a former party
+//     member, else companion Xan by script name in a loaded area), else no one holds it (the item is gone, the
+//     generation stays). So BG1's blade found before any Xan held it goes to companion Xan;
+//   - with a living creature outside the party: back to a living party wielder when there is one; else it stays when
+//     the holder is a wielder (away with them), or goes away;
+//   - with a dead creature outside the party: it stays with the body until it is left behind (no living party member
+//     on its map, or no map) and a living wielder is in the party, who gets it;
+//   - lying in a container, on the ground or in a store: to a party wielder, else away;
+//   - nowhere in the loaded game though it exists (no one holds it, or it is in an area the game swapped out): when a
+//     living wielder is in the party, it is made again in their backpack, a new generation (the old one is out of
+//     date wherever it turns up).
+//   Leaving the party (LeftParty): a living wielder still in the party takes it from the one leaving; else a wielder
+//   leaving takes it with them. Removed from the game (Removed): to a party wielder, else away.
 // - The start: with START, when the item never existed (generation 0), the first created party member who is a
 //   wielder gets it.
 //
@@ -84,12 +98,19 @@ namespace Unique5e {
 
 	/** Each tick (Game::UpdateScripts): the copies, the start, the runes. Returns how many copies went. */
 	GEM_EXPORT int Tick(Game& game);
-	/** Game::LeaveParty, after the actor left: the one item it holds comes home. */
+	/** Game::LeaveParty, after the actor left: a living wielder still in the party takes up the bond (the one item
+	 * the actor holds goes to them); else, when the actor is a wielder, the one item goes with it from wherever in the
+	 * party it is. */
 	GEM_EXPORT void LeftParty(Game& game, Actor& actor);
-	/** Map::DeleteActor, before an actor that isn't kept is deleted: the one item it holds comes home. */
+	/** Map::DeleteActor, before an actor that isn't kept is deleted: the one item it holds goes to a wielder in the
+	 * party, else away (Away), else no one holds it until a wielder joins. */
 	GEM_EXPORT void Removed(Game& game, Actor& actor);
-	/** Where the item comes home to, leaving from actor (nullptr: anyone): a party wielder, else the protagonist. */
-	GEM_EXPORT Actor* Home(const Game& game, const FifthEditionRules::Unique& unique, const Actor* leaving);
+	/** The party's wielder (not leaving): the first living one in party order, else (unless living) the first dead one. */
+	GEM_EXPORT Actor* PartyWielder(const Game& game, const FifthEditionRules::Unique& unique, const Actor* leaving, bool living);
+	/** Where the one item goes when the party has no wielder (not leaving): a living wielder among the game's NPCs (a
+	 * former party member), else a living creature of a loaded area with one of SCRIPTS (companion Xan); nullptr: no one
+	 * holds it until a wielder joins the party. */
+	GEM_EXPORT Actor* Away(const Game& game, const FifthEditionRules::Unique& unique, const Actor* leaving);
 	/** Puts item into actor's backpack, making room by putting another (droppable) item at its feet; whether it did
 	 * (the item is the caller's again when not). */
 	GEM_EXPORT bool Give(Actor& actor, CREItem* item);

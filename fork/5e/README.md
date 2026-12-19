@@ -597,7 +597,8 @@ the mod repository). Rows: item resrefs (at most 16); bad cells are left out wit
   (scripting names of wielders, any case), `TIERS` (`1,5,9,13,17`: the wielder's levels of +1, +2, ...
   rising), `RUNES` (`SPELL:LEVEL[:USES]|...`: innate abilities a wielder in the party has while the
   party holds the item, from that level, memorised USES times, so recovered by resting; an at-will
-  rune is a `5espells.2da` `REST WILL` row), `PROFICIENT` (1: wielders are proficient with it), `START`
+  rune is a `5espells.2da` `REST WILL` row; with the bond the party holds it only while a wielder is in
+  the party), `PROFICIENT` (1: wielders are proficient with it), `START`
   (1: a created party member who is a wielder begins holding it when it never existed).
 - **Only one exists.** The genuine item carries the row's mark in `Usages[1]` (a 16-bit FNV-1a hash of
   the item resref, never 0) and the item's *generation* in `Usages[2]`; the generation is the game
@@ -611,10 +612,22 @@ the mod repository). Rows: item resrefs (at most 16); bad cells are left out wit
   generation; a new copy anywhere else is destroyed once the item exists (before, it is an ordinary
   item lying somewhere). With `START`, the first created (`MC_EXPORTABLE`) party member who is a
   wielder gets it when the generation is 0.
-- **It comes home**: lying in a container, a pile or a store, or with a dead creature outside the
-  party, or when its holder leaves the party (`Game::LeaveParty`) or is removed from the game
-  (`Map::DeleteActor`), it goes to the first living wielder in the party, else the first party member,
-  into the backpack (a full backpack puts its last droppable, non-critical item at their feet).
+- **The bond**: the item belongs with a wielder, and the party carries it only while a wielder (alive or
+  dead) is in the party. Who holds it in the party is the bond: handing it between wielders moves it, and
+  a non-wielder may carry it for them. Each tick: in the party with no wielder there, it goes *away*: to a
+  living wielder outside the party (`Unique5e::Away`: a former party member among the game's NPCs, else a
+  creature with a `SCRIPTS` name in a loaded area, companion Xan), else no one holds it (the item is gone,
+  the generation stays), so BG1's blade found before any Xan held it goes to companion Xan. With a living
+  creature outside the party it comes back to a living party wielder when there is one, stays when that
+  creature is a wielder (away with them), and goes away otherwise. With a dead creature outside the party
+  it stays with the body until the body is left behind (no living party member on its map, or no map) and
+  a living wielder is in the party. Lying in a container, a pile or a store, it goes to a party wielder,
+  else away. When it exists but is nowhere in the loaded game (no one holds it, or it is in an area the
+  game swapped out) and a living wielder is in the party, it is made again in their backpack, a new
+  generation, so the old one is out of date wherever it turns up. `Game::LeaveParty`: a living wielder
+  still in the party takes it from the one leaving; else a wielder leaving takes it with them, from
+  wherever in the party it is. `Map::DeleteActor` (removed from the game): to a party wielder, else away.
+  Into a backpack it goes as before: a full one puts its last droppable, non-critical item at their feet.
 - **Never lost**: scripts and effects leave it alone (`Inventory::DestroyItem`, `RemoveItem` by name
   as `TakePartyItem`/`TakeCreatureItems`, `DropItemAtLocation`: it stays with its holder); players may
   move it between slots and to party members (`Inventory::UnEquipItem` allows it although it is

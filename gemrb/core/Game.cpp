@@ -508,7 +508,7 @@ int Game::LeaveParty(Actor* actor, bool returnCriticalItems)
 		}
 	}
 	actor->SetBase(IE_EA, EA_NEUTRAL);
-	// a unique item (5eunique.2da) comes home: to a wielder in the party, else the protagonist
+	// a unique item (5eunique.2da): another wielder in the party takes it up, else it goes with a wielder leaving
 	Unique5e::LeftParty(*this, *actor);
 	// bgs also gave away any IE_ITEM_CRITICAL items, but not if the actor was kicked out?!
 	if (returnCriticalItems && core->HasFeature(GFFlags::SELLABLE_CRITS_NO_CONV)) {

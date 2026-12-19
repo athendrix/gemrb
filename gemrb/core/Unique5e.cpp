@@ -208,16 +208,15 @@ namespace Unique5e {
 			delete Take(game, where);
 		}
 
-		// the one item comes home from where it is: it stays when there is no home for it
-		bool ComeHome(Game& game, const FifthEditionRules::Unique& unique, const Found& where)
+		// the one item goes from where it is to actor's backpack; it stays where it was when it can't
+		bool MoveTo(Game& game, const FifthEditionRules::Unique& unique, const Found& where, Actor& to)
 		{
-			Actor* home = Home(game, unique, where.actor);
-			if (!home) return false;
+			if (where.actor == &to && (where.kind == Found::Kind::Party || where.kind == Found::Kind::Creature)) return true;
 			CREItem* item = Take(game, where);
 			if (!item) return false;
-			if (Give(*home, item)) {
-				Log(MESSAGE, "Unique5e", "{} came home to {}", unique.item, fmt::WideToChar { home->GetShortName() });
-				if (core->GetGame() == &game) displaymsg->DisplayMsgCentered(HCStrings::GotItem, FT_ANY, GUIColors::XPCHANGE);
+			if (Give(to, item)) {
+				Log(MESSAGE, "Unique5e", "{} went to {}", unique.item, fmt::WideToChar { to.GetShortName() });
+				if (core->GetGame() == &game && to.InParty) displaymsg->DisplayMsgCentered(HCStrings::GotItem, FT_ANY, GUIColors::XPCHANGE);
 				return true;
 			}
 			// put back where it was (an inventory slot it just left, a container, a hand)
@@ -238,15 +237,42 @@ namespace Unique5e {
 			Map* map = where.actor ? where.actor->GetCurrentArea() : nullptr;
 			if (map) {
 				map->AddItemToLocation(where.actor->Pos, item);
-			} else if (!Give(*home, item)) {
-				// nowhere at all: the protagonist's feet
-				Map* homeMap = home->GetCurrentArea();
-				if (homeMap) {
-					homeMap->AddItemToLocation(home->Pos, item);
-				} else {
-					Log(ERROR, "Unique5e", "{} has nowhere to go", unique.item);
-					delete item;
-				}
+				return false;
+			}
+			if (to.inventory.AddSlotItem(item, SLOT_ONLYINVENTORY) == ASI_SUCCESS) return true;
+			Map* toMap = to.GetCurrentArea();
+			if (toMap) {
+				// nowhere at all: at the feet of whoever it went to
+				toMap->AddItemToLocation(to.Pos, item);
+			} else {
+				Log(ERROR, "Unique5e", "{} has nowhere to go", unique.item);
+				delete item;
+			}
+			return false;
+		}
+
+		// away with no one to hold it (its wielder is gone): it is no item anywhere until a wielder joins the party,
+		// when it is made again (Settle)
+		void PutAway(Game& game, const FifthEditionRules::Unique& unique, const Found& where)
+		{
+			Destroy(game, where);
+			Log(MESSAGE, "Unique5e", "{} is away: no wielder holds it", unique.item);
+		}
+
+		// the one item goes away from the party: to a wielder outside it (Away), else nowhere (PutAway)
+		void SendAway(Game& game, const FifthEditionRules::Unique& unique, const Found& where)
+		{
+			Actor* away = Away(game, unique, where.actor);
+			if (!away || !MoveTo(game, unique, where, *away)) PutAway(game, unique, where);
+		}
+
+		// whether a living party member is on the map (a dead holder there is not left behind)
+		bool PartyOn(const Game& game, const Map* map)
+		{
+			if (!map) return false;
+			for (int i = 0; i < game.GetPartySize(false); ++i) {
+				const Actor* pc = game.GetPC(size_t(i), false);
+				if (pc && !Dead(*pc) && pc->GetCurrentArea() == map) return true;
 			}
 			return false;
 		}
@@ -328,6 +354,8 @@ namespace Unique5e {
 			int gone = 0;
 			ieWord generation = Generation(game, unique);
 			std::vector<Found> found = Collect(game, [&unique](const ResRef& item) { return unique.Matches(item); });
+			// the party carries it only while a wielder is in the party (alive or dead)
+			const bool partyWielder = PartyWielder(game, unique, nullptr, false) != nullptr;
 
 			// the one item (the first, should there be more), out-of-date ones, new copies
 			const Found* genuine = nullptr;
@@ -348,13 +376,18 @@ namespace Unique5e {
 					copies.push_back(&where);
 				}
 			}
+			auto inParty = [](const Found* where) { return where && (where->kind == Found::Kind::Party || where->kind == Found::Kind::Hand); };
 
-			// a copy on a creature: the one item moves to it, unless a party wielder (or this creature) holds it
+			// a copy on a creature: the one item moves to it, unless the party has it and a wielder (or this creature
+			// holds it, or the party, with no wielder, can't carry it)
+			bool foundNow = false; // the one item was just found in the party (it never existed before)
+			bool converted = false;
 			for (const Found* where : copies) {
 				if (where->kind != Found::Kind::Party && where->kind != Found::Kind::Creature) continue;
-				const bool kept = genuine && genuine->actor &&
-					(genuine->actor == where->actor || (genuine->kind == Found::Kind::Party && IsWielder(*genuine->actor, unique)));
-				if (kept || generation == 0xffff) {
+				const bool kept = genuine &&
+					(genuine->actor == where->actor || (inParty(genuine) && partyWielder) ||
+					 (where->kind == Found::Kind::Party && !partyWielder));
+				if (kept || generation == 0xffff || (generation != 0 && where->kind == Found::Kind::Party && !partyWielder)) {
 					Destroy(game, *where);
 					++gone;
 					continue;
@@ -364,6 +397,8 @@ namespace Unique5e {
 					++gone;
 				}
 				if (!Convert(game, unique, *where, ieWord(generation + 1))) continue;
+				foundNow = generation == 0 && where->kind == Found::Kind::Party;
+				converted = true;
 				++generation;
 				Log(MESSAGE, "Unique5e", "{} now with {} (generation {})", unique.item, fmt::WideToChar { where->actor->GetShortName() }, generation);
 				genuine = where;
@@ -376,11 +411,64 @@ namespace Unique5e {
 				++gone;
 			}
 
-			// lying in a container or on the ground, a store, or with someone dead outside the party: it comes home
-			if (genuine && genuine->item) {
-				const bool away = genuine->kind == Found::Kind::Container || genuine->kind == Found::Kind::Store ||
-					(genuine->kind == Found::Kind::Creature && Dead(*genuine->actor));
-				if (away && ComeHome(game, unique, *genuine)) genuine = nullptr;
+			// a copy that became the one is a new item (perhaps not in the copy's slot): look again
+			if (converted) {
+				found = Collect(game, [&unique](const ResRef& item) { return item == unique.item; });
+				genuine = nullptr;
+				for (const Found& where : found) {
+					if (Marked(where.copy, unique) && where.copy.Usages[2] == generation) {
+						genuine = &where;
+						break;
+					}
+				}
+			}
+
+			// the bond: where the one item belongs
+			if (genuine) {
+				Actor* wielder = PartyWielder(game, unique, nullptr, false);
+				Actor* living = PartyWielder(game, unique, nullptr, true);
+				if (inParty(genuine)) {
+					if (!partyWielder) {
+						// no wielder in the party: away, with a wielder outside it (BG1's blade found before any Xan
+						// held it goes to companion Xan), else held by no one
+						SendAway(game, unique, *genuine);
+					} else if (foundNow && genuine->actor && !IsWielder(*genuine->actor, unique)) {
+						// found: to the party's wielder (a living one first)
+						MoveTo(game, unique, *genuine, living ? *living : *wielder);
+					}
+				} else if (genuine->kind == Found::Kind::Creature) {
+					Actor* holder = genuine->actor;
+					if (Dead(*holder)) {
+						// with the body until raised; left behind (no living party member on its map), to a wielder
+						// in the party, else it waits with the body
+						if (living && !PartyOn(game, holder->GetCurrentArea())) MoveTo(game, unique, *genuine, *living);
+					} else if (living) {
+						// a wielder in the party: back to their hand
+						MoveTo(game, unique, *genuine, *living);
+					} else if (!IsWielder(*holder, unique)) {
+						// (not a wielder: to the party's wielder, the body of one, else away)
+						if (!wielder || !MoveTo(game, unique, *genuine, *wielder)) SendAway(game, unique, *genuine);
+					}
+					// else: away with its wielder
+				} else {
+					// lying in a container, on the ground, in a store
+					if (wielder) {
+						MoveTo(game, unique, *genuine, *wielder);
+					} else {
+						SendAway(game, unique, *genuine);
+					}
+				}
+			} else if (Actor* wielder = generation != 0 && generation != 0xffff ? PartyWielder(game, unique, nullptr, true) : nullptr) {
+				// held by no one (its wielder gone), or left in a place the game swapped out: a wielder joined, and it
+				// returns to their hand (anything left elsewhere is out of date)
+				CREItem* item = Create(unique, ieWord(generation + 1));
+				if (item && Give(*wielder, item)) {
+					++generation;
+					SetGeneration(game, unique, generation);
+					Log(MESSAGE, "Unique5e", "{} returned to {} (generation {})", unique.item, fmt::WideToChar { wielder->GetShortName() }, generation);
+				} else {
+					delete item;
+				}
 			}
 
 			// the start: a created party member who is a wielder gets it when it never existed
@@ -401,7 +489,8 @@ namespace Unique5e {
 				}
 			}
 
-			// the runes: every wielder in the party, while the party has it (an inventory, a seat's hand)
+			// the runes: every wielder in the party, while the party has it (an inventory, a seat's hand), which it
+			// does only while a wielder is in the party
 			if (!unique.runes.empty()) {
 				bool partyHas = false;
 				for (int i = 0; i < game.GetPartySize(false) && !partyHas; ++i) {
@@ -419,26 +508,22 @@ namespace Unique5e {
 			return gone;
 		}
 
-		// the one items the actor holds come home (when there is a home)
-		void ComeHomeFrom(Game& game, Actor& actor, bool dropElse)
+		// the one item an actor holds, as Found (Kind::Creature: the actor is out of the party)
+		std::vector<Found> HeldBy(Actor& actor, const FifthEditionRules::Unique& unique)
 		{
-			for (const auto& unique : Rules().uniques) {
-				for (int slot = 0; slot < actor.inventory.GetSlotCount(); ++slot) {
-					CREItem* item = actor.inventory.GetSlotItem(ieDword(slot));
-					if (!item || item->ItemResRef != unique.item || !IsGenuine(*item)) continue;
-					Found where;
-					where.kind = Found::Kind::Creature;
-					where.actor = &actor;
-					where.item = item;
-					where.copy = *item;
-					where.slot = slot;
-					if (ComeHome(game, unique, where) || !dropElse) continue;
-					// the actor goes for good and there is no home: at its feet, to come home later
-					Map* map = actor.GetCurrentArea();
-					CREItem* left = map ? Take(game, where) : nullptr;
-					if (left) map->AddItemToLocation(actor.Pos, left);
-				}
+			std::vector<Found> held;
+			for (int slot = 0; slot < actor.inventory.GetSlotCount(); ++slot) {
+				CREItem* item = actor.inventory.GetSlotItem(ieDword(slot));
+				if (!item || item->ItemResRef != unique.item || !IsGenuine(*item)) continue;
+				Found where;
+				where.kind = Found::Kind::Creature;
+				where.actor = &actor;
+				where.item = item;
+				where.copy = *item;
+				where.slot = slot;
+				held.push_back(where);
 			}
+			return held;
 		}
 	}
 
@@ -556,25 +641,66 @@ namespace Unique5e {
 
 	void LeftParty(Game& game, Actor& actor)
 	{
-		if (Rules().uniques.empty()) return;
-		ComeHomeFrom(game, actor, false);
+		for (const auto& unique : Rules().uniques) {
+			if (Actor* wielder = PartyWielder(game, unique, nullptr, true)) {
+				// another (living) wielder in the party takes up the bond
+				for (const Found& where : HeldBy(actor, unique)) {
+					MoveTo(game, unique, where, *wielder);
+				}
+				continue;
+			}
+			if (!IsWielder(actor, unique)) continue; // (the party can't carry it: the next tick sends it away)
+			// the last wielder leaves: the blade goes with them, from wherever in the party it is
+			std::vector<Found> found = Collect(game, [&unique](const ResRef& item) { return item == unique.item; });
+			for (const Found& where : found) {
+				if ((where.kind != Found::Kind::Party && where.kind != Found::Kind::Hand) || !IsGenuine(where.copy)) continue;
+				MoveTo(game, unique, where, actor);
+			}
+		}
 	}
 
 	void Removed(Game& game, Actor& actor)
 	{
-		if (Rules().uniques.empty()) return;
-		ComeHomeFrom(game, actor, true);
+		for (const auto& unique : Rules().uniques) {
+			for (const Found& where : HeldBy(actor, unique)) {
+				Actor* wielder = PartyWielder(game, unique, &actor, false);
+				if (wielder && MoveTo(game, unique, where, *wielder)) continue;
+				// gone for good: away, with another wielder outside the party, else held by no one
+				SendAway(game, unique, where);
+			}
+		}
 	}
 
-	Actor* Home(const Game& game, const FifthEditionRules::Unique& unique, const Actor* leaving)
+	Actor* PartyWielder(const Game& game, const FifthEditionRules::Unique& unique, const Actor* leaving, bool living)
 	{
-		for (int i = 0; i < game.GetPartySize(false); ++i) {
-			Actor* pc = game.GetPC(size_t(i), false);
-			if (pc && pc != leaving && !Dead(*pc) && IsWielder(*pc, unique)) return pc;
+		// a living one first, then a dead one (the body carries it)
+		for (bool alive : { true, false }) {
+			if (!alive && living) break;
+			for (int i = 0; i < game.GetPartySize(false); ++i) {
+				Actor* pc = game.GetPC(size_t(i), false);
+				if (pc && pc != leaving && Dead(*pc) != alive && IsWielder(*pc, unique)) return pc;
+			}
 		}
-		for (int i = 0; i < game.GetPartySize(false); ++i) {
-			Actor* pc = game.GetPC(size_t(i), false);
-			if (pc && pc != leaving) return pc;
+		return nullptr;
+	}
+
+	Actor* Away(const Game& game, const FifthEditionRules::Unique& unique, const Actor* leaving)
+	{
+		// someone who was in the party (the game's NPCs), then companion Xan (by script name) in a loaded area
+		for (int i = 0; i < game.GetNPCCount(); ++i) {
+			Actor* npc = game.GetNPC(unsigned(i));
+			if (npc && npc != leaving && !npc->InParty && !Dead(*npc) && IsWielder(*npc, unique)) return npc;
+		}
+		if (unique.scripts.empty()) return nullptr;
+		for (size_t m = 0; m < game.GetLoadedMapCount(); ++m) {
+			const Map* map = game.GetMap(unsigned(m));
+			if (!map) continue;
+			for (Actor* actor : map->GetAllActors()) {
+				if (actor == leaving || actor->InParty || game.InStore(actor) >= 0 || Dead(*actor)) continue;
+				std::string script = actor->GetScriptName().c_str();
+				std::transform(script.begin(), script.end(), script.begin(), [](unsigned char c) { return char(std::toupper(c)); });
+				if (std::find(unique.scripts.begin(), unique.scripts.end(), script) != unique.scripts.end()) return actor;
+			}
 		}
 		return nullptr;
 	}
