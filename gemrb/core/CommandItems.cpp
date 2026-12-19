@@ -21,6 +21,7 @@
 #include "Store.h"
 #include "TableMgr.h"
 #include "TileMap.h"
+#include "Unique5e.h"
 
 #include "Audio/Playback.h"
 #include "Logging/Logging.h"
@@ -341,6 +342,9 @@ namespace CommandDetail {
 							}
 							return res;
 						}
+						// a unique item (5eunique.2da) is never sold or put in a bag
+						const CREItem* selling = ValidGUISlot(slot) ? actor->inventory.GetSlotItem(core->QuerySlot(slot)) : nullptr;
+						if (selling && !Unique5e::MayLeaveInventories(*selling)) return ASI_FAILED;
 						//this is removeitem, because the item leaves our inventory
 						CREItem* si = ValidGUISlot(slot) ? actor->inventory.RemoveItem(core->QuerySlot(slot)) : nullptr;
 						if (!si) return ASI_FAILED;
@@ -419,6 +423,11 @@ namespace CommandDetail {
 		int slot = cmd.ints[0];
 
 		if (slot == -2) {
+			// a unique item (5eunique.2da) never goes on the ground
+			if (!Unique5e::MayLeaveInventories(*held)) {
+				Feedback(game, cmd, HCStrings::CantDropItem);
+				return ASI_FAILED;
+			}
 			Container* pile = PileAt(actor);
 			if (!pile) return ASI_FAILED;
 			ResRef itemRef = held->ItemResRef;
@@ -431,6 +440,12 @@ namespace CommandDetail {
 			}
 			applied = true;
 			return res;
+		}
+
+		// a unique item (5eunique.2da) only goes to party members
+		if (!Unique5e::MayGive(*held, *actor)) {
+			Feedback(game, cmd, HCStrings::CantDropItem);
+			return ASI_FAILED;
 		}
 
 		int slotType;
@@ -600,7 +615,10 @@ namespace CommandDetail {
 			}
 		} else { //put stuff in container, simple!
 			if (!ValidGUISlot(slot)) return 0;
-			res = core->CanMoveItem(actor->inventory.GetSlotItem(core->QuerySlot(slot)));
+			const CREItem* put = actor->inventory.GetSlotItem(core->QuerySlot(slot));
+			// a unique item (5eunique.2da) never goes into a container
+			if (!put || !Unique5e::MayLeaveInventories(*put)) return 0;
+			res = core->CanMoveItem(put);
 			if (!res) { //cannot move
 				Log(MESSAGE, "Command", "Cannot move item, it is undroppable!");
 				return 0;

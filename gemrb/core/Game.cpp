@@ -26,6 +26,7 @@
 #include "ScriptEngine.h"
 #include "Spell.h"
 #include "TableMgr.h"
+#include "Unique5e.h"
 
 #include "GUI/GameControl.h"
 #include "GameScript/GSUtils.h"
@@ -507,13 +508,17 @@ int Game::LeaveParty(Actor* actor, bool returnCriticalItems)
 		}
 	}
 	actor->SetBase(IE_EA, EA_NEUTRAL);
+	// a unique item (5eunique.2da) comes home: to a wielder in the party, else the protagonist
+	Unique5e::LeftParty(*this, *actor);
 	// bgs also gave away any IE_ITEM_CRITICAL items, but not if the actor was kicked out?!
 	if (returnCriticalItems && core->HasFeature(GFFlags::SELLABLE_CRITS_NO_CONV)) {
+		// (an item scripts may not move, a unique item that found no home, stays: the search goes past it)
+		unsigned int kept = 0;
 		slot = actor->inventory.FindItem("", IE_INV_ITEM_CRITICAL);
 		while (slot != -1) {
 			const CREItem* si = actor->inventory.GetSlotItem(slot);
-			MoveItemCore(actor, PCs[0], si->ItemResRef, 0, 0);
-			slot = actor->inventory.FindItem("", IE_INV_ITEM_CRITICAL);
+			if (MoveItemCore(actor, PCs[0], si->ItemResRef, 0, 0) == MIC::NoItem) ++kept;
+			slot = actor->inventory.FindItem("", IE_INV_ITEM_CRITICAL, kept);
 		}
 	}
 	AddTrigger(TriggerEntry(trigger_leaves, actor->GetGlobalID()));
@@ -1807,6 +1812,8 @@ void Game::UpdateScripts()
 	for (size_t idx = 0; idx < Maps.size(); idx++) {
 		Maps[idx]->UpdateScripts();
 	}
+	// unique items (5eunique.2da) and Transmuter's Stones: copies, out-of-date ones, the start, runes
+	Unique5e::Tick(*this);
 	if (Map* shown = GetCurrentArea()) {
 		if (!paused) shown->UpdateShownArea();
 	}

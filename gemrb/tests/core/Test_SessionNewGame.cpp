@@ -23,6 +23,7 @@
 #include "../../core/Determinism.h"
 #include "../../core/Game.h"
 #include "../../core/GameData.h"
+#include "../../core/GameScript/GSUtils.h"
 #include "../../core/GameScript/GameScript.h"
 #include "../../core/Geometry.h"
 #include "../../core/Interface.h"
@@ -44,6 +45,7 @@
 #include "../../core/System/VFS.h"
 #include "../../core/TableMgr.h"
 #include "../../core/TurnBased5e.h"
+#include "../../core/Unique5e.h"
 #include "../../core/WorldMap.h"
 #include "../../sim/ValhallaServer.h"
 
@@ -1531,7 +1533,8 @@ public:
 	}
 
 	/** A two-seat new game of the campaign (NewGame's number), started; the server's game. */
-	static Game* StartCampaign(Server& server, int number, Valhalla::SessionCampaign expected, const ResRef& row, const char* second = "FIGHTER")
+	static Game* StartCampaign(Server& server, int number, Valhalla::SessionCampaign expected, const ResRef& row, const char* second = "FIGHTER",
+				   const char* name = "Gorion's Ward")
 	{
 		StartLobby(server, 2);
 		Command cmd(CommandVerb::NewGame);
@@ -1542,7 +1545,7 @@ public:
 		EXPECT_EQ(server.Campaign(), expected);
 		EXPECT_EQ(core->SelectedCampaign(), row);
 		const SessionCharGen::Roll roll0 = RollFor(server, 0, "HUMAN", "MAGE");
-		EXPECT_EQ(Send(server, 0, { Character(Describe("HUMAN", "MAGE", 0x22, roll0, false, "Gorion's Ward")) }).accepted, 1u);
+		EXPECT_EQ(Send(server, 0, { Character(Describe("HUMAN", "MAGE", 0x22, roll0, false, name)) }).accepted, 1u);
 		server.SimTick();
 		const SessionCharGen::Roll roll1 = RollFor(server, 1, "DWARF", second);
 		EXPECT_EQ(Send(server, 1, { Character(Describe("DWARF", second, 0x12, roll1, false, "Kagain's Cousin")) }).accepted, 1u);
@@ -2060,6 +2063,113 @@ TEST_F(Eet5eRealDataTest, CampaignsFollowOneAnotherUnderTheMod)
 	}
 	EXPECT_EQ(hashes[0], hashes[1]);
 }
+// The Moonblade (component 110, docs/xan-moonblade.md) with Kulyok's Xan installed: a created "Xander" begins BG1
+// holding the one blade; Kulyok's Xan (O#Xan09, his own Moonblade O#XANMB) joins without one while a party Xan holds
+// it; handed to someone who is not a Xan, a new creation moves it to the companion instead; it stays through the
+// move to SoA (Irenicus's dungeon takes the party's gear). Kulyok's creature files are converted as companions are.
+// Two replicas end alike.
+TEST_F(Eet5eRealDataTest, XanBeginsWithTheMoonblade)
+{
+	if (!gamedata->Exists("O#XAN09", IE_CRE_CLASS_ID, true)) {
+		GTEST_SKIP() << "Kulyok's Xan NPC mod is not installed (reinstall-eet.sh with XAN=1)";
+	}
+	// Xan's creature files: 5e companions (component 30): BG1's at level 2 and Kulyok's at 9 (now 8), THAC0 from the
+	// proficiency bonus, the flat saves
+	const Numbers bg1 = Creature("XAN_");
+	EXPECT_EQ(bg1[2], 18);
+	EXPECT_EQ(bg1[7], 14);
+	const Numbers soa = Creature("O#XAN09");
+	EXPECT_EQ(soa[0], 18);
+	EXPECT_EQ(soa[2], 17);
+	EXPECT_EQ(soa[7], 14);
+	const Numbers tob = Creature("O#XAN25");
+	EXPECT_EQ(tob[0], 34);
+	EXPECT_EQ(tob[7], 14);
+
+	const ResRef blade("SW1H13");
+	auto genuine = [&blade](const Actor* actor) {
+		int count = 0;
+		for (int i = 0; actor && i < actor->inventory.GetSlotCount(); ++i) {
+			const CREItem* item = actor->inventory.GetSlotItem(unsigned(i));
+			if (item && item->ItemResRef == blade && Unique5e::IsGenuine(*item)) ++count;
+		}
+		return count;
+	};
+	auto copies = [](const Actor* actor, const ResRef& resref) { return actor ? actor->inventory.CountItems(resref, false) : 0; };
+
+	uint64_t hashes[2] = {};
+	for (int replica = 0; replica < 2; ++replica) {
+		Server server;
+		Game* game = StartCampaign(server, 2, Valhalla::SessionCampaign::BaldursGate, ResRef("BG1"), "FIGHTER", "Xander");
+		ASSERT_NE(game, nullptr);
+		const auto* row = FifthEditionRules::Active().GetUnique(blade);
+		ASSERT_NE(row, nullptr) << "5eunique.2da (component 110)";
+		EXPECT_TRUE(row->Matches(ResRef("O#XANMB")));
+		Run(server, 30);
+		Actor* xander = game->FindPC(1);
+		Actor* cousin = game->FindPC(2);
+		ASSERT_NE(xander, nullptr);
+		ASSERT_NE(cousin, nullptr);
+		EXPECT_EQ(genuine(xander), 1) << "a created Xan begins holding it";
+		EXPECT_EQ(copies(cousin, blade), 0);
+		EXPECT_EQ(Unique5e::Generation(*game, *row), 1);
+		// only its wielders may use it; its bonus is the wielder's (+1 at level 1: the item itself is +0 now)
+		EXPECT_FALSE(Unique5e::WieldRefused(*xander, blade));
+		EXPECT_TRUE(Unique5e::WieldRefused(*cousin, blade));
+		EXPECT_EQ(row->TierAt(int(xander->GetXPLevel(true))), 1);
+		// the rune of level 1
+		EXPECT_TRUE(xander->spellbook.KnowSpell(ResRef("B5MBLITE"), IE_SPELL_TYPE_INNATE));
+
+		// Kulyok's Xan comes with his own: it goes, a party Xan holds the one
+		Map* map = game->GetCurrentArea();
+		ASSERT_NE(map, nullptr);
+		Actor* xan = gamedata->GetCreature(ResRef("O#XAN09"));
+		ASSERT_NE(xan, nullptr);
+		map->AddActor(xan, true);
+		xan->SetPosition(xander->Pos + Point(30, 0), true);
+		ASSERT_EQ(copies(xan, ResRef("O#XANMB")), 1);
+		Run(server, 2);
+		EXPECT_EQ(copies(xan, ResRef("O#XANMB")), 0) << "companion Xan joins without one";
+		EXPECT_EQ(copies(xan, blade), 0);
+		EXPECT_EQ(genuine(xander), 1);
+		EXPECT_EQ(Unique5e::Generation(*game, *row), 1);
+
+		// handed to someone who is not a Xan, a new one (a script, a mod) moves it to the new holder instead
+		for (int i = 0; i < xander->inventory.GetSlotCount(); ++i) {
+			const CREItem* item = xander->inventory.GetSlotItem(unsigned(i));
+			if (!item || item->ItemResRef != blade) continue;
+			CREItem* moved = xander->inventory.RemoveItem(unsigned(i));
+			ASSERT_NE(moved, nullptr);
+			ASSERT_EQ(cousin->inventory.AddSlotItem(moved, SLOT_ONLYINVENTORY), ASI_SUCCESS);
+			break;
+		}
+		ASSERT_EQ(genuine(cousin), 1);
+		auto* created = new CREItem();
+		ASSERT_TRUE(CreateItemCore(created, ResRef("O#XANMB"), 0, 0, 0));
+		ASSERT_EQ(xan->inventory.AddSlotItem(created, SLOT_ONLYINVENTORY), ASI_SUCCESS);
+		Run(server, 2);
+		EXPECT_EQ(genuine(cousin), 0) << "moved";
+		EXPECT_EQ(genuine(xan), 1) << "to the companion, as the one blade";
+		EXPECT_EQ(copies(xan, ResRef("O#XANMB")), 0);
+		EXPECT_EQ(Unique5e::Generation(*game, *row), 2);
+		// he leaves (is removed from the game) holding it: it comes home, to the party's Xan
+		Unique5e::Removed(*game, *xan);
+		map->RemoveActor(xan);
+		delete xan;
+		EXPECT_EQ(genuine(xander), 1);
+
+		// to SoA: it stays with its holder (Irenicus's dungeon takes the party's gear)
+		MoveTo(server, "SoA");
+		EXPECT_EQ(game->CurrentCampaign, ResRef("SOA"));
+		Run(server, 300);
+		ASSERT_EQ(server.Phase(), SessionPhase::Playing);
+		EXPECT_EQ(genuine(game->FindPC(1)), 1) << "through the move to SoA";
+		EXPECT_EQ(Unique5e::Generation(*game, *row), 2);
+		hashes[replica] = server.StateHash();
+	}
+	EXPECT_EQ(hashes[0], hashes[1]);
+}
+
 // The turn-based mode (core/TurnBased5e.h, rules-spec 7a.6) in a real fight: the host switches it on in Candlekeep,
 // a gibberling comes, the fight goes in turns, each seat plays its own character's turns (attacks and ends them with
 // EndTurn5e; the other seat's End Turn is refused), saving in the fight is refused as BG does with enemies near while

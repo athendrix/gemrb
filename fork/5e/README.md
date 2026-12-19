@@ -579,7 +579,55 @@ are unchanged.
   The tag is a function of the character alone, so it is the same on every machine; the counters are
   saved with the creature, kept by equipping and by giving (the same `CREItem`), hashed and in the
   sidecar's `HAND` chunk, and `Interface::SanitizeItem` leaves the counters of a stone row's item alone
-  (`FifthEditionRules::IsStoneItem`).
+  (`FifthEditionRules::KeepsCharges`). Each stone made is a new *generation* of its maker's (the game
+  global `B5ST<maker hash>`, `StoneGeneration`; the first stone's tag is the maker hash, later ones a
+  hash of the maker and the generation, `StoneTagFor`/`StoneTagNow`): once a round
+  (`Features5e::SettleStones`, from `Unique5e::Tick`) the out-of-date tags of the party's and the
+  NPCs' makers (the last 256 generations) are destroyed wherever the loaded game keeps items, so a
+  stone left in an area or store kept in the saved game goes the moment that area or store is loaded
+  again (unloaded areas are never opened or rewritten for this).
+
+### Unique items (`5eunique.2da`)
+
+`core/Unique5e.cpp`; the mod's component 110 writes the table (the Moonblade, docs/xan-moonblade.md in
+the mod repository). Rows: item resrefs (at most 16); bad cells are left out with a warning.
+
+- **Columns**: `ALIASES` (`A|B`: other items that are copies of this one, such as a mod's own version),
+  `NAMES` (`XAN|...`: wielders are characters whose name starts with one, any case), `SCRIPTS`
+  (scripting names of wielders, any case), `TIERS` (`1,5,9,13,17`: the wielder's levels of +1, +2, ...
+  rising), `RUNES` (`SPELL:LEVEL[:USES]|...`: innate abilities a wielder in the party has while the
+  party holds the item, from that level, memorised USES times, so recovered by resting; an at-will
+  rune is a `5espells.2da` `REST WILL` row), `PROFICIENT` (1: wielders are proficient with it), `START`
+  (1: a created party member who is a wielder begins holding it when it never existed).
+- **Only one exists.** The genuine item carries the row's mark in `Usages[1]` (a 16-bit FNV-1a hash of
+  the item resref, never 0) and the item's *generation* in `Usages[2]`; the generation is the game
+  global `B5UQ<item>` (0: it never existed). Each tick (`Unique5e::Tick`, from `Game::UpdateScripts`;
+  nothing happens without the table) the engine collects every copy and alias in the loaded game in a
+  fixed order (party, seats' hands, the game's NPCs, the loaded areas' creatures, containers and piles,
+  the loaded stores by name) and: destroys out-of-date ones (an older generation: an area or store kept
+  in the saved game is cleaned the moment it loads); a new copy on a creature (a script's `CreateItem`,
+  a mod's item) is destroyed when the genuine is with that creature or with a wielder in the party,
+  else the genuine is destroyed and the copy becomes it in place (same slot, still equipped), a new
+  generation; a new copy anywhere else is destroyed once the item exists (before, it is an ordinary
+  item lying somewhere). With `START`, the first created (`MC_EXPORTABLE`) party member who is a
+  wielder gets it when the generation is 0.
+- **It comes home**: lying in a container, a pile or a store, or with a dead creature outside the
+  party, or when its holder leaves the party (`Game::LeaveParty`) or is removed from the game
+  (`Map::DeleteActor`), it goes to the first living wielder in the party, else the first party member,
+  into the backpack (a full backpack puts its last droppable, non-critical item at their feet).
+- **Never lost**: scripts and effects leave it alone (`Inventory::DestroyItem`, `RemoveItem` by name
+  as `TakePartyItem`/`TakeCreatureItems`, `DropItemAtLocation`: it stays with its holder); players may
+  move it between slots and to party members (`Inventory::UnEquipItem` allows it although it is
+  undroppable), never onto the ground, into a container, a bag or a store (`DropItem`, `ContainerItem`,
+  `StoreItem`'s sell); the inventory command never destroys it or changes more than its identified and
+  selected flags, and a peer's such command is refused (`CheckPeerCommand`).
+- **Wielders only**: `Actor::Unusable` refuses it to anyone else. Attacking with it (`GetCombatDetails`)
+  adds the tier at the wielder's character level (`ProficiencyLevel`) to hit and damage, and the
+  weapon's enchantment for what it can hurt is the tier when higher (`Unique5e::Enchantment`); nothing
+  is stored, so it is the same on every machine.
+- The mark and generation travel with the `CREItem` (saved with the creature or container, hashed,
+  the sidecar's `HAND` chunk); `SanitizeItem` keeps them (`KeepsCharges`); the generation global is a
+  game variable (saved and hashed).
 - State: pending metamagic and pools used are simulation state (hashed only when set; saved in the
   `C5EF` chunk; sent in the client's actor details). A long rest (8 hours) refills every pool.
 

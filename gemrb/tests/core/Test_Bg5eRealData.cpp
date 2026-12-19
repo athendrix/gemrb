@@ -30,10 +30,12 @@
 #include "../../core/Inventory.h"
 #include "../../core/Item.h"
 #include "../../core/Logging/Logging.h"
+#include "../../core/Map.h"
 #include "../../core/PluginMgr.h"
 #include "../../core/Projectile.h"
 #include "../../core/Rules5e.h"
 #include "../../core/Scriptable/Actor.h"
+#include "../../core/Scriptable/Container.h"
 #include "../../core/SessionAssets.h"
 #include "../../core/SessionCharGen.h"
 #include "../../core/SessionRules.h"
@@ -2019,8 +2021,10 @@ TEST_F(Bg5eRealDataTest, TransmutersStonesBelongToTheirWizards)
 		};
 		EXPECT_EQ(first->inventory.CountItems(ring, false), 1);
 		EXPECT_EQ(second->inventory.CountItems(ring, false), 1) << "the second wizard's own, though the first's exists";
-		EXPECT_EQ(tagOf(*first), Features5e::StoneMaker(*first));
-		EXPECT_EQ(tagOf(*second), Features5e::StoneMaker(*second));
+		// each stone made is a new generation of its maker's (the global B5ST<maker hash>), tagged for it
+		EXPECT_EQ(tagOf(*first), Features5e::StoneTagNow(Features5e::StoneMaker(*first)));
+		EXPECT_EQ(tagOf(*second), Features5e::StoneTagNow(Features5e::StoneMaker(*second)));
+		EXPECT_NE(tagOf(*first), 0u);
 		EXPECT_TRUE(Features5e::StoneCarried(*first));
 		EXPECT_TRUE(Features5e::StoneCarried(*second));
 
@@ -2041,7 +2045,7 @@ TEST_F(Bg5eRealDataTest, TransmutersStonesBelongToTheirWizards)
 			ASSERT_NE(reader, nullptr);
 			Actor* loaded = reader->GetActor(0);
 			ASSERT_NE(loaded, nullptr);
-			EXPECT_EQ(tagOf(*loaded), Features5e::StoneMaker(*first)) << "a saved game keeps the tag";
+			EXPECT_EQ(tagOf(*loaded), Features5e::StoneTagNow(Features5e::StoneMaker(*first))) << "a saved game keeps the tag";
 			delete loaded;
 			std::remove(file.c_str());
 			rmdir(dir.c_str());
@@ -2080,7 +2084,30 @@ TEST_F(Bg5eRealDataTest, TransmutersStonesBelongToTheirWizards)
 		Features5e::SpellReleased(*second, ResRef("B5ATMKS"));
 		EXPECT_EQ(second->inventory.CountItems(ring, false), 0);
 		EXPECT_EQ(first->inventory.CountItems(ring, false), 1) << "the first's own stays";
-		EXPECT_EQ(tagOf(*first), Features5e::StoneMaker(*first));
+		EXPECT_EQ(tagOf(*first), Features5e::StoneTagNow(Features5e::StoneMaker(*first)));
+
+		// an out-of-date stone of the first's lying where the party left it (an area kept in the saved game, loaded
+		// again: here a pile of the current area) goes once the game settles the stones; the current one stays
+		{
+			const uint32_t maker = Features5e::StoneMaker(*first);
+			ASSERT_GE(Features5e::StoneGeneration(maker), 3u);
+			auto* old = new CREItem();
+			ASSERT_TRUE(CreateItemCore(old, ring, 0, 0, 0));
+			const uint32_t oldTag = Features5e::StoneTagFor(maker, Features5e::StoneGeneration(maker) - 1);
+			old->Usages[1] = ieWord(oldTag & 0xffff);
+			old->Usages[2] = ieWord(oldTag >> 16);
+			ASSERT_FALSE(Features5e::StoneIsMakers(*old, maker));
+			ASSERT_TRUE(Features5e::StoneIsMakersAny(*old, maker));
+			Map* map = game->GetCurrentArea();
+			ASSERT_NE(map, nullptr);
+			map->AddItemToLocation(first->Pos, old);
+			Container* pile = map->GetPile(first->Pos);
+			ASSERT_NE(pile, nullptr);
+			ASSERT_EQ(pile->inventory.CountItems(ring, false), 1);
+			EXPECT_EQ(Features5e::SettleStones(*game, true), 1);
+			EXPECT_EQ(pile->inventory.CountItems(ring, false), 0);
+			EXPECT_EQ(first->inventory.CountItems(ring, false), 1) << "the current stone stays";
+		}
 		ForgetInnates(*first, { "B5ATMKS", "B5ATSHP", "B5ATPAN", "B5ATRLF", "B5ATMTR" });
 		ForgetInnates(*second, { "B5ATMKS", "B5ATSHP", "B5ATPAN", "B5ATRLF", "B5ATMTR" });
 		Features5e::ForgetStone(*first);

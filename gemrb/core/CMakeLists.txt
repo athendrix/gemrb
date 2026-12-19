@@ -79,6 +79,7 @@ FILE(GLOB gemrb_core_LIB_SRCS
 	Rules5e.cpp
 	Combat5e.cpp
 	Features5e.cpp
+	Unique5e.cpp
 	TurnBased5e.cpp
 	SaveGameAREExtractor.cpp
 	SaveGameIterator.cpp

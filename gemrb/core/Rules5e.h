@@ -20,6 +20,8 @@
 
 namespace GemRB {
 
+class TableMgr;
+
 class Actor;
 struct Effect;
 
@@ -162,6 +164,36 @@ struct GEM_EXPORT FifthEditionRules {
 		ResRef form;
 		ResRef benefit;
 	};
+
+	/**
+	 * 5eunique.2da (rows: item resrefs): an item of which only ever one exists, bound to wielders by name (the
+	 * Moonblade, fork/5e/README.md "Unique items"; core/Unique5e.h). The row's item is the one that exists; ALIASES
+	 * are other items that stand for it (another mod's copy): creating one creates the row's item instead.
+	 */
+	struct Unique {
+		ResRef item;
+		std::vector<ResRef> aliases; // ALIASES: A|B|C, '*' none
+		std::vector<std::string> names; // NAMES: name prefixes of its wielders, upper case (a name starting with one, any case)
+		std::vector<std::string> scripts; // SCRIPTS: script names of its wielders, upper case
+		std::vector<int> tiers; // TIERS: the wielder's levels of +1, +2, ... (to hit, damage and enchantment)
+		struct Rune {
+			ResRef spell; // an innate ability the wielder has while it carries the item
+			int level = 1; // from this level of the wielder
+			int uses = 1; // memorised this many times (recovered by resting)
+		};
+		std::vector<Rune> runes; // RUNES: SPELL:LEVEL or SPELL:LEVEL:USES, '|' separated
+		bool proficient = false; // PROFICIENT: its wielders are proficient with it
+		bool start = false; // START: a created character who is a wielder begins a new game holding it
+		/** Whether resref is the item or one of its aliases. */
+		bool Matches(const ResRef& resref) const;
+		/** The bonus at a wielder's level: the number of TIERS levels it has reached (0 below the first). */
+		int TierAt(int level) const;
+	};
+	std::vector<Unique> uniques;
+	/** The 5eunique.2da row of an item or alias, or nullptr. */
+	const Unique* GetUnique(const ResRef& item) const;
+	/** Adds the rows of a 5eunique.2da-shaped table (bounded: bad cells are left out, at most 16 rows). */
+	void ReadUniques(const TableMgr& table);
 
 	// --- character creation: ability scores, backgrounds, feats (core/Chargen5e.h) ---
 
@@ -441,6 +473,8 @@ struct GEM_EXPORT FifthEditionRules {
 	std::vector<Stone> stones;
 	/** Whether item is the item of a stone row (5estone.2da): its charge counters hold its maker's tag, so they are kept as they are. */
 	bool IsStoneItem(const ResRef& item) const;
+	/** Whether the charge counters of an item are kept as they are: a stone's maker tag, a unique item's tag. */
+	bool KeepsCharges(const ResRef& item) const;
 	std::map<std::string, int> namedStates; // the STATE_ rows of 5erules.2da (names without the prefix)
 	/** Whether the actor is in the spell state of a STATE_ row (false without the row). */
 	bool HasNamedState(const Actor& actor, const std::string& name) const;

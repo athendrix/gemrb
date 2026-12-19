@@ -20,6 +20,7 @@
 #include "Spellbook.h"
 #include "TableMgr.h"
 #include "TileMap.h"
+#include "Unique5e.h"
 
 #include "Logging/Logging.h"
 #include "Scriptable/Actor.h"
@@ -223,7 +224,80 @@ namespace Features5e {
 	{
 		const uint32_t tag = StoneTag(item);
 		// a stone from before the tags (a saved game's) is anyone's
-		return tag == 0 || tag == maker;
+		return tag == 0 || tag == StoneTagNow(maker);
+	}
+
+	ieVariable StoneGenerationVariable(uint32_t maker)
+	{
+		return ieVariable(fmt::format("B5ST{:08X}", maker));
+	}
+
+	ieDword StoneGeneration(uint32_t maker)
+	{
+		const Game* game = core->GetGame();
+		return game ? game->GetGlobal(StoneGenerationVariable(maker), 0) : 0;
+	}
+
+	uint32_t StoneTagFor(uint32_t maker, ieDword generation)
+	{
+		// the first generation (and a stone made before generations) carries the maker's hash itself
+		if (generation <= 1) return maker;
+		uint32_t hash = maker ^ 2166136261u;
+		for (int i = 0; i < 4; ++i) {
+			hash = (hash ^ ((generation >> (8 * i)) & 0xff)) * 16777619u;
+		}
+		return hash && hash != maker ? hash : maker ^ 0x5a5a5a5au;
+	}
+
+	uint32_t StoneTagNow(uint32_t maker)
+	{
+		return StoneTagFor(maker, StoneGeneration(maker));
+	}
+
+	bool StoneIsMakersAny(const CREItem& item, uint32_t maker)
+	{
+		const uint32_t tag = StoneTag(item);
+		if (tag == 0 || tag == maker) return true;
+		const ieDword generation = StoneGeneration(maker);
+		for (ieDword g = 2; g <= generation; ++g) {
+			if (tag == StoneTagFor(maker, g)) return true;
+		}
+		return false;
+	}
+
+	int SettleStones(Game& game, bool now)
+	{
+		const FifthEditionRules& rules = Rules();
+		if (rules.stones.empty()) return 0;
+		// once a round is enough: an out-of-date stone taken meanwhile goes from the inventory it went to
+		if (!now && game.GameTime % std::max(1u, core->Time.round_size) != 0) return 0;
+		// the out-of-date tags of the makers in the game (the party, the NPCs) whose stone was made anew
+		std::vector<uint32_t> stale;
+		auto add = [&stale](const Actor* actor) {
+			if (!actor) return;
+			const uint32_t maker = StoneMaker(*actor);
+			const ieDword generation = StoneGeneration(maker);
+			if (generation < 2) return;
+			// (the last 256 generations: a stone that old is long gone, and the list stays small)
+			for (ieDword g = generation > 257 ? generation - 256 : 1; g < generation; ++g) {
+				stale.push_back(StoneTagFor(maker, g));
+			}
+		};
+		for (int i = 0; i < game.GetPartySize(false); ++i) {
+			add(game.GetPC(size_t(i), false));
+		}
+		for (int i = 0; i < game.GetNPCCount(); ++i) {
+			add(game.GetNPC(unsigned(i)));
+		}
+		if (stale.empty()) return 0;
+		std::sort(stale.begin(), stale.end());
+		stale.erase(std::unique(stale.begin(), stale.end()), stale.end());
+		const auto named = [&rules](const ResRef& item) { return rules.IsStoneItem(item); };
+		const auto old = [&stale](const CREItem& item) {
+			const uint32_t tag = StoneTag(item);
+			return tag != 0 && std::binary_search(stale.begin(), stale.end(), tag);
+		};
+		return Unique5e::DestroyEverywhere(game, named, old);
 	}
 
 	namespace {
@@ -256,9 +330,9 @@ namespace Features5e {
 	{
 		int destroyed = 0;
 		Game* game = core->GetGame();
-		// only the owner's stones: another wizard's of the same form and benefit stays
+		// only the owner's stones (also out-of-date ones): another wizard's of the same form and benefit stays
 		const uint32_t maker = StoneMaker(owner);
-		const auto mine = [maker](const CREItem& stone) { return StoneIsMakers(stone, maker); };
+		const auto mine = [maker](const CREItem& stone) { return StoneIsMakersAny(stone, maker); };
 		auto fromInventory = [&destroyed, &item, &mine](Inventory& inventory) {
 			destroyed += int(inventory.DestroyItem(item, 0, ieDword(~0u), mine));
 		};
@@ -314,9 +388,17 @@ namespace Features5e {
 	{
 		const auto* stone = StoneOf(actor);
 		if (!stone || PartyCarries(actor, stone->item)) return false;
-		// the maker's tag in the charge counters (kept through saves, equipping and giving)
+		// the maker's tag in the charge counters (kept through saves, equipping and giving), of a new generation: an
+		// older stone of the maker, wherever it lies (an area or store not loaded), is out of date and goes when it
+		// turns up (SettleStones)
 		const uint32_t maker = StoneMaker(actor);
-		actor.inventory.AddSlotItemRes(stone->item, SLOT_ONLYINVENTORY, 0, int(maker & 0xffff), int(maker >> 16));
+		uint32_t tag = maker;
+		if (Game* game = core->GetGame()) {
+			const ieDword generation = std::max<ieDword>(StoneGeneration(maker), 1) + 1;
+			game->locals[StoneGenerationVariable(maker)] = generation;
+			tag = StoneTagFor(maker, generation);
+		}
+		actor.inventory.AddSlotItemRes(stone->item, SLOT_ONLYINVENTORY, 0, int(tag & 0xffff), int(tag >> 16));
 		return true;
 	}
 

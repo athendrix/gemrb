@@ -24,6 +24,7 @@ namespace GemRB {
 class Actor;
 class CREItem;
 class EffectQueue;
+class Game;
 class Projectile;
 struct WeaponInfo;
 
@@ -111,13 +112,25 @@ namespace Features5e {
 	GEM_EXPORT uint32_t StoneMaker(const Actor& actor);
 	/** The maker tag in a stone item's charge counters (Usages[1], Usages[2]); 0 for a stone made before the tags. */
 	GEM_EXPORT uint32_t StoneTag(const CREItem& item);
-	/** Whether the stone is the maker's: its tag is, or it has none. */
+	/** Whether the stone is the maker's current one: its tag is the maker's of the current generation, or it has none. */
 	GEM_EXPORT bool StoneIsMakers(const CREItem& item, uint32_t maker);
+	/** Whether the stone is the maker's, current or out of date (a stone made before it was made anew). */
+	GEM_EXPORT bool StoneIsMakersAny(const CREItem& item, uint32_t maker);
+	/** The maker's stone generation (the global B5ST<maker hash>, 0 before generations): each stone made is a new one. */
+	GEM_EXPORT ieDword StoneGeneration(uint32_t maker);
+	GEM_EXPORT ieVariable StoneGenerationVariable(uint32_t maker);
+	/** The tag of the maker's stone of a generation (the first: the maker's hash itself). */
+	GEM_EXPORT uint32_t StoneTagFor(uint32_t maker, ieDword generation);
+	/** The tag of the maker's current stone. */
+	GEM_EXPORT uint32_t StoneTagNow(uint32_t maker);
+	/** Destroys the out-of-date stones wherever the loaded game keeps items (Unique5e::Tick, each tick): an area or
+	 * store loaded again shows no stone that was made anew meanwhile; once a round unless now. Returns how many went. */
+	GEM_EXPORT int SettleStones(Game& game, bool now = false);
 	/** The stone the actor's chosen form and benefit make, or nullptr. */
 	GEM_EXPORT const FifthEditionRules::Stone* StoneOf(const Actor& actor);
 	/** Whether the actor's stone exists in the party (an inventory, a seat's hand). */
 	GEM_EXPORT bool StoneCarried(const Actor& actor);
-	/** Creates the actor's stone (tagged with StoneMaker) in its inventory (or at its feet) unless the party has the actor's already; whether it did. */
+	/** Creates the actor's stone (tagged for a new generation, StoneTagNow) in its inventory (or at its feet) unless the party has the actor's already; whether it did. */
 	GEM_EXPORT bool MakeStone(Actor& actor);
 	/** Destroys the actor's own stone wherever it is (another wizard's of the same form and benefit stays) and takes its form and benefit back, to be chosen again. */
 	GEM_EXPORT void ForgetStone(Actor& actor);

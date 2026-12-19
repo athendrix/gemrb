@@ -359,6 +359,120 @@ static void LoadStoneRules(FifthEditionRules& rules)
 	}
 }
 
+// 5eunique.2da (rows: item resrefs; ALIASES, NAMES, SCRIPTS, TIERS, RUNES, PROFICIENT, START): items of which only
+// one exists (core/Unique5e.h). Bad cells leave the row out (or the cell empty) with a warning.
+static void LoadUniqueRules(FifthEditionRules& rules)
+{
+	AutoTable table = gamedata->LoadTable("5eunique", true);
+	if (table) rules.ReadUniques(*table);
+}
+
+void FifthEditionRules::ReadUniques(const TableMgr& source)
+{
+	FifthEditionRules& rules = *this;
+	const TableMgr* table = &source;
+	auto upper = [](std::string text) {
+		std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return char(toupper(c)); });
+		return text;
+	};
+	auto column = [&table, &upper](TableMgr::index_t row, const char* name) -> std::string {
+		const auto col = table->GetColumnIndex(TableMgr::key_t(name));
+		if (col == TableMgr::npos) return "";
+		std::string cell = upper(table->QueryField(row, col));
+		return cell == "*" ? "" : cell;
+	};
+	auto split = [](const std::string& text, char by) {
+		std::vector<std::string> parts;
+		size_t from = 0;
+		while (from <= text.size() && !text.empty()) {
+			const size_t to = text.find(by, from);
+			parts.push_back(text.substr(from, to == std::string::npos ? std::string::npos : to - from));
+			if (to == std::string::npos) break;
+			from = to + 1;
+		}
+		return parts;
+	};
+	auto resref = [](const std::string& name) { return !name.empty() && name.size() <= 8; };
+	for (TableMgr::index_t row = 0; row < table->GetRowCount() && rules.uniques.size() < 16; ++row) {
+		const std::string item = upper(table->GetRowName(row));
+		if (!resref(item) || rules.GetUnique(ResRef(item))) {
+			Log(WARNING, "Rules5e", "Bad item '{}' in 5eunique.2da", item);
+			continue;
+		}
+		FifthEditionRules::Unique unique;
+		unique.item = ResRef(item);
+		bool bad = false;
+		for (const auto& alias : split(column(row, "ALIASES"), '|')) {
+			if (!resref(alias) || rules.GetUnique(ResRef(alias)) || unique.Matches(ResRef(alias)) || unique.aliases.size() >= 16) {
+				bad = true;
+				continue;
+			}
+			unique.aliases.emplace_back(alias);
+		}
+		for (const auto& name : split(column(row, "NAMES"), '|')) {
+			if (name.empty() || name.size() > 32 || unique.names.size() >= 8) {
+				bad = true;
+				continue;
+			}
+			unique.names.push_back(name);
+		}
+		for (const auto& name : split(column(row, "SCRIPTS"), '|')) {
+			if (name.empty() || name.size() > 32 || unique.scripts.size() >= 8) {
+				bad = true;
+				continue;
+			}
+			unique.scripts.push_back(name);
+		}
+		int last = 0;
+		for (const auto& level : split(column(row, "TIERS"), ',')) {
+			const int value = IsNumber(level) ? atoi(level.c_str()) : 0;
+			if (value <= last || value > 100 || unique.tiers.size() >= 10) {
+				bad = true;
+				break;
+			}
+			unique.tiers.push_back(value);
+			last = value;
+		}
+		for (const auto& entry : split(column(row, "RUNES"), '|')) {
+			const auto parts = split(entry, ':');
+			FifthEditionRules::Unique::Rune rune;
+			const bool good = (parts.size() == 2 || parts.size() == 3) && resref(parts[0]) && IsNumber(parts[1]) &&
+				(parts.size() == 2 || IsNumber(parts[2]));
+			if (!good || unique.runes.size() >= 8) {
+				bad = true;
+				continue;
+			}
+			rune.spell = ResRef(parts[0]);
+			rune.level = Clamp(atoi(parts[1].c_str()), 1, 100);
+			rune.uses = parts.size() == 3 ? Clamp(atoi(parts[2].c_str()), 1, 9) : 1;
+			unique.runes.push_back(rune);
+		}
+		unique.proficient = column(row, "PROFICIENT") == "1";
+		unique.start = column(row, "START") == "1";
+		if (bad) Log(WARNING, "Rules5e", "Bad cells of '{}' in 5eunique.2da were left out", item);
+		rules.uniques.push_back(unique);
+	}
+}
+
+bool FifthEditionRules::Unique::Matches(const ResRef& resref) const
+{
+	return resref == item || std::find(aliases.begin(), aliases.end(), resref) != aliases.end();
+}
+
+int FifthEditionRules::Unique::TierAt(int level) const
+{
+	return int(std::count_if(tiers.begin(), tiers.end(), [level](int from) { return level >= from; }));
+}
+
+const FifthEditionRules::Unique* FifthEditionRules::GetUnique(const ResRef& item) const
+{
+	if (item.IsEmpty()) return nullptr;
+	for (const auto& unique : uniques) {
+		if (unique.Matches(item)) return &unique;
+	}
+	return nullptr;
+}
+
 // ABILITIES of 5eback.2da (STR+DEX+CON) and ABILITY of 5efeats.2da (STR2, STR1+DEX1): ability indices 0 (STR) .. 5 (CHA)
 static int AbilityIndex(const std::string& name)
 {
@@ -922,6 +1036,7 @@ FifthEditionRules FifthEditionRules::Load()
 	LoadGrantRules(rules);
 	LoadChoiceRules(rules);
 	LoadStoneRules(rules);
+	LoadUniqueRules(rules);
 	LoadCompanionRules(rules);
 	LoadCharacterRules(rules);
 	LoadSpellRules(rules);
@@ -956,6 +1071,11 @@ const FifthEditionRules* FifthEditionRules::GetRegisteredActive()
 bool FifthEditionRules::IsStoneItem(const ResRef& item) const
 {
 	return std::any_of(stones.begin(), stones.end(), [&item](const Stone& stone) { return stone.item == item; });
+}
+
+bool FifthEditionRules::KeepsCharges(const ResRef& item) const
+{
+	return IsStoneItem(item) || GetUnique(item);
 }
 
 const FifthEditionRules::ClassRules* FifthEditionRules::GetClass(ieDword classID) const

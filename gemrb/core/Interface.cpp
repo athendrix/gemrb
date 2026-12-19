@@ -3600,8 +3600,8 @@ void Interface::SanitizeItem(CREItem* item) const
 		if (item->Usages[0] == 0) {
 			item->Usages[0] = 1;
 		}
-	} else if (!FifthEditionRules::Active().IsStoneItem(item->ItemResRef)) {
-		// (a Transmuter's Stone keeps its maker's tag in its charge counters)
+	} else if (!FifthEditionRules::Active().KeepsCharges(item->ItemResRef)) {
+		// (a Transmuter's Stone keeps its maker's tag in its charge counters, a unique item its mark and generation)
 		SanitizeCharges(item, itm);
 	}
 

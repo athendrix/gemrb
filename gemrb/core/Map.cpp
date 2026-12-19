@@ -28,6 +28,7 @@
 #include "SaveGameIterator.h"
 #include "ScriptedAnimation.h"
 #include "TileMap.h"
+#include "Unique5e.h"
 #include "VEFObject.h"
 
 #include "Audio/Ambient.h"
@@ -1808,6 +1809,8 @@ void Map::DeleteActor(size_t idx)
 	if (actor) {
 		actor->Stop(); // just in case
 		Game* game = core->GetGame();
+		// a unique item (5eunique.2da) an actor that goes for good holds comes home (a party member's: LeaveParty)
+		if (!actor->InParty && game->InStore(actor) < 0) Unique5e::Removed(*game, *actor);
 		//this makes sure that a PC will be demoted to NPC
 		game->LeaveParty(actor);
 		//this frees up the spot under the feet circle

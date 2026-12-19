@@ -17,6 +17,7 @@
 #include "Interface.h"
 #include "Item.h"
 #include "Map.h"
+#include "Unique5e.h"
 
 #include "GameScript/GSUtils.h"
 #include "Logging/Logging.h"
@@ -508,6 +509,10 @@ unsigned int Inventory::DestroyItem(const ResRef& resref, ieDword flags, ieDword
 		if (only && !only(*item)) {
 			continue;
 		}
+		// a unique item (5eunique.2da) is never destroyed by scripts or effects
+		if (Unique5e::Protected(*item)) {
+			continue;
+		}
 		//we need to acknowledge that the item was destroyed
 		//use unequip stuff etc,
 		//until that, we simply erase it
@@ -585,6 +590,10 @@ int Inventory::RemoveItem(const ResRef& resref, unsigned int flags, CREItem** re
 			continue;
 		}
 		if (resref[0] && item->ItemResRef != resref) {
+			continue;
+		}
+		// a unique item (5eunique.2da) stays with its holder (scripts taking items: TakePartyItem, Irenicus's)
+		if (Unique5e::Protected(*item)) {
 			continue;
 		}
 		*res_item = RemoveItem((unsigned int) slot, count);
@@ -824,7 +833,8 @@ bool Inventory::DropItemAtLocation(unsigned int slot, unsigned int flags, Map* m
 		if (((flags ^ IE_INV_ITEM_UNDROPPABLE) & item->Flags) != flags) {
 			return false;
 		}
-		return true;
+		// a unique item (5eunique.2da) is never dropped
+		return !Unique5e::Protected(*item);
 	};
 
 	if ((signed) slot == -1) {
@@ -875,6 +885,10 @@ bool Inventory::DropItemAtLocation(const ResRef& resRef, unsigned int flags, Map
 			continue;
 		}
 		if (!resRef.IsEmpty() && item->ItemResRef != resRef) {
+			continue;
+		}
+		// a unique item (5eunique.2da) is never dropped
+		if (Unique5e::Protected(*item)) {
 			continue;
 		}
 		// mark it as unequipped, so it doesn't cause problems in stores
@@ -1087,7 +1101,8 @@ bool Inventory::UnEquipItem(ieDword slot, bool removecurse) const
 	if (!item) {
 		return false;
 	}
-	if (item->Flags & IE_INV_ITEM_UNDROPPABLE && !core->HasFeature(GFFlags::NO_DROP_CAN_MOVE)) {
+	// a unique item (5eunique.2da) is undroppable, but players move it between slots and party members
+	if (item->Flags & IE_INV_ITEM_UNDROPPABLE && !core->HasFeature(GFFlags::NO_DROP_CAN_MOVE) && !Unique5e::Movable(*item)) {
 		return false;
 	}
 

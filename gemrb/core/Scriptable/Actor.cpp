@@ -38,6 +38,7 @@
 #include "Sprite2D.h"
 #include "StringMgr.h"
 #include "TableMgr.h"
+#include "Unique5e.h"
 
 #include "GUI/GameControl.h"
 #include "GameScript/GSUtils.h" //needed for DisplayStringCore
@@ -7216,11 +7217,13 @@ bool Actor::GetCombatDetails(int& toHit, bool leftOrRight, int& damageBonus,
 	const ITMExtHeader* hittingheader = wi.extHeader;
 	if (!hittingheader) return false; // item is unsuitable for a fight
 
-	int THAC0Bonus = hittingheader->THAC0Bonus + wi.launcherTHAC0Bonus;
+	// a unique weapon's wielder bonus (5eunique.2da TIERS, by the wielder's level now)
+	const int uniqueBonus = Unique5e::AttackBonus(*this, wi);
+	int THAC0Bonus = hittingheader->THAC0Bonus + wi.launcherTHAC0Bonus + uniqueBonus;
 	if (ReverseToHit) THAC0Bonus = -THAC0Bonus;
 	ToHit.SetWeaponBonus(THAC0Bonus);
 
-	damageBonus = hittingheader->DamageBonus + wi.launcherDmgBonus;
+	damageBonus = hittingheader->DamageBonus + wi.launcherDmgBonus + uniqueBonus;
 	// get our dual wielding modifier
 	if (dualwielding) {
 		if (leftOrRight) {
@@ -7237,6 +7240,10 @@ bool Actor::GetCombatDetails(int& toHit, bool leftOrRight, int& damageBonus,
 	// tenser's transformation makes the actor proficient in any weapons
 	// also conjured weapons are wielded without penalties
 	if (!stars && (HasSpellState(SS_TENSER) || inventory.MagicSlotEquipped())) {
+		stars = 1;
+	}
+	// a unique weapon's wielders are proficient with it (5eunique.2da PROFICIENT)
+	if (!stars && Unique5e::Proficient(*this, wi)) {
 		stars = 1;
 	}
 
@@ -8072,7 +8079,8 @@ void Actor::ModifyDamage(Scriptable* hitter, int& damage, int& resisted, int dam
 
 	ieDword weaponEnchantment = 0;
 	if (attacker) {
-		weaponEnchantment = attacker->weaponInfo[attacker->usedLeftHand].enchantment;
+		const WeaponInfo& wi = attacker->weaponInfo[attacker->usedLeftHand];
+		weaponEnchantment = Unique5e::Enchantment(*attacker, wi, wi.enchantment);
 	}
 
 	// only check stone skins if damage type is physical
@@ -10049,7 +10057,9 @@ static ieDword AdjustEnchantment(const Actor* wielder, const Actor* target, cons
 {
 	static EffectRef fx_enchantment_vs_creature_type_ref = { "EnchantmentVsCreatureType", -1 };
 	static EffectRef fx_enchantment_bonus_ref = { "EnchantmentBonus", -1 };
-	ieDword enchantment = wi.enchantment;
+	// a unique weapon counts as enchanted as its wielder's bonus (5eunique.2da TIERS)
+	const ieDword baseEnchantment = Unique5e::Enchantment(*wielder, wi, wi.enchantment);
+	ieDword enchantment = baseEnchantment;
 
 	const Effect* fx = wielder->fxqueue.HasEffect(fx_enchantment_vs_creature_type_ref);
 	if (fx && EffectQueue::match_ids(target, fx->Parameter2, fx->Parameter1) &&
@@ -10065,7 +10075,7 @@ static ieDword AdjustEnchantment(const Actor* wielder, const Actor* target, cons
 		bool match;
 		switch (fx->Parameter2) {
 			case 0: // enchantment level
-				match = wi.enchantment <= fx->Parameter1;
+				match = baseEnchantment <= fx->Parameter1;
 				break;
 			case 1: // all magical weapons
 				match = wi.item->Flags & IE_ITEM_MAGICAL;
@@ -10775,6 +10785,10 @@ HCStrings Actor::Unusable(const Item* item) const
 	// skip regular usability check if permission is granted by effect or HLA
 	const Effect* fx = fxqueue.HasEffectWithSource(fx_item_usability_ref, item->Name);
 	if (fx && fx->Parameter3 == 1) {
+		return HCStrings::CantUseItem;
+	}
+	// a unique item (5eunique.2da) only for its wielders, whatever else allows
+	if (Unique5e::WieldRefused(*this, item->Name)) {
 		return HCStrings::CantUseItem;
 	}
 	if (!GetStat(IE_CANUSEANYITEM) && !fx) {

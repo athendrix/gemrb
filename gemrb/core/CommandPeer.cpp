@@ -19,6 +19,7 @@
 #include "SessionLevelUp.h"
 #include "Spellbook.h"
 #include "TileMap.h"
+#include "Unique5e.h"
 
 #include "GameScript/GameScript.h"
 #include "Scriptable/Actor.h"
@@ -508,6 +509,8 @@ namespace {
 						return Refuse(reason, "only identifying");
 					}
 					if (cmd.ints[3] != 0 && cmd.ints[3] != 1) return Refuse(reason, "unknown item operation");
+					const CREItem* item = actor->inventory.GetSlotItem(ieDword(cmd.ints[0]));
+					if (cmd.ints[3] == 1 && item && Unique5e::Protected(*item)) return Refuse(reason, "a unique item is never destroyed");
 					return true;
 				}
 			case CommandVerb::PlayerSetting:

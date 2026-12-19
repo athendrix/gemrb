@@ -20,6 +20,7 @@
 #include "Spellbook.h"
 #include "Store.h"
 #include "TileMap.h"
+#include "Unique5e.h"
 
 #include "GUI/GameControl.h"
 #include "GameScript/GSUtils.h"
@@ -793,6 +794,12 @@ namespace {
 					Actor* actor = FirstActor(game, cmd);
 					if (!actor || cmd.ints[0] < 0 || cmd.ints[0] >= actor->inventory.GetSlotCount()) return false;
 					const ieDword slot = ieDword(cmd.ints[0]);
+					// a unique item (5eunique.2da) is never destroyed, nor made droppable or destructible
+					const CREItem* unique = actor->inventory.GetSlotItem(slot);
+					if (unique && Unique5e::Protected(*unique) &&
+					    (cmd.ints[3] != 0 || (ieDword(cmd.ints[1]) & ~ieDword(IE_INV_ITEM_IDENTIFIED | IE_INV_ITEM_SELECTED)))) {
+						return false;
+					}
 					if (cmd.ints[3] == 0) {
 						if (cmd.ints[2] < 0 || cmd.ints[2] > int(BitOp::NAND)) return false;
 						value = actor->inventory.ChangeItemFlag(slot, ieDword(cmd.ints[1]), BitOp(cmd.ints[2])) ? 1 : 0;
