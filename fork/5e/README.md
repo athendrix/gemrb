@@ -407,6 +407,18 @@ by `Rules5e.LevelRules ()`, with `Rules5e.XPTable`); keep the two in step (the g
     or a Fighter/Mage dual-classed to Cleric) keep two books with each class's own slots instead of
     5e's shared multiclass slot table.
 
+- **Companions** (2026-12-19): the engine takes a creature file's class levels, THAC0 and spell slots
+  (its memorisation info) as they are until a level-up sets them from the tables, so the mod's companion
+  files (its component 30) carry what these rules give their XP: an engine multiclass at the
+  `MULTICLASS_XP_PERCENT` level (SoA's Aerie, C/M with 800,000 XP: 6/6, where an even XP split made her
+  10/10), a dual-class at the level it switched at plus the new class levels X(old + new) buys, single
+  classes at their XP's level; THAC0 from the character level and the MXSPL slots of those levels. The
+  real-data tests (`Bg5eRealDataTest.CompanionsHaveTheir5eHitPoints`, `Eet5eRealDataTest` of the same name)
+  hold every companion file of BG2:EE and EET to a table of levels, HP and slots, and check that
+  `SessionLevelUp` offers no level-up at the companion's XP and one at the next level's XP
+  (`LevelsSettledProblem` in `tests/core/HitPoints5e.h`); `Eet5eRealDataTest.PlayerCharactersLevelByThe5eRules`
+  does the same for new characters.
+
 ### Per-class levels (`PER_CLASS_LEVELS`)
 
 Rules-spec 7.4 and 1.5: true 5e multiclassing, as IWD2 does it. Engine multi- and dual-classes

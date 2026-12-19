@@ -2371,58 +2371,73 @@ TEST_F(Bg5eRealDataTest, PreparedCastersSwapTheirHotlistFreely)
 
 // Hit points (the mod's rules-spec 3.4, fork/5e/README.md "Hit points"): every SoA and ToB companion's join file in
 // BG2:EE as the game shows it, in the area and in the party: the class's 5e hit dice and CON at every level (the
-// file leaves CON out, the engine adds it), at full health; its creature file (a saved game's) keeps the HP
+// file leaves CON out, the engine adds it), at full health; its creature file (a saved game's) keeps the HP. Their
+// class levels follow the fork's rules for their XP (rules-spec 7.4, 2026-12-19), with the proficiency, THAC0 and spell
+// slots of those levels, and no level-up due; BG2:EE's prologue and dream Imoen ("Imoen", not "Imoen2"), Hexxat as
+// Clara and the tutorial's party are companions too
 TEST_F(Bg5eRealDataTest, CompanionsHaveTheir5eHitPoints)
 {
 	struct CompanionHp {
 		const char* resref;
 		int maxHp;
+		int items = 0;
+		std::array<int, 3> levels {};
+		const char* slots = "";
 	};
+	// the companions' levels before 2026-12-19 split a multiclass's XP evenly ("was"), and HP followed ("before")
 	// clang-format off
 	static const std::vector<CompanionHp> companions {
 		// SoA
-		{ "AERIE", 73 }, // C/M 10/10, CON 9 (before: 13)
-		{ "ANOMEN7", 139 }, // F/C 7/9, CON 16 (before: 124)
-		{ "CERND10", 51 }, // Druid 8, CON 13 (before: 59)
-		{ "EDWIN7", 58 }, // Mage 8, CON 16 (before: 82)
-		{ "HAER10", 35 }, // Bard 8, CON 9 (before: 27)
-		// BG2:EE's prologue Imoen (IMOEN10, script name "Imoen", not the companions' "Imoen2") is converted as a monster
-		{ "IMOEN211", 129 }, // M/T 10/7, CON 16 (before: 124)
-		{ "JAHEIR7", 106 }, // F/D 6/6, CON 17 (before: 88)
-		{ "JAN8", 93 }, // M/T 7/7, CON 15 (before: 73)
-		{ "KELDOR8", 76 }, // Paladin 8, CON 17 (before: 100)
-		{ "KORGAN8", 84 }, // Fighter 8, CON 19 (before: 116)
-		{ "MAZZY8", 76 }, // Fighter 8, CON 16 (before: 100)
-		{ "MINSC7", 67 }, // Ranger 7, CON 16 (before: 88)
-		{ "NALIA8", 91 }, // M/T 8/4, CON 16 (before: 95)
-		{ "VALYG8", 76 }, // Ranger 8, CON 16 (before: 100)
-		{ "VICONI6", 35 }, // Cleric 8, CON 8 (before: 27)
-		{ "YOSHI7", 67 }, // Thief 8, CON 16 (before: 91)
-		{ "DORN8", 68 }, // Paladin 8, CON 14 (before: 84)
-		{ "NEERA8", 50 }, // Mage 8, CON 14 (before: 66)
-		{ "OHHEX8", 52 }, // Thief 7, CON 14 (before: 66)
-		{ "RASAAD8", 59 }, // Monk 8, CON 14 (before: 75)
+		{ "AERIE", 45, 0, { 6, 6, 0 }, "P433 W433" }, // C/M 6/6, XP 800000, CON 9, was 10/10 (before: 73)
+		{ "ANOMEN7", 83, 0, { 7, 2, 0 }, "P3" }, // F/C dual 7/2, XP 225000, CON 16, was 7/9 (before: 139)
+		{ "CERND10", 51, 0, { 8, 0, 0 }, "P4332" }, // Druid 8, XP 161000, CON 13
+		{ "EDWIN7", 58, 0, { 8, 0, 0 }, "W4332" }, // Mage 8, XP 161000, CON 16
+		{ "HAER10", 35, 0, { 8, 0, 0 }, "W4332" }, // Bard 8, XP 161000, CON 9
+		{ "IMOEN10", 58, 0, { 1, 6, 0 }, "W2" }, // M/T dual 1/6, XP 95000, CON 16 (a monster before)
+		{ "IMOEN6", 65, 0, { 2, 6, 0 }, "W3" }, // M/T dual 2/6, XP 161000, CON 16 (a monster before)
+		{ "IMOENDRM", 67, 0, { 8, 0, 0 }, "" }, // Thief 8, XP 161000, CON 16 (a monster before)
+		{ "IMOEN211", 80, 0, { 3, 7, 0 }, "W42" }, // M/T dual 3/7, XP 400000, CON 16, was 10/7 (before: 129)
+		{ "JAHEIR7", 72, 0, { 4, 4, 0 }, "P43" }, // F/D 4/4, XP 90000, CON 17, was 6/6 (before: 106)
+		{ "JAN8", 54, 0, { 4, 4, 0 }, "W43" }, // M/T 4/4, XP 161000, CON 15, was 7/7 (before: 93)
+		{ "KELDOR8", 76, 0, { 8, 0, 0 }, "P43" }, // Paladin 8, XP 161000, CON 17
+		{ "KORGAN8", 84, 0, { 8, 0, 0 }, "" }, // Fighter 8, XP 161000, CON 19
+		{ "MAZZY8", 76, 0, { 8, 0, 0 }, "" }, // Fighter 8, XP 161000, CON 16
+		{ "MINSC7", 67, 0, { 7, 0, 0 }, "P43" }, // Ranger 7, XP 90000, CON 16
+		{ "NALIA8", 63, 0, { 4, 4, 0 }, "W43" }, // M/T dual 4/4, XP 161000, CON 16, was 8/4 (before: 91)
+		{ "VALYG8", 76, 0, { 8, 0, 0 }, "P43" }, // Ranger 8, XP 161000, CON 16
+		{ "VICONI6", 35, 0, { 8, 0, 0 }, "P4332" }, // Cleric 8, XP 161000, CON 8
+		{ "YOSHI7", 67, 0, { 8, 0, 0 }, "" }, // Thief 8, XP 160000, CON 16
+		{ "DORN8", 68, 0, { 8, 0, 0 }, "P43" }, // Paladin 8, XP 161000, CON 14
+		{ "NEERA8", 50, 0, { 8, 0, 0 }, "W4332" }, // Mage 8, XP 161000, CON 14
+		{ "OHHFAK8", 52, 0, { 7, 0, 0 }, "" }, // Thief 7, XP 90000, CON 14 (a monster before)
+		{ "OHHEX8", 52, 0, { 7, 0, 0 }, "" }, // Thief 7, XP 90000, CON 14
+		{ "RASAAD8", 59, 0, { 8, 0, 0 }, "" }, // Monk 8, XP 161000, CON 14
+		{ "TTIMOEN", 58, 0, { 1, 6, 0 }, "W2" }, // M/T dual 1/6, XP 90000, CON 16 (a monster before)
+		{ "TTJAHIER", 55, 0, { 3, 3, 0 }, "P42" }, // F/D 3/3, XP 61000, CON 17 (a monster before)
+		{ "TTMINSC", 58, 0, { 6, 0, 0 }, "P42" }, // Ranger 6, XP 36293, CON 16 (a monster before)
+		{ "TTBRAN", 31, 0, { 4, 0, 0 }, "P43" }, // Cleric 4, XP 14045, CON 15 (a monster before)
+		{ "TTXAN", 14, 0, { 6, 0, 0 }, "W433" }, // Mage 6, XP 41549, CON 7 (a monster before)
 		// ToB
-		{ "AERIE12", 94 }, // C/M 13/13, CON 9 (before: 16)
-		{ "ANOMEN12", 195 }, // F/C 7/16, CON 16 (before: 201)
-		{ "CERND14", 99 }, // Druid 16, CON 13 (before: 115)
-		{ "EDWIN15", 114 }, // Mage 16, CON 16 (before: 162)
-		{ "HAER19", 67 }, // Bard 16, CON 9 (before: 51)
-		{ "IMOEN15", 171 }, // M/T 16/7, CON 16 (before: 184)
-		{ "JAHEI14", 225 }, // F/D 13/13, CON 17 (before: 186)
-		{ "JAN15", 171 }, // M/T 13/13, CON 15 (before: 133)
-		{ "KELDOR14", 148 }, // Paladin 16, CON 17 (before: 196)
-		{ "KORGAN15", 164 }, // Fighter 16, CON 19 (before: 228)
-		{ "MAZZY15", 148 }, // Fighter 16, CON 16 (before: 196)
-		{ "MINSC14", 148 }, // Ranger 16, CON 16 (before: 196)
-		{ "NALIA18", 147 }, // M/T 16/4, CON 16 (before: 175)
-		{ "VALYG14", 148 }, // Ranger 16, CON 16 (before: 196)
-		{ "VICONI16", 67 }, // Cleric 16, CON 8 (before: 51)
-		{ "SAREVOK", 164 }, // Fighter 16, CON 18 (before: 228)
-		{ "DORN14", 132 }, // Paladin 16, CON 14 (before: 164)
-		{ "NEERA15", 98 }, // Mage 16, CON 14 (before: 130)
-		{ "OHHEX25", 115 }, // Thief 16, CON 14 (before: 147)
-		{ "RASAAD13", 94 }, // Monk 13, CON 14 (before: 120)
+		{ "AERIE12", 59, 0, { 8, 8, 0 }, "P4332 W4332" }, // C/M 8/8, XP 2500000, CON 9, was 13/13 (before: 94)
+		{ "ANOMEN12", 139, 0, { 7, 9, 0 }, "P43331" }, // F/C dual 7/9, XP 2500000, CON 16, was 7/16 (before: 195)
+		{ "CERND14", 99, 0, { 16, 0, 0 }, "P4333211" }, // Druid 16, XP 2500000, CON 13
+		{ "EDWIN15", 114, 0, { 16, 0, 0 }, "W43332111" }, // Mage 16, XP 2500000, CON 16
+		{ "HAER19", 67, 0, { 16, 0, 0 }, "W43332111" }, // Bard 16, XP 2500000, CON 9
+		{ "IMOEN15", 122, 0, { 9, 7, 0 }, "W43331" }, // M/T dual 9/7, XP 2500000, CON 16, was 16/7 (before: 171)
+		{ "JAHEI14", 140, 0, { 8, 8, 0 }, "P4332" }, // F/D 8/8, XP 2500000, CON 17, was 13/13 (before: 225)
+		{ "JAN15", 106, 0, { 8, 8, 0 }, "W4332" }, // M/T 8/8, XP 2500000, CON 15, was 13/13 (before: 171)
+		{ "KELDOR14", 148, 0, { 16, 0, 0 }, "P4332" }, // Paladin 16, XP 2500000, CON 17
+		{ "KORGAN15", 164, 0, { 16, 0, 0 }, "" }, // Fighter 16, XP 2500000, CON 19
+		{ "MAZZY15", 148, 0, { 16, 0, 0 }, "" }, // Fighter 16, XP 2500000, CON 16
+		{ "MINSC14", 148, 0, { 16, 0, 0 }, "P4332" }, // Ranger 16, XP 2500000, CON 16
+		{ "NALIA18", 119, 0, { 12, 4, 0 }, "W433321" }, // M/T dual 12/4, XP 2500000, CON 16, was 16/4 (before: 147)
+		{ "VALYG14", 148, 0, { 16, 0, 0 }, "P4332" }, // Ranger 16, XP 2500000, CON 16
+		{ "VICONI16", 67, 0, { 16, 0, 0 }, "P4333211" }, // Cleric 16, XP 2500000, CON 8
+		{ "SAREVOK", 164, 0, { 16, 0, 0 }, "" }, // Fighter 16, XP 2700000, CON 18
+		{ "DORN14", 132, 0, { 16, 0, 0 }, "P4332" }, // Paladin 16, XP 2500000, CON 14
+		{ "NEERA15", 98, 0, { 16, 0, 0 }, "W43332111" }, // Mage 16, XP 2500000, CON 14
+		{ "OHHEX25", 115, 0, { 16, 0, 0 }, "" }, // Thief 16, XP 2500000, CON 14
+		{ "RASAAD13", 94, 0, { 13, 0, 0 }, "" }, // Monk 13, XP 1200000, CON 14
 	};
 	// clang-format on
 	Server& server = *The().server;
@@ -2434,6 +2449,17 @@ TEST_F(Bg5eRealDataTest, CompanionsHaveTheir5eHitPoints)
 		Actor* actor = gamedata->GetCreature(ResRef(entry.resref));
 		ASSERT_NE(actor, nullptr) << entry.resref;
 		EXPECT_EQ(Expected5eMaxHp(*actor), entry.maxHp) << entry.resref << ": the table and the reckoning agree";
+		const std::array<int, 3> levels { int(actor->GetBase(IE_LEVEL)), int(actor->GetBase(IE_LEVEL2)), int(actor->GetBase(IE_LEVEL3)) };
+		for (size_t i = 0; i < 3; ++i) {
+			if (entry.levels[i] > 0) {
+				EXPECT_EQ(levels[i], entry.levels[i]) << entry.resref << ": level field " << i + 1;
+			}
+		}
+		const int characterLevel = std::min(20, entry.levels[0] + entry.levels[1] + entry.levels[2]);
+		EXPECT_EQ(Rules().ProficiencyLevel(*actor), characterLevel) << entry.resref;
+		EXPECT_EQ(actor->ToHit.GetBase(), 20 - FifthEditionRules::ProficiencyBonus(characterLevel)) << entry.resref << ": THAC0";
+		EXPECT_EQ(SpellSlotsText(*actor), entry.slots) << entry.resref;
+		EXPECT_EQ(LevelsSettledProblem(*actor), "") << entry.resref;
 		for (int i = 0; i < MAX_SCRIPTS; ++i) {
 			actor->SetScript(ResRef(), i);
 		}

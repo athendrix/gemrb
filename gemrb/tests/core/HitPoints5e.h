@@ -13,11 +13,14 @@
 
 #include "../../core/Rules5e.h"
 #include "../../core/Scriptable/Actor.h"
+#include "../../core/SessionLevelUp.h"
+#include "../../core/Spellbook.h"
 
 #include <algorithm>
 #include <array>
 #include <bitset>
 #include <map>
+#include <string>
 #include <vector>
 
 namespace GemRB {
@@ -59,6 +62,72 @@ inline int Expected5eMaxHp(const Actor& actor, int con = -1)
 	}
 	const int modifier = FifthEditionRules::AbilityModifier(con < 0 ? int(actor.GetBase(IE_CON)) : con);
 	return std::max(1, hp + modifier * conLevels);
+}
+
+/** The memorisable slots of the priest and wizard books, e.g. "P433 W433" (trailing empty levels left out). */
+inline std::string SpellSlotsText(const Actor& actor)
+{
+	std::string text;
+	for (const auto& book : { std::make_pair('P', IE_SPELL_TYPE_PRIEST), std::make_pair('W', IE_SPELL_TYPE_WIZARD) }) {
+		std::string counts;
+		size_t used = 0;
+		for (unsigned int level = 0; level < actor.spellbook.GetSpellLevelCount(book.second); ++level) {
+			const int count = actor.spellbook.GetMemorizableSpellsCount(book.second, level, false);
+			counts += std::to_string(count);
+			if (count > 0) used = counts.size();
+		}
+		if (used == 0) continue;
+		if (!text.empty()) text += ' ';
+		text += book.first + counts.substr(0, used);
+	}
+	return text;
+}
+
+/**
+ * Whether a character's class levels are settled by the fork's rules (rules-spec 7.4): no level-up due for its XP, and
+ * one due at the next level's XP (an engine multiclass: every class one up, at MULTICLASS_XP_PERCENT of the character
+ * level's XP; a dual-class: the new class, at X(old + new); a single class: per-class levels, at X(level + 1)). Empty
+ * when it is, else what is wrong. The XP is put back.
+ */
+inline std::string LevelsSettledProblem(Actor& actor)
+{
+	const FifthEditionRules& rules = FifthEditionRules::Active();
+	const std::vector<int> table = FifthEditionRules::LoadXPTable("FIGHTER");
+	const ieDword xp = actor.GetBase(IE_XP);
+	const ieDword cls = actor.GetBase(IE_CLASS);
+	const std::array<int, 3> levels { int(actor.GetBase(IE_LEVEL)), int(actor.GetBase(IE_LEVEL2)), int(actor.GetBase(IE_LEVEL3)) };
+	std::string problem;
+	auto fail = [&problem](const std::string& what) {
+		if (problem.empty()) problem = what;
+	};
+	if (actor.IsMultiClassed() || actor.IsDualClassed()) {
+		SessionLevelUp::Offer offer;
+		std::string why;
+		if (SessionLevelUp::Offered(actor, offer, &why))
+			fail("a level-up is due at its XP");
+		else if (why != "no level is due")
+			fail("no level-up: " + why);
+		// a dual-class's next level is X(old + new + 1); a multiclass's every class one up
+		const int classes = actor.IsDualClassed() ? 1 : (cls == 10 || cls == 17 ? 3 : 2);
+		const int next = actor.IsDualClassed() ? rules.LevelUpXP(table, rules.CharacterLevel(actor) + 1) : rules.MulticlassXP(table, classes, levels[0] + 1);
+		if (next >= 0 && problem.empty()) {
+			actor.SetBase(IE_XP, ieDword(next));
+			if (!SessionLevelUp::Offered(actor, offer, &why)) {
+				fail("no level-up at the next level's XP: " + why);
+			} else if (offer.diffs[0] + offer.diffs[1] + offer.diffs[2] != classes) {
+				fail("not one level in each class");
+			}
+			actor.SetBase(IE_XP, xp);
+		}
+		return problem;
+	}
+	ClassLevels5e taken;
+	taken.Set(cls, levels[0]);
+	const auto score = [&actor](ieDword stat) { return int(actor.GetStat(stat)); };
+	if (rules.CheckClassLevelUp(taken, cls, score, int(xp), table) != FifthEditionRules::ClassLevelUp::NotEnoughXP && levels[0] < 20) fail("a level-up is due at its XP");
+	const int next = rules.CharacterLevelXP(table, levels[0] + 1);
+	if (levels[0] < 20 && rules.CheckClassLevelUp(taken, cls, score, next, table) != FifthEditionRules::ClassLevelUp::Ok) fail("no level-up at the next level's XP");
+	return problem;
 }
 
 /** A single class's 5e maximum at a level: the die's maximum, then its average, CON at every level. */
