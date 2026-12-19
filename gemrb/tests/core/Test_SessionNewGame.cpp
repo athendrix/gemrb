@@ -1915,6 +1915,17 @@ TEST_F(Eet5eRealDataTest, BaldursGateAndSiegeOfDragonspearContentIs5e)
 	}
 	EXPECT_EQ(damage, int(fireball->ext_headers.size()));
 	gamedata->FreeSpell(fireball, ResRef("SPWI304"), false);
+	// the 5e levels and the removed protections (5espells.2da LEVEL, REMOVED): Hold Person is 2nd level, Spell Turning
+	// and Breach are gone from the lists (BG1's and SoD's casters still cast them)
+	const FifthEditionRules& rules = FifthEditionRules::Active();
+	const Spell* hold = gamedata->GetSpell(ResRef("SPWI306"), true);
+	ASSERT_NE(hold, nullptr);
+	EXPECT_EQ(int(hold->SpellLevel), 2);
+	gamedata->FreeSpell(hold, ResRef("SPWI306"), false);
+	EXPECT_FALSE(rules.ListedAtNameLevel(ResRef("SPWI306")));
+	EXPECT_TRUE(rules.SpellRemoved(ResRef("SPWI701")));
+	EXPECT_TRUE(rules.SpellRemoved(ResRef("SPWI513")));
+	EXPECT_FALSE(rules.SpellRemoved(ResRef("SPWI304")));
 	// the tables keep EET's own rows (HPCLASS's FERALAN, which BG2:EE lacks) besides the mod's changes
 	AutoTable hpclass = gamedata->LoadTable("hpclass");
 	ASSERT_TRUE(hpclass);

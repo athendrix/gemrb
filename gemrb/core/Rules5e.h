@@ -393,7 +393,19 @@ struct GEM_EXPORT FifthEditionRules {
 			Use
 		};
 		StoneUse stone = StoneUse::None;
+		// the class spell lists (rules-spec 6.10)
+		int level = 0; // LEVEL: the 5e level the lists offer the spell at, when its name's level is another (wizard Hold Person SPWI306: 2)
+		bool removed = false; // REMOVED: 1, the lists don't offer it and party members can't scribe it (rules-spec 6.7)
 	};
+	/**
+	 * The class spell lists (Spellbook.GetMageSpells, GetLearnablePriestSpells; the session checks): whether
+	 * the wizard or priest spell name (SPWIlnn, SPPRlnn) is listed at its name's level l (not moved by LEVEL
+	 * nor REMOVED), and the spells LEVEL moves to level from another.
+	 */
+	bool ListedAtNameLevel(const ResRef& name) const;
+	std::vector<ResRef> MovedTo(bool wizard, int level) const;
+	/** A REMOVED spell (rules-spec 6.7). */
+	bool SpellRemoved(const ResRef& name) const;
 	/** METAMAGIC bits: Quickened (a bonus action), Twinned (a second target), Empowered (better damage dice), Careful (allies save). */
 	enum Metamagic : uint8_t {
 		Quickened = 1,

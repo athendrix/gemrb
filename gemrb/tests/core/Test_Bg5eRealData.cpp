@@ -36,6 +36,7 @@
 #include "../../core/Scriptable/Actor.h"
 #include "../../core/SessionAssets.h"
 #include "../../core/SessionCharGen.h"
+#include "../../core/SessionRules.h"
 #include "../../core/Spell.h"
 #include "../../core/Spellbook.h"
 #include "../../core/Streams/FileStream.h"
@@ -347,6 +348,44 @@ TEST_F(Bg5eRealDataTest, TheSpellsHaveTheirCombatRules)
 		gamedata->FreeSpell(spl, ResRef(cantrip), false);
 	}
 	EXPECT_EQ(rules.GetSpell(ResRef("B5CSFLM")), nullptr) << "Sacred Flame keeps its save";
+
+	// component 100: the 5e levels (LEVEL, the file's header too) and the spells 6.7 removes from the lists
+	EXPECT_EQ(level("SPWI306"), 2); // Hold Person
+	EXPECT_EQ(level("SPWI509"), 8); // Feeblemind
+	EXPECT_EQ(level("SPPR505"), 6); // True Seeing
+	EXPECT_FALSE(rules.ListedAtNameLevel(ResRef("SPWI306")));
+	EXPECT_TRUE(rules.ListedAtNameLevel(ResRef("SPWI304")));
+	const std::vector<ResRef> second = rules.MovedTo(true, 2);
+	EXPECT_NE(std::find(second.begin(), second.end(), ResRef("SPWI306")), second.end());
+	for (const char* removed : { "SPWI701", "SPWI513", "SPWI611", "SPWI908", "SPPR701" }) {
+		EXPECT_TRUE(rules.SpellRemoved(ResRef(removed))) << removed;
+		EXPECT_FALSE(rules.ListedAtNameLevel(ResRef(removed))) << removed;
+	}
+	EXPECT_FALSE(rules.SpellRemoved(ResRef("SPWI602"))) << "Globe of Invulnerability stays";
+	EXPECT_TRUE(rules.GetSpell(ResRef("SPWI602"))->concentration);
+	// the wizard's 2nd-level list offers Hold Person and the 7th-level one no Spell Turning (GUICG7, Spellbook.py)
+	const std::vector<ResRef> mage2 = SessionRules::MageSpells(0, 0x11, 2);
+	EXPECT_NE(std::find(mage2.begin(), mage2.end(), ResRef("SPWI306")), mage2.end());
+	const std::vector<ResRef> mage3 = SessionRules::MageSpells(0, 0x11, 3);
+	EXPECT_EQ(std::find(mage3.begin(), mage3.end(), ResRef("SPWI306")), mage3.end());
+	EXPECT_NE(std::find(mage3.begin(), mage3.end(), ResRef("SPWI213")), mage3.end()); // Stinking Cloud, from the 2nd
+	const std::vector<ResRef> mage7 = SessionRules::MageSpells(0, 0x11, 7);
+	EXPECT_FALSE(mage7.empty());
+	EXPECT_EQ(std::find(mage7.begin(), mage7.end(), ResRef("SPWI701")), mage7.end());
+	// Finger of Death deals 7d8+30 with a CON save for half and no longer slays
+	const Spell* finger = gamedata->GetSpell(ResRef("SPWI713"), true);
+	ASSERT_NE(finger, nullptr);
+	for (const Effect& fx : finger->ext_headers[0].features) {
+		if (fx.Opcode == 55) {
+			EXPECT_EQ(fx.ProbabilityRangeMax, 0) << "slay switched off";
+		}
+		if (fx.Opcode != 12) continue;
+		EXPECT_EQ(fx.DiceThrown, 7);
+		EXPECT_EQ(fx.DiceSides, 8);
+		EXPECT_EQ(fx.Parameter1, 30);
+		EXPECT_EQ(fx.SavingThrowType & 0x1F, 4u);
+	}
+	gamedata->FreeSpell(finger, ResRef("SPWI713"), false);
 }
 
 // the combat rules on the save's party: tokens, a spell attack, concentration, the host options' command

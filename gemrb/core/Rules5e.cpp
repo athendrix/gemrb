@@ -635,6 +635,8 @@ static void LoadSpellRules(FifthEditionRules& rules)
 	const auto nextHitColumn = column("NEXTHIT");
 	const auto healColumn = column("HEAL");
 	const auto stoneColumn = column("STONE");
+	const auto levelColumn = column("LEVEL");
+	const auto removedColumn = column("REMOVED");
 	// a STATE_ row of 5erules.2da by name
 	auto namedState = [&rules](const std::string& value, const std::string& spell) {
 		if (value == "*" || value.empty()) return -1;
@@ -756,6 +758,8 @@ static void LoadSpellRules(FifthEditionRules& rules)
 		} else if (stone == "USE") {
 			spell.stone = SpellRules::StoneUse::Use;
 		}
+		spell.level = Clamp(number(row, levelColumn), 0, 9);
+		spell.removed = number(row, removedColumn) != 0;
 		rules.spells[ResRef(name)] = spell;
 	}
 }
@@ -1348,6 +1352,48 @@ const FifthEditionRules::SpellRules* FifthEditionRules::GetSpell(const ResRef& s
 	if (spells.empty() || spell.IsEmpty()) return nullptr;
 	auto it = spells.find(spell);
 	return it == spells.end() ? nullptr : &it->second;
+}
+
+// a list spell name: SPWI or SPPR, its level digit, two digits; the level (0 if not one)
+static int ListNameLevel(const ResRef& name, bool& wizard)
+{
+	const std::string text = name.c_str();
+	if (text.size() != 7 || !isdigit(static_cast<unsigned char>(text[4])) || !isdigit(static_cast<unsigned char>(text[5])) ||
+	    !isdigit(static_cast<unsigned char>(text[6]))) {
+		return 0;
+	}
+	std::string prefix = text.substr(0, 4);
+	std::transform(prefix.begin(), prefix.end(), prefix.begin(), [](unsigned char c) { return char(toupper(c)); });
+	if (prefix != "SPWI" && prefix != "SPPR") return 0;
+	wizard = prefix == "SPWI";
+	return text[4] - '0';
+}
+
+bool FifthEditionRules::ListedAtNameLevel(const ResRef& name) const
+{
+	const SpellRules* spell = GetSpell(name);
+	if (!spell) return true;
+	bool wizard = false;
+	return !spell->removed && (!spell->level || spell->level == ListNameLevel(name, wizard));
+}
+
+std::vector<ResRef> FifthEditionRules::MovedTo(bool wizard, int level) const
+{
+	std::vector<ResRef> moved;
+	for (const auto& entry : spells) {
+		const ResRef& name = entry.first;
+		const SpellRules& spell = entry.second;
+		bool isWizard = false;
+		const int nameLevel = ListNameLevel(name, isWizard);
+		if (nameLevel && isWizard == wizard && spell.level == level && nameLevel != level && !spell.removed) moved.push_back(name);
+	}
+	return moved;
+}
+
+bool FifthEditionRules::SpellRemoved(const ResRef& name) const
+{
+	const SpellRules* spell = GetSpell(name);
+	return spell && spell->removed;
 }
 
 FifthEditionRules::HostOptions FifthEditionRules::GetHostOptions() const

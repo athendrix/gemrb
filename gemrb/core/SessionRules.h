@@ -352,8 +352,14 @@ namespace SessionRules {
 		long count = spells.Int("MAGE", std::to_string(level));
 		if (hidden) count = 99;
 		std::vector<ResRef> out;
+		// 5espells.2da LEVEL and REMOVED (FifthEditionRules::ListedAtNameLevel): the 5e levels
+		std::vector<ResRef> names;
 		for (long i = 0; i < count; ++i) {
 			const ResRef name(fmt::format("SPWI{}{:02d}", level, i + 1));
+			if (FifthEditionRules::Active().ListedAtNameLevel(name)) names.push_back(name);
+		}
+		for (const ResRef& name : FifthEditionRules::Active().MovedTo(true, level)) names.push_back(name);
+		for (const ResRef& name : names) {
 			if (hidden && hidden.Int(name.c_str(), "IS_HIDDEN")) continue;
 			const Spell* spell = gamedata->GetSpell(name, true);
 			if (!spell) continue;
@@ -375,8 +381,13 @@ namespace SessionRules {
 		long count = spells.Int("PRIEST", std::to_string(level));
 		if (hidden) count = 99;
 		std::vector<ResRef> out;
+		std::vector<ResRef> names;
 		for (long i = 0; i < count; ++i) {
 			const ResRef name(fmt::format("SPPR{}{:02d}", level, i + 1));
+			if (FifthEditionRules::Active().ListedAtNameLevel(name)) names.push_back(name);
+		}
+		for (const ResRef& name : FifthEditionRules::Active().MovedTo(false, level)) names.push_back(name);
+		for (const ResRef& name : names) {
 			if (hidden && hidden.Int(name.c_str(), "IS_HIDDEN")) continue;
 			const Spell* spell = gamedata->GetSpell(name, true);
 			if (!spell) continue;

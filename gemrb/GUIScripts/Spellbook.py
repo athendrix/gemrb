@@ -530,8 +530,10 @@ def GetMageSpells (Kit, Alignment, Level, baseClass = -1):
 	SpellCount = SpellsTable.GetValue ("MAGE", str(Level), GTV_INT)
 	if HideSpellTable:
 		SpellCount = 99 # max for a two-char string
-	for i in range(SpellCount):
-		SpellName = "SPWI%d%02d"%(Level,i+1)
+	# 5espells.2da LEVEL and REMOVED: the lists by 5e level
+	Names = ["SPWI%d%02d"%(Level,i+1) for i in range(SpellCount)]
+	Names = [n for n in Names if Rules5e.ListedAtNameLevel (n)] + Rules5e.MovedTo ("SPWI", Level)
+	for SpellName in Names:
 		if HideSpellTable and HideSpellTable.GetValue (SpellName, "IS_HIDDEN", GTV_INT):
 			continue
 		ms = GemRB.GetSpell (SpellName, 1)
@@ -619,8 +621,9 @@ def GetLearnablePriestSpells (Class, Alignment, Level, booktype=0):
 	SpellCount = SpellsTable.GetValue ("PRIEST", str (Level), GTV_INT)
 	if HideSpellTable:
 		SpellCount = 99 # max for a two-char string
-	for i in range(SpellCount):
-		SpellName = "SPPR%d%02d"%(Level,i+1)
+	Names = ["SPPR%d%02d"%(Level,i+1) for i in range(SpellCount)]
+	Names = [n for n in Names if Rules5e.ListedAtNameLevel (n)] + Rules5e.MovedTo ("SPPR", Level)
+	for SpellName in Names:
 		if HideSpellTable and HideSpellTable.GetValue (SpellName, "IS_HIDDEN", GTV_INT):
 			continue
 		ms = GemRB.GetSpell(SpellName, 1)
@@ -749,6 +752,9 @@ def CannotLearnSlotSpell (slot_item, pc):
 		booktype = IE_IWD2_SPELL_WIZARD
 
 	spell_ref = GemRB.GetItem (slot_item['ItemResRef'])['Spell']
+	# a spell the 5e rules removed (5espells.2da REMOVED) can't be scribed; the scroll stays
+	if Rules5e.SpellRemoved (spell_ref):
+		return LSR_INVALID
 	spell = GemRB.GetSpell (spell_ref)
 	level = spell['SpellLevel']
 

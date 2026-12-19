@@ -131,8 +131,18 @@ namespace {
 	bool InSpellList(const std::string& name, bool wizard, int level)
 	{
 		const std::string prefix = wizard ? "SPWI" : "SPPR";
-		if (name.size() != 7 || !SameName(name.substr(0, 4), prefix) || name[4] != char('0' + level)) return false;
+		if (name.size() != 7 || !SameName(name.substr(0, 4), prefix)) return false;
 		if (!isdigit(static_cast<unsigned char>(name[5])) || !isdigit(static_cast<unsigned char>(name[6]))) return false;
+		// 5espells.2da: a spell the lists offer at another level (LEVEL), or not at all (REMOVED)
+		const FifthEditionRules& rules = FifthEditionRules::Active();
+		const ResRef ref(name.c_str());
+		if (rules.SpellRemoved(ref)) return false;
+		if (!rules.ListedAtNameLevel(ref)) {
+			const auto moved = rules.MovedTo(wizard, level);
+			if (std::find(moved.begin(), moved.end(), ref) == moved.end()) return false;
+		} else if (name[4] != char('0' + level)) {
+			return false;
+		}
 		const int index = (name[5] - '0') * 10 + (name[6] - '0');
 		if (index < 1) return false;
 		AutoTable hidden = Table("hidespl");
@@ -459,6 +469,7 @@ namespace CommandDetail {
 			if (next->ints[1] != 1) return Refuse(reason, "one scroll is used");
 			if (ScrollSpell(actor, next->ints[0]) != cmd.resref) return Refuse(reason, "no scroll of that spell in the slot");
 			if (facts.type != IE_SPL_WIZARD || !CanLearnScrolls(actor)) return Refuse(reason, "the actor can't learn from scrolls");
+			if (FifthEditionRules::Active().SpellRemoved(cmd.resref)) return Refuse(reason, "a spell the 5e rules removed");
 			return true;
 		}
 

@@ -171,6 +171,42 @@ def SpellRow (spell):
 		row[column] = str(table.GetValue (spell.upper (), column, GTV_STR))
 	return row
 
+def SpellsTable ():
+	return GemRB.LoadTable ("5espells", True, True)
+
+def SpellNumber (spell, column):
+	"""A number column of a spell's 5espells.2da row (0 without one)."""
+	table = SpellsTable ()
+	if not table or not spell or table.GetColumnIndex (column) is None or table.GetRowIndex (spell.upper ()) is None:
+		return 0
+	value = str(table.GetValue (spell.upper (), column, GTV_STR))
+	return int(value) if value.isdigit () else 0
+
+def SpellRemoved (spell):
+	"""A spell the 5e rules removed (REMOVED): the class lists leave it out, scrolls can't teach it."""
+	return SpellNumber (spell, "REMOVED") != 0
+
+def ListedAtNameLevel (spell):
+	"""Whether the class lists offer a SPWI/SPPR spell at its name's level (not moved by LEVEL, nor REMOVED)."""
+	if SpellRemoved (spell):
+		return False
+	level = SpellNumber (spell, "LEVEL")
+	return not level or str(level) == spell[4:5]
+
+def MovedTo (prefix, level):
+	"""The spells of prefix (SPWI, SPPR) the class lists offer at level, moved there from another (LEVEL)."""
+	table = SpellsTable ()
+	if not table or table.GetColumnIndex ("LEVEL") is None:
+		return []
+	moved = []
+	for row in range (table.GetRowCount ()):
+		name = table.GetRowName (row).upper ()
+		if len(name) != 7 or not name.startswith (prefix) or not name[4:].isdigit () or name[4] == str(level):
+			continue
+		if SpellNumber (name, "LEVEL") == level and not SpellRemoved (name):
+			moved.append (name)
+	return moved
+
 def Upcastable (spell):
 	"""Whether a spell grows when cast from a higher slot (UPDICE or UPREPEAT), with UPCASTING on."""
 	if not Upcasting ():
