@@ -26,6 +26,8 @@
 #include "../../core/GameData.h"
 #include "../../core/Interface.h"
 #include "../../core/InterfaceConfig.h"
+#include "../../core/Inventory.h"
+#include "../../core/Item.h"
 #include "../../core/Logging/Logging.h"
 #include "../../core/PluginMgr.h"
 #include "../../core/Projectile.h"
@@ -46,6 +48,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <gtest/gtest.h>
+#include <iostream>
 #include <map>
 #include <set>
 #include <string>
@@ -1411,7 +1414,7 @@ namespace {
 		{
 			// the grants, and the subclass and order options (not the feats: their ability increases are the character's own)
 			static const std::set<std::string> subclasses { "BARBPATH", "FTRARCH", "ROGUEARC", "BARDCOL", "DIVORDER", "DOMAIN",
-									"PRIMORD", "CIRCLE", "OATH", "CONCLAVE", "TRADITN" };
+									"PRIMORD", "CIRCLE", "OATH", "CONCLAVE", "TRADITN", "TSFORM", "TSBENE" };
 			for (const auto& grant : FifthEditionRules::Active().grants) features.push_back(grant.spell);
 			for (const auto& option : FifthEditionRules::Active().choiceOptions) {
 				if (subclasses.count(option.group)) features.push_back(option.option);
@@ -1719,6 +1722,205 @@ TEST_F(Bg5eRealDataTest, WizardArcaneRecoveryAndTradition)
 	std::string reason;
 	ASSERT_TRUE(Choose(*game, *pc, "B5ASEVO", &reason)) << reason;
 	EXPECT_TRUE(Rules().HasNamedState(*pc, "SCULPT_SPELLS"));
+}
+
+namespace {
+	// the first of the game's wizard spells of a school (SPL PrimaryType: 2 conjuration, 4 enchantment, 6 invocation)
+	ResRef WizardSpellOfSchool(int school)
+	{
+		for (int level = 1; level <= 9; ++level) {
+			for (int index = 1; index <= 30; ++index) {
+				const ResRef ref(fmt::format("SPWI{}{:02}", level, index));
+				const Spell* spl = gamedata->GetSpell(ref, true);
+				if (!spl) continue;
+				const bool match = int(spl->PrimaryType) == school;
+				gamedata->FreeSpell(spl, ref, false);
+				if (match) return ref;
+			}
+		}
+		return ResRef();
+	}
+
+	void ForgetInnates(Actor& actor, std::initializer_list<const char*> innates)
+	{
+		for (const char* innate : innates) {
+			while (actor.spellbook.KnowSpell(ResRef(innate))) actor.spellbook.RemoveSpell(ResRef(innate));
+		}
+	}
+}
+
+// the 2014 schools beside the 2024 four (user decision 2026-12-18): each BG2 specialist kit is its own school, and
+// the schools' features at wizard levels 3, 6, 10 and 14 (rules-spec 7e)
+TEST_F(Bg5eRealDataTest, SpecialistKitsHaveTheirOwnSchool)
+{
+	Actor* pc = game->GetPC(0, false);
+	const std::pair<const char*, const char*> kits[] = { { "CONJURER", "B5ASCON" }, { "ENCHANTER", "B5ASENC" }, { "NECROMANCER", "B5ASNEC" }, { "TRANSMUTER", "B5ASTRN" }, { "INVOKER", "B5ASEVO" } };
+	for (const auto& kit : kits) {
+		const Remake wizard(pc, MAGE, kit.first, 3);
+		ASSERT_NE(pc->GetBase(IE_KIT), 0x4000u) << kit.first;
+		EXPECT_TRUE(Features5e::GrantDue(*pc, ResRef(kit.second))) << kit.first;
+		Features5e::GrantFeatures(*pc);
+		EXPECT_TRUE(pc->fxqueue.HasSource(ResRef(kit.second))) << kit.first;
+		// the school is the tradition: nothing left to choose
+		EXPECT_FALSE(ChoicesOf(*pc).count("TRADITN")) << kit.first;
+		ForgetInnates(*pc, { "B5ACMCJ", "B5AEHYP" });
+	}
+}
+
+TEST_F(Bg5eRealDataTest, SchoolsOfConjurationEnchantmentAndNecromancy)
+{
+	Actor* pc = game->GetPC(0, false);
+	Actor* other = game->GetPartySize(false) > 1 ? game->GetPC(1, false) : nullptr;
+	{
+		const Remake conjurer(pc, MAGE, "CONJURER", 14);
+		Features5e::GrantFeatures(*pc);
+		EXPECT_TRUE(pc->spellbook.KnowSpell(ResRef("B5ACMCJ"))) << "Minor Conjuration";
+		EXPECT_TRUE(pc->spellbook.KnowSpell(ResRef("B5ACBTR"))) << "Benign Transposition";
+		const Spell* transposition = gamedata->GetSpell(ResRef("B5ACBTR"), true);
+		ASSERT_NE(transposition, nullptr) << "the tp2's copy of Dimension Door";
+		EXPECT_EQ(transposition->SpellType, IE_SPL_INNATE);
+		gamedata->FreeSpell(transposition, ResRef("B5ACBTR"), false);
+		EXPECT_TRUE(Rules().HasNamedState(*pc, "FOCUSED_CONJURATION"));
+		EXPECT_TRUE(Rules().HasNamedState(*pc, "DURABLE_SUMMONS"));
+		// Focused Conjuration: concentration on a conjuration spell is not broken by damage, on others it is checked
+		const ResRef conjuration = WizardSpellOfSchool(2);
+		ASSERT_FALSE(conjuration.IsEmpty());
+		pc->combat5e.concentration = conjuration;
+		EXPECT_TRUE(Features5e::ConcentrationKept(*pc));
+		Combat5e::ConcentrationCheck(*pc, 1000);
+		EXPECT_EQ(pc->combat5e.concentration, conjuration) << "no save at all";
+		pc->combat5e.concentration = WizardSpellOfSchool(6);
+		EXPECT_FALSE(Features5e::ConcentrationKept(*pc));
+		pc->combat5e.concentration = ResRef();
+		// Durable Summons: 30 more hit points for whatever the conjurer summons
+		if (other) {
+			const ieDword maxHP = other->GetBase(IE_MAXHITPOINTS);
+			const ieDword hp = other->GetBase(IE_HITPOINTS);
+			Features5e::Summoned(*pc, *other);
+			EXPECT_EQ(other->GetBase(IE_MAXHITPOINTS), maxHP + 30);
+			EXPECT_EQ(other->GetBase(IE_HITPOINTS), hp + 30);
+			other->SetBase(IE_MAXHITPOINTS, maxHP);
+			other->SetBase(IE_HITPOINTS, hp);
+		}
+		ForgetInnates(*pc, { "B5ACMCJ", "B5ACBTR" });
+	}
+	{
+		const Remake enchanter(pc, MAGE, "ENCHANTER", 14);
+		Features5e::GrantFeatures(*pc);
+		EXPECT_TRUE(pc->spellbook.KnowSpell(ResRef("B5AEHYP"))) << "Hypnotic Gaze";
+		EXPECT_TRUE(pc->spellbook.KnowSpell(ResRef("B5AEICH"))) << "Instinctive Charm";
+		EXPECT_TRUE(Rules().HasNamedState(*pc, "SPLIT_ENCHANTMENT"));
+		EXPECT_EQ(Rules().GetSpell(ResRef("B5AEICH"))->action, FifthEditionRules::SpellRules::Action::Bonus);
+		ForgetInnates(*pc, { "B5AEHYP", "B5AEICH" });
+	}
+	{
+		const Remake necromancer(pc, MAGE, "NECROMANCER", 14);
+		const bool knewAnimateDead = pc->spellbook.KnowSpell(ResRef("SPWI501"));
+		Features5e::GrantFeatures(*pc);
+		EXPECT_TRUE(Rules().HasNamedState(*pc, "GRIM_HARVEST"));
+		EXPECT_TRUE(Rules().HasNamedState(*pc, "UNDEAD_THRALLS"));
+		EXPECT_TRUE(pc->spellbook.KnowSpell(ResRef("SPWI501"))) << "Undead Thralls: Animate Dead";
+		EXPECT_TRUE(pc->spellbook.KnowSpell(ResRef("B5ANCMU"))) << "Command Undead";
+		// Grim Harvest: a 1st-level spell's kill heals twice its level, once a round
+		if (other) {
+			const ieDword hp = pc->GetBase(IE_HITPOINTS);
+			pc->NewBase(IE_HITPOINTS, 1, MOD_ABSOLUTE);
+			const int low = int(pc->GetStat(IE_HITPOINTS));
+			const int maxHP = int(pc->GetStat(IE_MAXHITPOINTS));
+			const ResRef evocation = WizardSpellOfSchool(6);
+			const Spell* spl = gamedata->GetSpell(evocation, true);
+			ASSERT_NE(spl, nullptr);
+			const int level = std::max(1, int(spl->SpellLevel));
+			gamedata->FreeSpell(spl, evocation, false);
+			Features5e::SpellKill(*pc, *other, evocation);
+			EXPECT_EQ(int(pc->GetStat(IE_HITPOINTS)), std::min(low + 2 * level, maxHP)) << evocation.c_str();
+			Features5e::SpellKill(*pc, *other, evocation);
+			EXPECT_EQ(int(pc->GetStat(IE_HITPOINTS)), std::min(low + 2 * level, maxHP)) << "once a round";
+			pc->SetBase(IE_HITPOINTS, hp);
+		}
+		if (!knewAnimateDead) pc->spellbook.RemoveSpell(ResRef("SPWI501"));
+		ForgetInnates(*pc, { "B5ANCMU" });
+	}
+}
+
+TEST_F(Bg5eRealDataTest, TransmutersStoneIsMadeChosenAndUsedUp)
+{
+	Actor* pc = game->GetPC(0, false);
+	EXPECT_EQ(Rules().stones.size(), 32u) << "5estone.2da: 4 forms x 8 benefits";
+	{
+		// only a transmuter chooses a stone
+		const Remake evoker(pc, MAGE, "INVOKER", 14);
+		Features5e::GrantFeatures(*pc);
+		EXPECT_FALSE(ChoicesOf(*pc).count("TSFORM"));
+		ForgetInnates(*pc, { "B5AAWRD" });
+	}
+	const Remake transmuter(pc, MAGE, "TRANSMUTER", 5);
+	Features5e::GrantFeatures(*pc);
+	EXPECT_FALSE(ChoicesOf(*pc).count("TSFORM")) << "from wizard level 6";
+	pc->SetBase(IE_LEVEL, 14);
+	Features5e::GrantFeatures(*pc);
+	auto choices = ChoicesOf(*pc);
+	ASSERT_TRUE(choices.count("TSFORM"));
+	ASSERT_TRUE(choices.count("TSBENE"));
+	EXPECT_EQ(choices["TSFORM"].options.size(), 4u);
+	EXPECT_EQ(choices["TSBENE"].options.size(), 8u);
+	EXPECT_TRUE(pc->spellbook.KnowSpell(ResRef("B5ATMKS")));
+	EXPECT_TRUE(pc->spellbook.KnowSpell(ResRef("B5ATSHP"))) << "Shapechanger";
+	EXPECT_EQ(Features5e::PoolMax(*pc, ResRef("SHAPECHG")), 1);
+	EXPECT_FALSE(Features5e::CanPay(*pc, ResRef("B5ATPAN"))) << "no stone yet";
+
+	// a ring of fire resistance
+	std::string reason;
+	ASSERT_TRUE(Choose(*game, *pc, "B5ATFRG", &reason)) << reason;
+	EXPECT_EQ(Features5e::StoneOf(*pc), nullptr);
+	ASSERT_TRUE(Choose(*game, *pc, "B5ATBFI", &reason)) << reason;
+	ASSERT_NE(Features5e::StoneOf(*pc), nullptr);
+	EXPECT_EQ(Features5e::StoneOf(*pc)->item, ResRef("B5TSRFI"));
+	EXPECT_TRUE(pc->inventory.HasItem(ResRef("B5TSRFI"), 0));
+	EXPECT_TRUE(Features5e::StoneCarried(*pc));
+	EXPECT_FALSE(Choose(*game, *pc, "B5ATBCO", &reason)) << "one benefit";
+	EXPECT_FALSE(Features5e::MakeStone(*pc)) << "one stone";
+	EXPECT_EQ(pc->inventory.CountItems(ResRef("B5TSRFI"), false), 1);
+	// an item of the game: its name and its equipping effect
+	const Item* ring = gamedata->GetItem(ResRef("B5TSRFI"), true);
+	ASSERT_NE(ring, nullptr);
+	EXPECT_EQ(ring->ItemType, 10u);
+	ASSERT_EQ(ring->equipping_features.size(), 1u);
+	EXPECT_EQ(ring->equipping_features[0]->Opcode, 30u);
+	EXPECT_EQ(ring->equipping_features[0]->Parameter1, 50u);
+	gamedata->FreeItem(ring, ResRef("B5TSRFI"), false);
+
+	// made anew: the ring is gone wherever it is, the form and the benefit are chosen again
+	Features5e::SpellReleased(*pc, ResRef("B5ATMKS"));
+	EXPECT_FALSE(pc->inventory.HasItem(ResRef("B5TSRFI"), 0));
+	EXPECT_EQ(Features5e::StoneOf(*pc), nullptr);
+	choices = ChoicesOf(*pc);
+	EXPECT_TRUE(choices.count("TSFORM") && choices.count("TSBENE"));
+	ASSERT_TRUE(Choose(*game, *pc, "B5ATFAM", &reason)) << reason;
+	ASSERT_TRUE(Choose(*game, *pc, "B5ATBCN", &reason)) << reason;
+	EXPECT_TRUE(pc->inventory.HasItem(ResRef("B5TSACN"), 0)) << "an amulet of Constitution";
+
+	// the stone of Constitution's state: proficiency in Constitution (death) saves while worn
+	const int before = Rules().SaveModifier(*pc, 2);
+	static EffectRef fx_set_state_ref = { "State:Set", -1 };
+	auto fx = EffectQueue::CreateEffect(fx_set_state_ref, 0, ieDword(Rules().namedStates.at("SAVE_PROF_CON")), FX_DURATION_INSTANT_LIMITED);
+	ASSERT_TRUE(fx);
+	fx->IsVariable = 1;
+	fx->Duration = 60;
+	core->ApplyEffect(std::move(fx), pc, pc);
+	EXPECT_EQ(Rules().SaveModifier(*pc, 2), before + FifthEditionRules::ProficiencyBonus(Rules().ProficiencyLevel(*pc)));
+	pc->fxqueue.RemoveAllEffectsWithParam(fx_set_state_ref, ieDword(Rules().namedStates.at("SAVE_PROF_CON")));
+	pc->RefreshEffects();
+
+	// Master Transmuter uses the stone up
+	EXPECT_TRUE(pc->spellbook.KnowSpell(ResRef("B5ATPAN")));
+	EXPECT_TRUE(pc->spellbook.KnowSpell(ResRef("B5ATRLF")));
+	EXPECT_TRUE(pc->spellbook.KnowSpell(ResRef("B5ATMTR")));
+	EXPECT_TRUE(Features5e::CanPay(*pc, ResRef("B5ATPAN")));
+	Features5e::SpellReleased(*pc, ResRef("B5ATPAN"));
+	EXPECT_FALSE(pc->inventory.HasItem(ResRef("B5TSACN"), 0));
+	EXPECT_FALSE(Features5e::CanPay(*pc, ResRef("B5ATRLF")));
+	ForgetInnates(*pc, { "B5ATMKS", "B5ATSHP", "B5ATPAN", "B5ATRLF", "B5ATMTR" });
 }
 
 TEST_F(Bg5eRealDataTest, FighterIndomitableAndArchetype)

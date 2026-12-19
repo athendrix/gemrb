@@ -1967,6 +1967,8 @@ Actor* Interface::SummonCreature(const ResRef& resource, const ResRef& animRes, 
 		map->AddActor(ab, true);
 		ab->SetPosition(position, true, Size(), ab->circleSize);
 		ab->RefreshEffects();
+		// 5e: the summoner's features (Durable Summons, Undead Thralls)
+		if (summoner) Features5e::Summoned(*summoner, *ab);
 
 		// guessing, since this trigger was unused in the originals — likely duplicating LastSummoner
 		if (Owner) {

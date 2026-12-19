@@ -18,9 +18,11 @@
 #include "Spell.h"
 #include "Spellbook.h"
 #include "TableMgr.h"
+#include "TileMap.h"
 
 #include "Logging/Logging.h"
 #include "Scriptable/Actor.h"
+#include "Scriptable/Container.h"
 
 #include <algorithm>
 
@@ -173,6 +175,106 @@ namespace Features5e {
 
 	// --- spell costs ---
 
+	// --- the Transmuter's Stone (5estone.2da) ---
+
+	const FifthEditionRules::Stone* StoneOf(const Actor& actor)
+	{
+		const FifthEditionRules& rules = Rules();
+		for (const auto& stone : rules.stones) {
+			const auto* form = rules.GetChoice(stone.form);
+			const auto* benefit = rules.GetChoice(stone.benefit);
+			if (form && benefit && HasFeature(actor, *form) && HasFeature(actor, *benefit)) return &stone;
+		}
+		return nullptr;
+	}
+
+	namespace {
+		// the inventories that can hold an item the party has: party members (and the actor itself), the seats' hands
+		bool PartyCarries(const Actor& actor, const ResRef& item)
+		{
+			if (actor.inventory.HasItem(item, 0)) return true;
+			const Game* game = core->GetGame();
+			if (!game) return false;
+			for (int i = 0; i < game->GetPartySize(false); ++i) {
+				const Actor* pc = game->GetPC(size_t(i), false);
+				if (pc && pc->inventory.HasItem(item, 0)) return true;
+			}
+			for (const auto& held : game->GetHeldItems()) {
+				if (held.second && held.second->ItemResRef == item) return true;
+			}
+			return false;
+		}
+	}
+
+	bool StoneCarried(const Actor& actor)
+	{
+		const auto* stone = StoneOf(actor);
+		return stone && PartyCarries(actor, stone->item);
+	}
+
+	int DestroyItems(const Actor& owner, const ResRef& item)
+	{
+		int destroyed = 0;
+		Game* game = core->GetGame();
+		auto fromInventory = [&destroyed, &item](Inventory& inventory) {
+			destroyed += int(inventory.DestroyItem(item, 0, ieDword(~0u)));
+		};
+		if (game) {
+			for (int i = 0; i < game->GetPartySize(false); ++i) {
+				Actor* pc = game->GetPC(size_t(i), false);
+				if (pc) fromInventory(pc->inventory);
+			}
+			// whatever a seat holds in its hand
+			std::vector<uint8_t> hands;
+			for (const auto& held : game->GetHeldItems()) {
+				if (held.second && held.second->ItemResRef == item) hands.push_back(held.first);
+			}
+			for (uint8_t seat : hands) {
+				delete game->GetHeldItem(seat);
+				game->SetHeldItem(seat, nullptr);
+				++destroyed;
+			}
+			// the loaded areas: their creatures, piles and containers
+			for (size_t m = 0; m < game->GetLoadedMapCount(); ++m) {
+				Map* map = game->GetMap(unsigned(m));
+				if (!map) continue;
+				for (Actor* actor : map->GetAllActors()) {
+					if (!actor->InParty) fromInventory(actor->inventory);
+				}
+				const TileMap* tiles = map->GetTileMap();
+				for (size_t c = 0; tiles && c < tiles->GetContainerCount(); ++c) {
+					Container* container = tiles->GetContainer(c);
+					if (container) fromInventory(container->inventory);
+				}
+			}
+		} else {
+			fromInventory(const_cast<Actor&>(owner).inventory);
+		}
+		return destroyed;
+	}
+
+	void ForgetStone(Actor& actor)
+	{
+		const auto* stone = StoneOf(actor);
+		if (stone) DestroyItems(actor, stone->item);
+		// every form and benefit option the actor has is taken back: they are chosen again (the level-up screen's
+		// feature choice), and with both the new stone is made
+		const FifthEditionRules& rules = Rules();
+		for (const auto& each : rules.stones) {
+			for (const ResRef& option : { each.form, each.benefit }) {
+				if (actor.fxqueue.HasSource(option)) actor.fxqueue.RemoveAllEffects(option);
+			}
+		}
+	}
+
+	bool MakeStone(Actor& actor)
+	{
+		const auto* stone = StoneOf(actor);
+		if (!stone || PartyCarries(actor, stone->item)) return false;
+		actor.inventory.AddSlotItemRes(stone->item, SLOT_ONLYINVENTORY, 0, 0, 0);
+		return true;
+	}
+
 	bool CanPay(const Actor& actor, const ResRef& spell)
 	{
 		const auto* spellRules = Rules().GetSpell(spell);
@@ -193,6 +295,8 @@ namespace Features5e {
 			if (!total || book.ReadyCharges(WizardBook, level) >= book.GetMemorizableSpellsCount(WizardBook, level, true)) return false;
 		}
 		if (spellRules->metamagic && actor.combat5e.metamagic) return false; // one metamagic per spell
+		// Master Transmuter: only with the caster's stone at hand (the party carries it)
+		if (spellRules->stone == FifthEditionRules::SpellRules::StoneUse::Use && !StoneCarried(actor)) return false;
 		return true;
 	}
 
@@ -222,6 +326,13 @@ namespace Features5e {
 		}
 		// at will: ready again
 		if (spellRules->atWill) caster.spellbook.ChargeSpell(spell, IE_SPELL_TYPE_INNATE);
+		// the Transmuter's Stone: made anew (the old one goes, its form and benefit are chosen again) or used up
+		if (spellRules->stone == FifthEditionRules::SpellRules::StoneUse::Make) {
+			ForgetStone(caster);
+		} else if (spellRules->stone == FifthEditionRules::SpellRules::StoneUse::Use) {
+			const auto* stone = StoneOf(caster);
+			if (stone) DestroyItems(caster, stone->item);
+		}
 	}
 
 	// --- Pact Magic ---
@@ -338,9 +449,16 @@ namespace Features5e {
 		return (actor.combat5e.metamagic & FifthEditionRules::Quickened) && SlottedSpell(spell);
 	}
 
+	static int SpellSchool(const ResRef& spell, int& level);
+
 	ieDword TwinTarget(const Actor& caster, const ResRef& spell, ieDword target)
 	{
-		if (!(caster.combat5e.metamagic & FifthEditionRules::Twinned) || !target || !SlottedSpell(spell)) return 0;
+		if (!target || !SlottedSpell(spell)) return 0;
+		// Split Enchantment (School of Enchantment, level 10): an enchantment spell is twinned without metamagic
+		constexpr int enchantment = 4;
+		int level = 0;
+		const bool split = Rules().HasNamedState(caster, "SPLIT_ENCHANTMENT") && SpellSchool(spell, level) == enchantment;
+		if (!(caster.combat5e.metamagic & FifthEditionRules::Twinned) && !split) return 0;
 		const Map* area = caster.GetCurrentArea();
 		const Actor* first = area ? area->GetActorByGlobalID(target) : nullptr;
 		if (!first || first == &caster) return 0;
@@ -832,6 +950,58 @@ namespace Features5e {
 		}
 	}
 
+	// --- the 2014 wizard schools (rules-spec 7e) ---
+
+	void SpellKill(Actor& caster, const Actor& victim, const ResRef& spell)
+	{
+		const FifthEditionRules& rules = Rules();
+		if (!rules.loaded || &caster == &victim || !rules.HasNamedState(caster, "GRIM_HARVEST")) return;
+		// not constructs and undead
+		if (victim.GetStat(IE_GENERAL) == GEN_UNDEAD || victim.GetStat(IE_EA) == EA_INANIMATE) return;
+		if (!SlottedSpell(spell) || caster.GetStat(IE_STATE_ID) & STATE_DEAD) return;
+		// once per turn: the first kill of a round (a fireball's victims heal once)
+		if (!OncePerRound(caster, "GRIM_USED", 0)) return;
+		int level = 0;
+		constexpr int necromancy = 7;
+		const int school = SpellSchool(spell, level);
+		const int healed = std::max(1, level) * (school == necromancy ? 3 : 2);
+		caster.NewBase(IE_HITPOINTS, ieDword(healed), MOD_ADDITIVE); // as a healing effect: up to the maximum
+		if (core->HasFeedback(FT_COMBAT)) {
+			displaymsg->DisplayStringName(fmt::format(u"Grim Harvest: {} hit points", healed), GUIColors::WHITE, &caster);
+		}
+	}
+
+	static int ProficiencyOf(const Actor& actor);
+
+	void Summoned(const Actor& summoner, Actor& creature)
+	{
+		const FifthEditionRules& rules = Rules();
+		if (!rules.loaded) return;
+		int extraHP = 0;
+		// Durable Summons (School of Conjuration, level 14): 30 more hit points
+		if (rules.HasNamedState(summoner, "DURABLE_SUMMONS")) extraHP += 30;
+		// Undead Thralls (School of Necromancy, level 6): undead gain the wizard's level in hit points and its
+		// proficiency bonus on their damage
+		if (rules.HasNamedState(summoner, "UNDEAD_THRALLS") && creature.GetStat(IE_GENERAL) == GEN_UNDEAD) {
+			constexpr ieDword mage = 1;
+			extraHP += std::max(1, ClassLevel(summoner, mage));
+			creature.SetBase(IE_DAMAGEBONUS, creature.GetBase(IE_DAMAGEBONUS) + ieDword(ProficiencyOf(summoner)));
+		}
+		if (!extraHP) return;
+		creature.SetBase(IE_MAXHITPOINTS, creature.GetBase(IE_MAXHITPOINTS) + ieDword(extraHP));
+		creature.SetBase(IE_HITPOINTS, creature.GetBase(IE_HITPOINTS) + ieDword(extraHP));
+	}
+
+	bool ConcentrationKept(const Actor& actor)
+	{
+		const FifthEditionRules& rules = Rules();
+		// Focused Conjuration (School of Conjuration, level 10): damage doesn't break concentration on a conjuration
+		if (actor.combat5e.concentration.IsEmpty() || !rules.HasNamedState(actor, "FOCUSED_CONJURATION")) return false;
+		int level = 0;
+		constexpr int conjuration = 2;
+		return SpellSchool(actor.combat5e.concentration, level) == conjuration;
+	}
+
 	// --- feats and weapon mastery ---
 
 	static int ProficiencyOf(const Actor& actor)
@@ -1070,6 +1240,10 @@ namespace Features5e {
 	{
 		if (group.raceID) return actor.GetBase(IE_RACE) == group.raceID ? CharacterLevel(actor) : 0;
 		if (!group.kit.empty() && !KitSpecMatches(group.kit, KitRowName(actor))) return 0;
+		if (!group.needs.IsEmpty()) {
+			const auto* needs = Rules().GetChoice(group.needs);
+			if (!needs || !HasFeature(actor, *needs)) return 0;
+		}
 		return ClassLevel(actor, group.classID);
 	}
 
@@ -1206,6 +1380,8 @@ namespace Features5e {
 		const bool taken = OptionCount(actor, *choice) > before || (!had && actor.fxqueue.HasSource(option));
 		// the subclass's features of the levels the character already has
 		if (taken) GrantFeatures(actor);
+		// a Transmuter's Stone's form and benefit: with both, the stone is made
+		if (taken) MakeStone(actor);
 		return taken;
 	}
 }

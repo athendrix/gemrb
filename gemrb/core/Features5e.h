@@ -92,6 +92,31 @@ namespace Features5e {
 	/** The actor killed a creature (Actor::Die): its kit's and its chosen options' ONKILL spells (Dark One's Blessing). */
 	GEM_EXPORT void Killed(Actor& killer, const Actor& victim);
 
+	// --- the 2014 wizard schools (rules-spec 7e; STATE_ rows of 5erules.2da) ---
+
+	/**
+	 * The caster's slotted spell killed victim (fx_damage): Grim Harvest (STATE_GRIM_HARVEST) heals the caster twice the
+	 * spell's level, three times for a necromancy spell, once a round (STATE_GRIM_USED); not for undead or constructs.
+	 */
+	GEM_EXPORT void SpellKill(Actor& caster, const Actor& victim, const ResRef& spell);
+	/** A creature the summoner summoned (Interface::SummonCreature): Durable Summons, Undead Thralls. */
+	GEM_EXPORT void Summoned(const Actor& summoner, Actor& creature);
+	/** Focused Conjuration: damage does not break the actor's concentration on its conjuration spell. */
+	GEM_EXPORT bool ConcentrationKept(const Actor& actor);
+
+	// --- the Transmuter's Stone (5estone.2da; 5espells.2da STONE) ---
+
+	/** The stone the actor's chosen form and benefit make, or nullptr. */
+	GEM_EXPORT const FifthEditionRules::Stone* StoneOf(const Actor& actor);
+	/** Whether the actor's stone exists in the party (an inventory, a seat's hand). */
+	GEM_EXPORT bool StoneCarried(const Actor& actor);
+	/** Creates the actor's stone in its inventory (or at its feet) unless the party has it already; whether it did. */
+	GEM_EXPORT bool MakeStone(Actor& actor);
+	/** Destroys the actor's stone wherever it is and takes its form and benefit back, to be chosen again. */
+	GEM_EXPORT void ForgetStone(Actor& actor);
+	/** Destroys every copy of item: party inventories, the seats' hands, the loaded areas' creatures and containers. */
+	GEM_EXPORT int DestroyItems(const Actor& owner, const ResRef& item);
+
 	// --- feats and weapon mastery (5efeats.2da, 5emastry.2da, 5emprops.2da; STATE_ rows of 5erules.2da) ---
 
 	/** What a weapon attack is (Actor::attackContext5e): the first of the actor's round, an opportunity attack. */

@@ -148,6 +148,19 @@ struct GEM_EXPORT FifthEditionRules {
 		const std::string& Family() const { return family.empty() ? name : family; }
 		// RACE: a species' choice (a Goliath's Giant Ancestry): CLASS is '*' and the counts go by character level
 		ieDword raceID = 0;
+		// NEEDS: an option (5echoice.2da row) the character must have for the group to count, '*' none: a subclass's
+		// own choices (the Transmuter's Stone's form and benefit)
+		ResRef needs;
+	};
+	/**
+	 * 5estone.2da (rows: item resrefs; FORM, BENEFIT): the Transmuter's Stone a character with both options carries
+	 * (fork/5e/README.md "Transmuter's Stone"). The options are choices of the level-up screen; with both chosen the
+	 * engine creates the item, a STONE MAKE spell destroys it and takes the options back, STONE USE destroys it.
+	 */
+	struct Stone {
+		ResRef item;
+		ResRef form;
+		ResRef benefit;
 	};
 
 	// --- character creation: ability scores, backgrounds, feats (core/Chargen5e.h) ---
@@ -372,6 +385,14 @@ struct GEM_EXPORT FifthEditionRules {
 		int nextHitDice = 0; // NEXTHIT: XdY more damage on the caster's next weapon hit while it carries the spell's effects (Divine Smite)
 		int nextHitSides = 0;
 		bool poolHeal = false; // HEAL: POOL, the spell's healing is what the target is missing, paid from the COST pool (Lay on Hands)
+		// STONE: MAKE (the caster's Transmuter's Stone is destroyed and its form and benefit chosen again) or USE
+		// (the spell needs the caster's stone, which it uses up); see Stone
+		enum class StoneUse : uint8_t {
+			None,
+			Make,
+			Use
+		};
+		StoneUse stone = StoneUse::None;
 	};
 	/** METAMAGIC bits: Quickened (a bonus action), Twinned (a second target), Empowered (better damage dice), Careful (allies save). */
 	enum Metamagic : uint8_t {
@@ -390,6 +411,7 @@ struct GEM_EXPORT FifthEditionRules {
 	std::vector<ChoiceOption> choiceOptions;
 	const ChoiceOption* GetChoice(const ResRef& option) const;
 	const ChoiceGroup* GetChoiceGroup(const std::string& group) const;
+	std::vector<Stone> stones;
 	std::map<std::string, int> namedStates; // the STATE_ rows of 5erules.2da (names without the prefix)
 	/** Whether the actor is in the spell state of a STATE_ row (false without the row). */
 	bool HasNamedState(const Actor& actor, const std::string& name) const;

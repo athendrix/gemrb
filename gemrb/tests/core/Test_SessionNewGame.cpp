@@ -1922,6 +1922,42 @@ TEST_F(Eet5eRealDataTest, BaldursGateAndSiegeOfDragonspearContentIs5e)
 	EXPECT_EQ(hpclass->QueryField("DWARVEN_DEFENDER", "TABLE"), "HPWAR");
 }
 
+// the 2014 wizard schools (component 90): their tables, the innate copies of the game's spells, the 32 stones
+TEST_F(Eet5eRealDataTest, TheTwentyFourteenSchoolsInstallOnEet)
+{
+	AutoTable grants = gamedata->LoadTable("5egrant", true);
+	ASSERT_TRUE(grants);
+	// the BG2 specialists (Edwin; BG1's Xan) get their own school
+	const std::pair<const char*, const char*> schools[] = { { "B5ASCON", "CONJURER" }, { "B5ASENC", "ENCHANTER" }, { "B5ASNEC", "NECROMANCER" }, { "B5ASTRN", "TRANSMUTER" } };
+	for (const auto& school : schools) {
+		bool granted = false;
+		for (TableMgr::index_t row = 0; row < grants->GetRowCount(); ++row) {
+			granted = granted || (grants->GetRowName(row) == school.first && grants->QueryField(row, grants->GetColumnIndex("KIT")) == school.second);
+		}
+		EXPECT_TRUE(granted) << school.second;
+	}
+	AutoTable picks = gamedata->LoadTable("5epicks", true);
+	ASSERT_TRUE(picks);
+	EXPECT_EQ(picks->QueryField("TSFORM", "NEEDS"), "B5ASTRN");
+	EXPECT_EQ(picks->QueryField("TSBENE", "6"), "1");
+	AutoTable stones = gamedata->LoadTable("5estone", true);
+	ASSERT_TRUE(stones);
+	EXPECT_EQ(stones->GetRowCount(), 32u);
+	// Dimension Door, Polymorph Self, Raise Dead and Polymorph Other as the schools' innate abilities
+	for (const char* copy : { "B5ACBTR", "B5ATSHP", "B5ATRLF", "B5ATMTR" }) {
+		const Spell* spell = gamedata->GetSpell(ResRef(copy), true);
+		ASSERT_NE(spell, nullptr) << copy;
+		EXPECT_EQ(spell->SpellType, IE_SPL_INNATE) << copy;
+		EXPECT_FALSE(spell->ext_headers.empty()) << copy;
+		gamedata->FreeSpell(spell, ResRef(copy), false);
+	}
+	const Item* belt = gamedata->GetItem(ResRef("B5TSBLI"), true);
+	ASSERT_NE(belt, nullptr);
+	EXPECT_EQ(belt->ItemType, 3u);
+	EXPECT_EQ(belt->equipping_features.size(), 1u);
+	gamedata->FreeItem(belt, ResRef("B5TSBLI"), false);
+}
+
 TEST_F(Eet5eRealDataTest, SiegeOfDragonspearRunsTheModsBlocks)
 {
 	Server server;

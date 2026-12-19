@@ -480,6 +480,8 @@ namespace Combat5e {
 			EndConcentration(actor);
 			return;
 		}
+		// Focused Conjuration: no save needed
+		if (Features5e::ConcentrationKept(actor)) return;
 		const FifthEditionRules& rules = Rules();
 		// a CON save: the engine's death save is the 5e CON save (rules-spec 4)
 		constexpr ieDword conSave = 2;

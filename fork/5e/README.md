@@ -409,11 +409,14 @@ are unchanged.
   rest, refilling short-rest pools and Pact Magic; `WILL`: the innate recharges after use),
   `COST PSLOT:n` (a priest slot: Divine Smite), `NEXTHIT` (dice the caster's next weapon hit adds
   while an effect of the spell is on it, then the effects go: Divine Smite), `HEAL POOL` (the heal
-  is what the target misses, as far as the `COST` pool goes, and that much is spent: Lay on Hands).
+  is what the target misses, as far as the `COST` pool goes, and that much is spent: Lay on Hands),
+  `STONE` (`MAKE`/`USE`: the Transmuter's Stone, below).
 - **`5epicks.2da`** (rows: choice groups) and **`5echoice.2da`** (rows: option spells): class
   features chosen at level up (Eldritch Invocations, Metamagic options, the Warlock's patron).
   `5epicks.2da`: `CLASS`, `KIT` (as in `5epools.2da`), then columns `1`..`20`: how many options of the
-  group a character has at that class level (the last column holds on). `5echoice.2da`: `GROUP`,
+  group a character has at that class level (the last column holds on), and `NEEDS` (optional, an
+  option the character must have for the group to count: a subclass's own choices, the Transmuter's
+  Stone's form and benefit). `5echoice.2da`: `GROUP`,
   `HOW` (`APPLY`: the spell is applied to the character, and it has the option while an effect of the
   spell is on it; `INNATE`: the innate ability is learnt, and it has the option while it knows it),
   `LEVEL` (the class level the option needs), `ONKILL` (as the kit column, for this option: a
@@ -443,6 +446,24 @@ are unchanged.
   `DISCIPLE_OF_LIFE`, `EMPOWERED_EVOCATION`, `SCULPT_SPELLS`, `SPELL_MASTERY`, `SIGNATURE_SPELLS`; the
   once-a-round states `SNEAK_USED`, `FRENZY_USED`, `BRUTAL_USED`, `DIVINE_USED`, `COLOSSUS_USED` (a
   one-round effect, so hashed and saved; without them the round's first attack counts).
+- **The 2014 wizard schools** (the mod's Schools of Conjuration, Enchantment, Necromancy and
+  Transmutation; `STATE_` rows, the rest is the mod's spells): `GRIM_HARVEST` (fx_damage →
+  `Features5e::SpellKill`: a slotted spell's kill heals the caster 2 × the spell's level, 3 × for a
+  necromancy one, not for undead or constructs, once a round with `GRIM_USED`), `FOCUSED_CONJURATION`
+  (`ConcentrationCheck` → `ConcentrationKept`: no save while concentrating on a conjuration spell),
+  `DURABLE_SUMMONS` (`Interface::SummonCreature` → `Summoned`: 30 more hit points, base),
+  `UNDEAD_THRALLS` (undead summoned: + the summoner's mage level in hit points and + its proficiency
+  bonus in `IE_DAMAGEBONUS`, base), `SPLIT_ENCHANTMENT` (`TwinTarget`: an enchantment spell of a slot
+  at one creature gets the Twinned Spell projectile without metamagic), `SAVE_PROF_CON`
+  (`SaveModifier`: proficiency in death saves, the stone of Constitution).
+- **The Transmuter's Stone** (`5estone.2da`, rows: item resrefs; `FORM`, `BENEFIT`: options of two
+  `5echoice.2da` groups). When a choice (`ChooseFeature`) leaves the character with a row's form and
+  benefit, the engine creates that item in its inventory (at its feet when full), unless the party
+  already carries it. `5espells.2da` `STONE MAKE`: releasing the spell destroys the stone wherever it
+  is (`DestroyItems`: party inventories, the seats' hands, creatures and containers of the loaded
+  areas) and removes the form and benefit options' effects, so they are chosen again; `STONE USE`: the
+  spell can be cast only while the party carries the stone (`CanPay`) and destroys it. The stone is
+  told apart by its resref: two transmuters with the same form and benefit share one.
 - State: pending metamagic and pools used are simulation state (hashed only when set; saved in the
   `C5EF` chunk; sent in the client's actor details). A long rest (8 hours) refills every pool.
 

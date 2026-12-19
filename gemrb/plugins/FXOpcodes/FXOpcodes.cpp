@@ -2,6 +2,7 @@
 //
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include "damages.h"
 #include "defsounds.h"
 #include "ie_feats.h" //cannot avoid declaring these
 #include "ie_stats.h"
@@ -11,6 +12,7 @@
 
 #include "DisplayMessage.h"
 #include "EffectQueue.h"
+#include "Features5e.h"
 #include "Game.h"
 #include "GameData.h"
 #include "GlobalTimer.h"
@@ -24,7 +26,6 @@
 #include "ScriptedAnimation.h"
 #include "Spell.h" //needed for fx_cast_spell feedback
 #include "TileMap.h" //needs for knock!
-#include "damages.h"
 
 #include "GUI/GameControl.h"
 #include "GameScript/GSUtils.h" //needs for MoveBetweenAreasCore
@@ -1408,7 +1409,13 @@ int fx_damage(Scriptable* /*Owner*/, Actor* target, Effect* fx)
 		return FX_NOT_APPLIED;
 	}
 
+	const bool wasAlive = !(target->GetStat(IE_STATE_ID) & STATE_DEAD) && target->GetBase(IE_HITPOINTS) > 0;
 	target->Damage(fx->Parameter1, damagetype, caster, modtype, fx->IsVariable, fx->SavingThrowType, fx->IsVariable);
+	// 5e Grim Harvest: the caster's spell killed the target
+	Actor* killer = Scriptable::As<Actor>(caster);
+	if (wasAlive && killer && target->GetBase(IE_HITPOINTS) <= 0 && !fx->SourceRef.IsEmpty()) {
+		Features5e::SpellKill(*killer, *target, fx->SourceRef);
+	}
 	//this effect doesn't stick
 	return FX_NOT_APPLIED;
 }

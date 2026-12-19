@@ -88,6 +88,9 @@ def GroupTitle (Group):
 		"OATH": "a Sacred Oath",
 		"CONCLAVE": "a Ranger Conclave",
 		"TRADITN": "an Arcane Tradition",
+		# the Transmuter's Stone: its form first (the groups come in table order), then its benefit
+		"TSFORM": "your Transmuter's Stone's form (ring, amulet, cloak or belt)",
+		"TSBENE": "your Transmuter's Stone's benefit",
 	}.get (Group, Group.title ())
 
 def Open (pc, Choices = None):

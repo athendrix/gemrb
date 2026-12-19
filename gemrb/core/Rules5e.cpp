@@ -266,6 +266,7 @@ static void LoadChoiceRules(FifthEditionRules& rules)
 	const auto kitColumn = picks->GetColumnIndex("KIT");
 	const auto familyColumn = picks->GetColumnIndex("FAMILY");
 	const auto raceColumn = picks->GetColumnIndex("RACE");
+	const auto needsColumn = picks->GetColumnIndex("NEEDS");
 	int raceSymbols = core->LoadSymbol("race");
 	auto raceIDs = raceSymbols >= 0 ? core->GetSymbol(raceSymbols) : nullptr;
 	for (TableMgr::index_t row = 0; row < picks->GetRowCount(); ++row) {
@@ -287,6 +288,8 @@ static void LoadChoiceRules(FifthEditionRules& rules)
 		group.kit = kit == "*" || kit == "0" ? "" : kit;
 		const std::string family = familyColumn == TableMgr::npos ? "*" : upper(picks->QueryField(row, familyColumn));
 		group.family = family == "*" || family == "0" || family.empty() ? name : family;
+		const std::string needs = needsColumn == TableMgr::npos ? "*" : upper(picks->QueryField(row, needsColumn));
+		if (needs != "*" && needs != "0" && !needs.empty() && needs.size() <= 8) group.needs = ResRef(needs);
 		for (int level = 1; level <= 100; ++level) {
 			const auto column = picks->GetColumnIndex(fmt::format("{}", level));
 			if (column == TableMgr::npos) break;
@@ -319,6 +322,40 @@ static void LoadChoiceRules(FifthEditionRules& rules)
 		const std::string kill = field(row, killColumn);
 		if (kill != "*" && !kill.empty() && kill.size() <= 8) option.onKill = ResRef(kill);
 		rules.choiceOptions.push_back(option);
+	}
+}
+
+// 5estone.2da (rows: item resrefs; FORM, BENEFIT: 5echoice.2da options): the Transmuter's Stones
+static void LoadStoneRules(FifthEditionRules& rules)
+{
+	AutoTable table = gamedata->LoadTable("5estone", true);
+	if (!table) return;
+	const auto formColumn = table->GetColumnIndex("FORM");
+	const auto benefitColumn = table->GetColumnIndex("BENEFIT");
+	if (formColumn == TableMgr::npos || benefitColumn == TableMgr::npos) return;
+	for (TableMgr::index_t row = 0; row < table->GetRowCount(); ++row) {
+		const std::string& item = table->GetRowName(row);
+		const std::string form = table->QueryField(row, formColumn);
+		const std::string benefit = table->QueryField(row, benefitColumn);
+		FifthEditionRules::Stone stone;
+		if (item.empty() || item.size() > 8 || form.size() > 8 || benefit.size() > 8) {
+			Log(WARNING, "Rules5e", "Bad stone '{}' in 5estone.2da", item);
+			continue;
+		}
+		stone.item = ResRef(item);
+		stone.form = ResRef(form);
+		stone.benefit = ResRef(benefit);
+		const auto* formChoice = rules.GetChoice(stone.form);
+		const auto* benefitChoice = rules.GetChoice(stone.benefit);
+		// two different options of two different groups, and no stone twice
+		const bool known = std::any_of(rules.stones.begin(), rules.stones.end(), [&stone](const FifthEditionRules::Stone& other) {
+			return other.item == stone.item || (other.form == stone.form && other.benefit == stone.benefit);
+		});
+		if (!formChoice || !benefitChoice || formChoice->group == benefitChoice->group || known) {
+			Log(WARNING, "Rules5e", "Bad stone '{}' (form '{}', benefit '{}') in 5estone.2da", item, form, benefit);
+			continue;
+		}
+		rules.stones.push_back(stone);
 	}
 }
 
@@ -597,6 +634,7 @@ static void LoadSpellRules(FifthEditionRules& rules)
 	const auto restColumn = column("REST");
 	const auto nextHitColumn = column("NEXTHIT");
 	const auto healColumn = column("HEAL");
+	const auto stoneColumn = column("STONE");
 	// a STATE_ row of 5erules.2da by name
 	auto namedState = [&rules](const std::string& value, const std::string& spell) {
 		if (value == "*" || value.empty()) return -1;
@@ -712,6 +750,12 @@ static void LoadSpellRules(FifthEditionRules& rules)
 			Log(WARNING, "Rules5e", "Bad NEXTHIT '{}' of '{}' in 5espells.2da", nextHit, name);
 		}
 		spell.poolHeal = field(row, healColumn) == "POOL" && !spell.costPool.IsEmpty();
+		const std::string stone = field(row, stoneColumn);
+		if (stone == "MAKE") {
+			spell.stone = SpellRules::StoneUse::Make;
+		} else if (stone == "USE") {
+			spell.stone = SpellRules::StoneUse::Use;
+		}
 		rules.spells[ResRef(name)] = spell;
 	}
 }
@@ -863,6 +907,7 @@ FifthEditionRules FifthEditionRules::Load()
 	LoadPoolRules(rules);
 	LoadGrantRules(rules);
 	LoadChoiceRules(rules);
+	LoadStoneRules(rules);
 	LoadCompanionRules(rules);
 	LoadCharacterRules(rules);
 	LoadSpellRules(rules);
@@ -1242,6 +1287,9 @@ int FifthEditionRules::SaveModifier(const Actor& target, ieDword type) const
 		if (proficient) break;
 		if (feat.saves & (1 << type) && target.fxqueue.HasSource(feat.spell)) proficient = true;
 	}
+	// a Transmuter's Stone of Constitution (STATE_SAVE_PROF_CON, while worn): proficiency in Constitution (death) saves
+	constexpr ieDword deathSave = 2;
+	if (!proficient && type == deathSave && HasNamedState(target, "SAVE_PROF_CON")) proficient = true;
 	if (proficient) {
 		modifier += ProficiencyBonus(ProficiencyLevel(target));
 	}
