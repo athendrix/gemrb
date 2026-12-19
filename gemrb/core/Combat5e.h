@@ -28,7 +28,9 @@
 namespace GemRB {
 
 class Actor;
+class EffectQueue;
 class Game;
+struct Effect;
 class Projectile;
 class Scriptable;
 class Map;
@@ -126,6 +128,23 @@ namespace Combat5e {
 	GEM_EXPORT bool CanCastPrepared(const Actor& actor, const ResRef& spell);
 	/** Spends that slot for a cast of spell (Actor::HandleCastingStance); false if there is none. */
 	GEM_EXPORT bool CastPrepared(Actor& actor, const ResRef& spell);
+
+	// 5e Dispel Magic (DISPEL_5E, rules-spec 6.7)
+	/** A dispel by level (opcode 58, Parameter2 1 or 2) that a spell carries (DISPEL_5E rules it); not an item's. */
+	GEM_EXPORT bool IsSpellDispel(const Effect& fx);
+	/** The block of effects holds such a dispel: it reaches the target through its spell protections (it targets them). */
+	GEM_EXPORT bool HasSpellDispel(const EffectQueue& effects);
+	/** The 5e level of the spell an effect comes from: 5espells.2da LEVEL, else the spell file's, else the effect's power. */
+	GEM_EXPORT int EffectSpellLevel(const Effect& fx);
+	/** The dispeller's ability check modifier: its spellcasting ability's, else the best of INT, WIS and CHA; 0 without a caster. */
+	GEM_EXPORT int DispelCheckModifier(const Actor* caster);
+	/**
+	 * dispeller (of slot level dispeller.SpellLevel) ends the spells on target: each spell (the effects of one source and
+	 * caster) of that level or lower, a higher one on d20 + DispelCheckModifier >= 10 + its level, one roll per spell.
+	 * Candidates are the dispellable effects and those of 5espells.2da DISPEL spells; nothing equipped or permanent of the
+	 * latter. Returns how many spells ended.
+	 */
+	GEM_EXPORT int Dispel(Actor& target, const Effect& dispeller);
 
 	// reaction settings
 	GEM_EXPORT ActorCombat5e::Setting GetSetting(const Actor& actor, const ResRef& reaction);

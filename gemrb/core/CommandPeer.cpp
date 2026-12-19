@@ -561,6 +561,7 @@ namespace {
 			case CommandVerb::ChooseFeature5e:
 			case CommandVerb::EndTurn5e:
 			case CommandVerb::SwitchTurnBased5e:
+			case CommandVerb::Prepare5e:
 				return CommandDetail::CheckPeerCombat5e(game, cmd, reason);
 			case CommandVerb::None:
 			case CommandVerb::Count:

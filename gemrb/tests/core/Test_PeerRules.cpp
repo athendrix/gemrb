@@ -29,6 +29,7 @@
 #include "../../core/Interface.h"
 #include "../../core/Inventory.h"
 #include "../../core/Map.h"
+#include "../../core/Rules5e.h"
 #include "../../core/Scriptable/Actor.h"
 #include "../../core/Spellbook.h"
 #include "../../core/StateHash.h"
@@ -996,5 +997,72 @@ TEST_F(PeerRulesTest, RumoursLeaveTheSimulationAlone)
 	EXPECT_EQ(core->GetRumour(ResRef("nosuchdl")), ieStrRef(-1));
 	EXPECT_EQ(game->GetSimRNG().GetState(), rng);
 	EXPECT_EQ(ComputeStateHash(*game), before);
+}
+// free preparation (5e, CommandVerb::Prepare5e): only the seat commanding the caster, within its hotlist
+TEST_F(PeerRulesTest, PrepareFromAPeerSeatIsTheOwnersAndBounded)
+{
+	Game* game = Load();
+	ASSERT_NE(game, nullptr);
+	ASSERT_GE(game->GetPartySize(false), 2);
+	Actor* mage = game->GetPC(0, false);
+	Actor* other = game->GetPC(1, false);
+	MakeClass(mage, MAGE, 3);
+	const FifthEditionRules saved = game->rules5e;
+	game->rules5e.loaded = true;
+	game->rules5e.upcasting = true;
+	game->rules5e.freePreparation = true;
+	constexpr int wizard = IE_SPELL_TYPE_WIZARD;
+	Spellbook& book = mage->spellbook;
+	book.SetMemorizableSpellsCount(1, wizard, 0, false);
+	for (const char* name : { "SPWI101", "SPWI102" }) {
+		auto known = MakeHolder<CREKnownSpell>();
+		known->SpellResRef = ResRef(name);
+		known->Level = 0;
+		known->Type = wizard;
+		book.GetSpellMemorization(wizard, 0)->knownSpells.push_back(known);
+	}
+	book.GetSpellMemorization(wizard, 0)->memorizedSpells.clear();
+	CommandQueue& queue = game->GetCommandQueue();
+	queue.seatOwnership = true;
+	game->AssignSeat(mage->GetGlobalID(), 1);
+	game->AssignSeat(other->GetGlobalID(), 2);
+
+	Command prepare = PC(CommandVerb::Prepare5e, mage->GetGlobalID(), wizard, 0, 1);
+	prepare.resref = ResRef("SPWI101");
+	std::string reason;
+	EXPECT_FALSE(CheckPeerCommand(*game, Peer(prepare, 2), &reason)) << "another seat's caster";
+	EXPECT_FALSE(ApplyCommand(*game, Peer(prepare, 2)));
+	EXPECT_EQ(book.GetMemorizedSpellsCount(wizard, 0, false), 0u);
+	Command stranger = prepare;
+	stranger.actors[0] = Stranger(game)->GetGlobalID();
+	EXPECT_FALSE(CheckPeerCommand(*game, Peer(stranger), &reason)) << "not a party member";
+	EXPECT_TRUE(CheckPeerCommand(*game, Peer(prepare), &reason)) << reason;
+	const uint64_t before = ComputeStateHash(*game);
+	ASSERT_TRUE(ApplyCommand(*game, Peer(prepare)));
+	EXPECT_NE(ComputeStateHash(*game), before);
+	Command second = prepare;
+	second.resref = ResRef("SPWI102");
+	EXPECT_FALSE(CheckPeerCommand(*game, Peer(second), &reason)) << "one first-level slot: one prepared";
+	EXPECT_FALSE(ApplyCommand(*game, Peer(second)));
+	EXPECT_FALSE(ApplyCommand(*game, Peer(Batch({ prepare, second })))) << "nor in a batch";
+	second.resref = ResRef("SPWI104");
+	EXPECT_FALSE(CheckPeerCommand(*game, Peer(second), &reason)) << "not in the spellbook";
+
+	// fuzzed: never more than the slots, never another seat's or an unknown spell
+	Command unprepare = prepare;
+	unprepare.ints[2] = 0;
+	Fuzz(game, { prepare, unprepare, second }, 5);
+	EXPECT_LE(book.GetMemorizedSpellsCount(wizard, 0, false), 1u);
+	for (unsigned int level = 0; level < book.GetSpellLevelCount(wizard); ++level) {
+		for (unsigned int i = 0; i < book.GetMemorizedSpellsCount(wizard, level, false); ++i) {
+			EXPECT_TRUE(book.KnowSpell(book.GetMemorizedSpell(wizard, level, i)->SpellResRef, wizard, int(level)));
+		}
+	}
+	EXPECT_EQ(other->spellbook.GetMemorizedSpellsCount(wizard, 0, false), 0u);
+
+	game->AssignSeat(mage->GetGlobalID(), Game::HostSeat);
+	game->AssignSeat(other->GetGlobalID(), Game::HostSeat);
+	queue.seatOwnership = false;
+	game->rules5e = saved;
 }
 }

@@ -260,7 +260,8 @@ and game-wide values (reputation, journal, formation, chapter).
   quick spell types), then, only when the actor has any, its 5e reaction settings that differ from the defaults
   (u8 count ≤ 64, then per setting char[8] reaction key and u8 setting 0–2; `ActorCombat5e::reactionSettings`),
   then, only when the actor has class feature state, the features: u8 pending metamagic bits, u8 pool count
-  (≤ 16), then per pool char[8] name and u8 points used (the reaction count can be 0 when the features follow).
+  (≤ 48: the class features' pools and the free-prepared books' spent slots, `*SLOTW1`..`*SLOTW9` and
+  `*SLOTP1`..`*SLOTP7`), then per pool char[8] name and u8 points used (the reaction count can be 0 when the features follow).
   The client imports it with `ActorMgr::GetActor()` into the presentation actor.
 - **Kind 2, game**: reputation, formation, journal entries, the chapter variable, party gold (also in the view).
   After the notes and text screen sections (§8a), only while the game waits for answers: the 5e reaction prompts

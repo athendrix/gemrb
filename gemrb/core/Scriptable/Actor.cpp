@@ -285,6 +285,7 @@ Actor::Actor()
 {
 	ResetPathTries();
 	Timers.nextComment = 100 + CosmeticRAND(0, 350); // 7-30s delay
+	spellbook.SetOwner5e(this);
 
 	inventory.SetInventoryType(ieInventoryType::CREATURE);
 
@@ -9789,6 +9790,12 @@ int Actor::RestoreSpellLevel(ieDword maxlevel, ieDword type)
 		default:
 			//allow any (including innates)
 			typemask = ~0;
+	}
+	// 5e free preparation: a spent slot of the pool comes back
+	for (int book : { IE_SPELL_TYPE_PRIEST, IE_SPELL_TYPE_WIZARD }) {
+		if (!(typemask & (1 << book)) && maxlevel > 0 && spellbook.FreePrepared(book) && spellbook.ChargeLevelOnce(book, maxlevel - 1)) {
+			return int(maxlevel);
+		}
 	}
 	for (int i = maxlevel; i > 0; i--) {
 		CREMemorizedSpell* cms = spellbook.FindUnchargedSpell(typemask, maxlevel);

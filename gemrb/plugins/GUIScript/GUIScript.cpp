@@ -12288,7 +12288,11 @@ static PyObject* GemRB_EndTurn5e(PyObject* /*self*/, PyObject* /*args*/)
 	const TurnBasedState5e& tb = game->turnBased5e;
 	const Actor* actor = game->GetActorByGlobalID(tb.Current());
 	if (!actor || !actor->InParty || !(tb.flags & TurnBasedState5e::PlayerTurn)) Py_RETURN_FALSE;
-	if (game->SeatOf(actor) != game->GetCommandQueue().localSeat) Py_RETURN_FALSE;
+	// this machine's seat: a session client's is its views' (sessionSeat; its command queue's localSeat stays 0,
+	// the client's commands get their seat from the link), else the local queue's
+	const CommandQueue& queue = game->GetCommandQueue();
+	const uint8_t mySeat = queue.sessionSeats ? queue.sessionSeat : queue.localSeat;
+	if (game->SeatOf(actor) != mySeat) Py_RETURN_FALSE;
 	SubmitPlayerCommand(ActorCommand(CommandVerb::EndTurn5e, actor, int32_t(tb.turnSerial)));
 	Py_RETURN_TRUE;
 }
@@ -12656,6 +12660,54 @@ static PyObject* GemRB_Upcast5e(PyObject* /*self*/, PyObject* args)
 	SpellExtHeader spelldata {};
 	int idx = actor->spellbook.FindSpellInfo(spelldata, spellRef, 1 << type);
 	return PyLong_FromLong(idx - 1);
+}
+
+PyDoc_STRVAR(GemRB_Prepare5e__doc,
+	     "===== Prepare5e =====\n\
+\n\
+**Prototype:** GemRB.Prepare5e (globalID, type, level, spell, prepare)\n\
+\n\
+**Description:** 5e free preparation (FREE_PREPARATION): prepares (prepare 1) \n\
+or unprepares (0) spell at level (0-based) of the character's book type. \n\
+Costs no slot and needs no rest. A command (Prepare5e), checked on the server.\n\
+\n\
+**Return value:** 1 if done (in a session: if it would be), 0 if refused");
+
+static PyObject* GemRB_Prepare5e(PyObject* /*self*/, PyObject* args)
+{
+	int globalID, type, level, prepare;
+	PyObject* spell = nullptr;
+	PARSE_ARGS(args, "iiiOi", &globalID, &type, &level, &spell, &prepare);
+	GET_GAME();
+	GET_ACTOR_GLOBAL();
+	Command cmd = ActorCommand(CommandVerb::Prepare5e, actor, type, level, prepare ? 1 : 0);
+	cmd.resref = ResRefFromPy(spell);
+	return PyLong_FromLong(RunPlayerCommand(std::move(cmd)) > 0 ? 1 : 0);
+}
+
+PyDoc_STRVAR(GemRB_GetSlotPool5e__doc,
+	     "===== GetSlotPool5e =====\n\
+\n\
+**Prototype:** GemRB.GetSlotPool5e (globalID, type, level)\n\
+\n\
+**Description:** 5e free preparation: the slots of a level (0-based) of the \n\
+character's book type. None unless the book prepares freely (FREE_PREPARATION: \n\
+a party member's wizard or priest book that isn't spontaneous).\n\
+\n\
+**Return value:** (ready, total, prepared): ready slots, all slots (the most \n\
+spells it can prepare), spells prepared at that level");
+
+static PyObject* GemRB_GetSlotPool5e(PyObject* /*self*/, PyObject* args)
+{
+	int globalID, type, level;
+	PARSE_ARGS(args, "iii", &globalID, &type, &level);
+	GET_GAME();
+	GET_ACTOR_GLOBAL();
+	const Spellbook& book = actor->spellbook;
+	if (type < 0 || type >= book.GetTypes() || level < 0 || !book.FreePrepared(type)) Py_RETURN_NONE;
+	if (unsigned(level) >= book.GetSpellLevelCount(type)) return Py_BuildValue("(iii)", 0, 0, 0);
+	return Py_BuildValue("(iii)", book.ReadyCharges(type, unsigned(level)), book.SlotTotal(type, unsigned(level)),
+			     int(book.GetMemorizedSpellsCount(type, unsigned(level), false)));
 }
 
 PyDoc_STRVAR(GemRB_GetGameOptions5e__doc,
@@ -14525,6 +14577,8 @@ static PyMethodDef GemRBMethods[] = {
 	METHOD(CheckImport5e, METH_VARARGS),
 	METHOD(GetPool5e, METH_VARARGS),
 	METHOD(Upcast5e, METH_VARARGS),
+	METHOD(Prepare5e, METH_VARARGS),
+	METHOD(GetSlotPool5e, METH_VARARGS),
 	METHOD(GetGameOptions5e, METH_VARARGS),
 	METHOD(SetGameOption5e, METH_VARARGS),
 	METHOD(Quit, METH_NOARGS),

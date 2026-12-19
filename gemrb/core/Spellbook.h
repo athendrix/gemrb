@@ -17,6 +17,7 @@
 
 #include "Holder.h"
 
+#include <string>
 #include <vector>
 
 namespace GemRB {
@@ -122,6 +123,8 @@ private:
 	std::vector<Holder<SpellExtHeader>> spellinfo;
 	int sorcerer = 0;
 	int innate;
+	// the actor whose book this is (5e free preparation keeps its spent slots in the actor's ActorCombat5e)
+	Actor* owner5e = nullptr;
 
 	/** Sets spell from memorized as 'already-cast' */
 	bool DepleteSpell(CREMemorizedSpell* spl);
@@ -238,6 +241,32 @@ public:
 	int PreparedLevel(const ResRef& spell, int& type) const;
 	/** The ready slots of a prepared book at level and above. */
 	int ReadySlotsFrom(int type, unsigned int level) const;
+
+	/**
+	 * 5e free preparation (FREE_PREPARATION with UPCASTING, rules-spec 6.4): a party member's prepared book. Its
+	 * memorisations are the hotlist of prepared spells (each spell at most once, at most the level's slots, their
+	 * flags always ready); its slots are a pool per level, the memorisable count with bonus less the spent ones, which
+	 * the actor keeps in ActorCombat5e::poolsUsed (SpentSlotsKey) and a long rest gives back. Preparing costs nothing.
+	 */
+	void SetOwner5e(Actor* owner) { owner5e = owner; }
+	bool FreePrepared(int type) const;
+	/** The spent slots' key in ActorCombat5e::poolsUsed: *SLOTW1 .. *SLOTW9 (wizard), *SLOTP1 .. *SLOTP7 (priest). */
+	static ResRef SpentSlotsKey(int type, unsigned int level);
+	int SpentSlots(int type, unsigned int level) const;
+	/** The slots of a level: of a free-prepared book its pool's size, else the memorisations. */
+	int SlotTotal(int type, unsigned int level) const;
+	/** Whether spell can be prepared at that level (0-based) now; why not in why. */
+	bool CanPrepare(int type, unsigned int level, const ResRef& spell, std::string* why = nullptr) const;
+	/** Prepares (adds to the hotlist) or unprepares a spell; no slot is spent or refilled. */
+	bool Prepare(int type, unsigned int level, const ResRef& spell);
+	bool CanUnprepare(int type, unsigned int level, const ResRef& spell) const;
+	bool Unprepare(int type, unsigned int level, const ResRef& spell);
+	/**
+	 * Brings a free-prepared book to its form (an old save, a companion joining, an effect that depleted a memorisation):
+	 * each depleted memorisation becomes a spent slot, every memorisation ready, a spell prepared twice once. Whether
+	 * anything changed.
+	 */
+	bool NormalizeFreePrepared();
 
 	/** creates sorcerer's selection of spells to memorise:
 	selects all spells as many times as the spell page allows */

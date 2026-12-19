@@ -13,6 +13,7 @@ import GUICommon
 import CommonTables
 import GUICommonWindows
 import Spellbook
+import Prepare5e
 from GUICommon import BindControlCallbackParams
 from GUIDefines import *
 from ie_stats import *
@@ -137,6 +138,10 @@ def InitMageWindow (window):
 		Button.SetState (IE_GUI_BUTTON_LOCKED)
 		Button.SetValue (i)
 
+	# free preparation (5e): keyboard shortcuts for the hotlist and the known spells
+	if not Sorcerer and Prepare5e.Active (GemRB.GameGetSelectedPCSingle (), IE_SPELL_TYPE_WIZARD):
+		Prepare5e.SetupKeys (MageWindow, 3, 27, GUICommon.GetGUISpellButtonCount ())
+
 	UpdateMageWindow (MageWindow)
 	return
 
@@ -163,7 +168,14 @@ def UpdateMageWindow (MageWindow):
 	known_cnt = GemRB.GetKnownSpellsCount (pc, spelltype, level)
 	mem_cnt = GemRB.GetMemorizedSpellsCount (pc, spelltype, level, False)
 	true_mem_cnt = GemRB.GetMemorizedSpellsCount (pc, spelltype, level, True)
+	# free preparation (5e): the memorisation row is the hotlist, the slots a pool of the level
+	pool = None
 	if not Sorcerer:
+		pool = Prepare5e.Pool (pc, spelltype, level)
+	if pool is not None:
+		MageWindow.GetControl (0x10000032).SetText (Prepare5e.LevelText (level, pool))
+		Prepare5e.UpdateHotlist (MageWindow, pc, spelltype, level, 3, lambda spell: OpenMageSpellInfoWindow (spell, "Memorized"), BindControlCallbackParams)
+	elif not Sorcerer:
 		for i in range (12):
 			Button = MageWindow.GetControl (3 + i)
 
@@ -218,6 +230,10 @@ def UpdateMageWindow (MageWindow):
 		spell['CurrentIndex'] = i # save it for later
 		Button.OnRightPress (BindControlCallbackParams(OpenMageSpellInfoWindow, spell, Button.VarName))
 		Button.SetTooltip (spell['SpellName'])
+		if pool is not None:
+			Prepare5e.MarkKnown (Button, pc, spelltype, level, ks['SpellResRef'], i, Prepare5e.Prepared (pc, spelltype, level), pool)
+		else:
+			Button.EnableBorder (1, 0)
 
 	if known_cnt == 0:
 		i = -1
@@ -229,6 +245,7 @@ def UpdateMageWindow (MageWindow):
 		Button.OnRightPress (None)
 		Button.SetTooltip ('')
 		Button.EnableBorder (0, 0)
+		Button.EnableBorder (1, 0)
 	
 	return
 

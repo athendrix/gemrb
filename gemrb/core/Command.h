@@ -349,6 +349,17 @@ enum class CommandVerb : uint8_t {
 	 */
 	SwitchTurnBased5e = 64,
 
+	// --- 5e free preparation (FREE_PREPARATION, core/Spellbook.h) ------------------------------
+
+	/**
+	 * actors[0] prepares (ints[2] 1) or unprepares (ints[2] 0) the spell resref at level ints[1] (0-based) of its
+	 * book type ints[0]; nothing else set. A party member's free-prepared book only: a spell it knows at that
+	 * level (wizards their spellbook, priests their class list), not one the 5e lists removed, not prepared yet, at
+	 * most as many as its slots of that level (Spellbook::CanPrepare). Costs no slot and needs no rest; any time,
+	 * paused or in a turn-based fight. Checked at the intake and again where it applies.
+	 */
+	Prepare5e = 65,
+
 	Count
 };
 

@@ -29,6 +29,7 @@ SLOT_W = 92
 ROW_H = 22
 MAX_SLOTS = 12
 END_W = 90
+MIN_STATUS_W = 760
 
 Window = None
 Shown = None # what the strip shows, to redraw only on a change
@@ -106,7 +107,9 @@ def Show (state):
 	global Window
 	order = state["Order"][:MAX_SLOTS]
 	width = GemRB.GetSystemVariable (SV_WIDTH)
-	stripW = min (max (len (order) * SLOT_W, 420) + END_W + 12, width)
+	# wide enough for the status line ("Round 2: <name> | Move 30/30 ft, Action ready, Bonus ready, Reaction
+	# ready | waiting for player 2") with any number of combatants
+	stripW = min (max (len (order) * SLOT_W, MIN_STATUS_W) + END_W + 12, width)
 	if not Window or Window.GetFrame ()["w"] != stripW:
 		Close ()
 		x = max ((width - stripW) // 2, 0)

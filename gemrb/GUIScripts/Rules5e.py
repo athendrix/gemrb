@@ -214,7 +214,8 @@ def Upcastable (spell):
 	row = SpellRow (spell)
 	if not row:
 		return False
-	return row.get ("UPDICE", "*") not in ("*", "", "0") or row.get ("UPREPEAT", "*") not in ("*", "", "0")
+	# UPCAST: grows with its slot in another way (Dispel Magic: its slot level ends spells up to it)
+	return any (row.get (col, "*") not in ("*", "", "0") for col in ("UPDICE", "UPREPEAT", "UPCAST"))
 
 # --- class features (core/Features5e.h) ---
 

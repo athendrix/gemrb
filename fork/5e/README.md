@@ -47,6 +47,8 @@ spell states). Unknown rows are logged and ignored.
 | `OFFHAND_BONUS_ACTION` | 0/1 | The off-hand attack is the bonus action, not one of the round's attacks. | engine |
 | `CONCENTRATION` | 0/1 | One concentration spell (`CONC` in `5espells.2da`) at a time, broken by damage. | engine |
 | `UPCASTING` | 0/1 | Spells cast from a higher slot scale by their `UPDICE`/`UPREPEAT`; memorising (prepared) casters cast a memorised spell from any ready slot of its level or higher (2024). | engine + GUI |
+| `FREE_PREPARATION` | 0/1 | Needs `UPCASTING`. Prepared casters (wizard and priest books that aren't spontaneous, party members) swap their prepared spells at any time for free; slots are a pool per level ("Free preparation" below). | engine + GUI |
+| `DISPEL_5E` | 0/1 | Dispel Magic by slot level and an ability check, ending `DISPEL` spells too ("5e Dispel Magic" below). | engine |
 | `ONE_SLOTTED_SPELL` | 0/1, host option | One spell that uses a slot (level 1+) per round, the 2024 rule. Cantrips, innate abilities and reactions are free. | engine |
 | `OPPORTUNITY_ATTACKS` | 0/1, host option | Leaving a hostile's melee reach provokes an attack (its reaction). | engine |
 | `TURN_BASED` | 0/1, host option | Fights are played in turns ("Turn-based mode" below); off: real time as always. The host can switch it during the game (between turns). | engine + GUI |
@@ -107,6 +109,8 @@ Rows are SPL resrefs; a spell without a row is an ordinary action. Columns:
 | `UPREPEAT` | count | Per slot level above: its effects once more each (one more missile). |
 | `LEVEL` | 0 or 1–9 | The spell's 5e level when it isn't the one in its name (`SPWI306` Hold Person: 2): the class lists (`Spellbook.GetMageSpells`, `GetLearnablePriestSpells`, the server's `SessionRules` and `CommandSpells` list checks) offer it at that level. The installer moves the spell file's own level too. |
 | `REMOVED` | 0/1 | Left out of the class lists, character creation, level-up and scroll learning (rules-spec 6.7: Spell Turning, the breach chain); creatures that have it still cast it. |
+| `DISPEL` | 0/1 | With `DISPEL_5E`: a 5e dispel ends the spell's timed effects even where the file makes them undispellable (Spell Turning, the Globes, Spell Trap). |
+| `UPCAST` | 0/1 | The upcast window is offered without upcast dice: Dispel Magic and Remove Magic (their level counts, `DISPEL_5E`). |
 
 ### Known spells tables
 
@@ -293,6 +297,29 @@ rules-spec 7a.6. `core/TurnBased5e.{h,cpp}`, the state `Game::turnBased5e`; the 
   spends the lowest ready memorisation of a level at or above it and, when that is higher,
   upcasts it (`SetUpcast`, the same state `Upcast5e` sets: hashed and saved). Creatures cast
   only what they memorised, as before (their scripts check `HaveSpell` first).
+- **Free preparation** (`FREE_PREPARATION`, needs `UPCASTING`; `Spellbook::FreePrepared`): a free-prepared book's
+  memorisations are its *hotlist*: one entry per spell, at most `SlotCountWithBonus` a level, all marked ready.
+  The slots are a pool: `Spellbook::SpentSlots` reads the actor's 5e pool `*SLOTW<level>` / `*SLOTP<level>`
+  (`ActorCombat5e::poolsUsed`: hashed, saved in the `C5EF` sidecar chunk, in the detail view), `ReadyCharges` is
+  the total less the spent, casting a hotlist spell spends one of its level or the lowest higher one (upcasting it;
+  `DepleteLevelCharge`), a rest refills the pool (`Actor::RestoreSpellLevel`, `Features5e::RecoverSlots` for Arcane
+  and Natural Recovery). `Prepare5e` (command 65: one party member the seat commands, `ints` = book type, level,
+  1 prepare / 0 unprepare, 0; `resref` the spell; no target, text or point) prepares a spell the book knows at that
+  level and that isn't removed, while the level has fewer entries than slots, or unprepares one; it is checked on
+  the peer (`CheckPeerCombat5e`) and again where it applies, and costs nothing. `NormalizeFreePrepared` (every
+  tick, party members) turns an old save's memorisations into a hotlist: depleted ones become spent slots, a
+  spell memorised twice one entry. GUI (`Prepare5e.py`, used by `GUIMG.py` and `GUIPR.py`): the level's line reads
+  "Level N: r/t slots ready, p/t prepared"; the memorisation buttons are the hotlist (click or keys `1`..`0`, `-`,
+  `=` to unprepare); the known spells show the prepared ones with a gold border (click or keys `a`..`x` to toggle);
+  the controller moves between buttons and presses them as everywhere (CONTROLLER.md). `GemRB.Prepare5e(pc, type,
+  level, spell, prepare)`, `GemRB.GetSlotPool5e(pc, type, level)` → `(ready, total, prepared)` or None.
+- **5e Dispel Magic** (`DISPEL_5E`, `Combat5e::Dispel`): a dispel by level (opcode 58, `Parameter2` 1 or 2) carried
+  by a spell (not an item's) works at its slot level: `ModifySpellProjectile` sets its `SpellLevel` to the spell's
+  5e level plus the levels it was upcast by. On the target it ends each spell (the effects of one source and
+  caster) of that level or lower; a higher one on d20 + `DispelCheckModifier` (the caster's spellcasting modifier,
+  else its best of INT, WIS, CHA) ≥ 10 + its level (`RAND`, one roll per spell, the roll in the feedback).
+  Candidates: dispellable effects, and timed effects of `DISPEL` spells. A block of effects with such a dispel is
+  not stopped by the target's spell protections (`EffectQueue::CheckImmunity`: it is aimed at them).
 
 ### Hit points (`CON_BONUS_LEVEL`)
 
@@ -665,7 +692,12 @@ of its own):
   detect traps) and area and global scripts are not frozen; summons and charmed allies are played by their scripts.
   Checked by gtest (`Test_TurnBased5e.cpp`, the game detail in `Test_ValhallaViewV2.cpp`) and the EET real-data suite
   (`Eet5eRealData*TurnBased*`: a two-seat fight in Candlekeep watched by two linked clients, the fight state through
-  the sidecar), not yet played by people; the initiative strip (`TurnBased5e.py`) has not been run in a client yet.
+  the sidecar), not yet played by people. The initiative strip (`TurnBased5e.py`) was run in a live two-seat EET
+  client (a gibberling fight in Candlekeep, End Turn from both seats): End Turn did nothing on a seat other than
+  the host's (`GemRB.EndTurn5e` compared the turn's seat with the command queue's `localSeat`, which a session
+  client leaves at 0, instead of its `sessionSeat`) and the status line was cut short; both fixed.
+- Free preparation applies to memorising books only: with `CLASS_BOOKTYPES` a class whose `5eclass.2da` `BOOKTYPE`
+  is 2 or 3 has a spontaneous book (its known spells are its prepared ones, chosen at level up) and is left alone.
 - Per-class levels: the action bar follows the first class (a fighter who takes wizard levels
   has no cast button unless the bar is customised); 5e's limited multiclass armour and weapon
   proficiencies aren't modelled (usability is that of any class taken);

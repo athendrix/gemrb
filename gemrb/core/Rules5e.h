@@ -295,6 +295,14 @@ struct GEM_EXPORT FifthEditionRules {
 	bool concentration = false;
 	// UPCASTING: a spell cast from a higher slot scales by its 5espells.2da UPDICE and UPREPEAT
 	bool upcasting = false;
+	// FREE_PREPARATION (with UPCASTING): a party member's prepared book (wizard, priest, not spontaneous) is a hotlist of
+	// prepared spells, at most its slots per level, changed at any time by a command (Prepare5e); its slots are a pool per
+	// level, spent by any cast of that level or higher and refilled by a long rest (core/Spellbook.h, rules-spec 6.4)
+	bool freePreparation = false;
+	// DISPEL_5E: a spell's dispel (opcode 58, by level) ends every spell of its slot level or lower on the target, and a
+	// higher one on the caster's ability check (d20 + casting modifier) against 10 + that spell's level; the spells
+	// 5espells.2da marks DISPEL are dispelled so although BG makes them undispellable (rules-spec 6.7)
+	bool dispel5e = false;
 
 	/**
 	 * The rules the host chooses for a game (rules-spec 7b): the defaults come from 5erules.2da, the
@@ -399,6 +407,7 @@ struct GEM_EXPORT FifthEditionRules {
 		// the class spell lists (rules-spec 6.10)
 		int level = 0; // LEVEL: the 5e level the lists offer the spell at, when its name's level is another (wizard Hold Person SPWI306: 2)
 		bool removed = false; // REMOVED: 1, the lists don't offer it and party members can't scribe it (rules-spec 6.7)
+		bool dispel = false; // DISPEL: 1, a 5e dispel (DISPEL_5E) ends its effects although the file makes them undispellable
 	};
 	/**
 	 * The class spell lists (Spellbook.GetMageSpells, GetLearnablePriestSpells; the session checks): whether

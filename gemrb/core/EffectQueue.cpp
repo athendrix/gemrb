@@ -11,6 +11,7 @@
 #include "overlays.h"
 #include "strrefs.h"
 
+#include "Combat5e.h"
 #include "DisplayMessage.h"
 #include "Effect.h"
 #include "Features5e.h"
@@ -19,6 +20,7 @@
 #include "Interface.h"
 #include "Map.h"
 #include "Region.h"
+#include "Rules5e.h"
 #include "Spell.h" //needs for the source flags bitfield
 #include "SymbolMgr.h"
 #include "TableMgr.h"
@@ -2321,6 +2323,11 @@ int EffectQueue::CheckImmunity(Actor* target) const
 
 	// Allegedly, the book of infinite spells needed this, but irresistible by level
 	// spells got fx->Power = 0, so i added those exceptions and removed returning here for fx->InventorySlot
+
+	// a 5e dispel (DISPEL_5E) targets the spells protecting the creature, so they don't stop it (rules-spec 6.7)
+	if (Combat5e::HasSpellDispel(*this)) {
+		return 1;
+	}
 
 	// check level resistances
 	// check specific spell immunity

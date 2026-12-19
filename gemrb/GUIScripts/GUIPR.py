@@ -13,6 +13,7 @@ import GUICommon
 import GUICommonWindows
 import CommonTables
 import Spellbook
+import Prepare5e
 from GUICommon import BindControlCallbackParams
 from GUIDefines import *
 from ie_stats import *
@@ -73,6 +74,10 @@ def InitPriestWindow (Window):
 		Button.SetFlags (IE_GUI_BUTTON_NO_IMAGE, OP_OR)
 		Button.SetState (IE_GUI_BUTTON_LOCKED)
 
+	# free preparation (5e): keyboard shortcuts for the hotlist and the known spells
+	if Prepare5e.Active (GemRB.GameGetSelectedPCSingle (), IE_SPELL_TYPE_PRIEST):
+		Prepare5e.SetupKeys (Window, 3, 27, GUICommon.GetGUISpellButtonCount ())
+
 	return
 
 def UpdatePriestWindow (Window):
@@ -98,7 +103,12 @@ def UpdatePriestWindow (Window):
 
 	Sorcerer = Spellbook.HasSorcererBook (pc)
 	mem_cnt = GemRB.GetMemorizedSpellsCount (pc, spelltype, level, False)
-	for i in range (12):
+	# free preparation (5e): the memorisation row is the hotlist, the slots a pool of the level
+	pool = None if Sorcerer else Prepare5e.Pool (pc, spelltype, level)
+	if pool is not None:
+		Window.GetControl (0x10000032).SetText (Prepare5e.LevelText (level, pool))
+		Prepare5e.UpdateHotlist (Window, pc, spelltype, level, 3, OpenPriestSpellInfoWindow, BindControlCallbackParams)
+	for i in range (12 if pool is None else 0):
 		Button = Window.GetControl (3 + i)
 		Button.SetFlags (IE_GUI_VIEW_INVISIBLE | IE_GUI_VIEW_DISABLED, OP_OR if Sorcerer else OP_NAND)
 		if Sorcerer:
@@ -149,6 +159,10 @@ def UpdatePriestWindow (Window):
 		Button.OnRightPress (BindControlCallbackParams(OpenPriestSpellInfoWindow, spell))
 		Button.SetTooltip (spell['SpellName'])
 		Button.SetVarAssoc ("Memorized", knownSpells[i][1])
+		if pool is not None:
+			Prepare5e.MarkKnown (Button, pc, spelltype, level, ks['SpellResRef'], i, Prepare5e.Prepared (pc, spelltype, level), pool)
+		else:
+			Button.EnableBorder (1, 0)
 
 	if known_cnt == 0:
 		i = -1
@@ -161,6 +175,7 @@ def UpdatePriestWindow (Window):
 		Button.OnRightPress (None)
 		Button.SetTooltip ('')
 		Button.EnableBorder (0, 0)
+		Button.EnableBorder (1, 0)
 
 	Window.Focus()
 	return

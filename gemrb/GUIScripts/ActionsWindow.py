@@ -1223,6 +1223,12 @@ def Upcast5eChoices (pc, BaseType, Spell, Level):
 	"""The slot levels pc can cast Spell (of Level, 1-based) from: (level, ready memorisation)."""
 	Choices = []
 	for SlotLevel in range (Level, 10):
+		# free preparation (5e): any slot of the level's shared pool will do
+		Pool = GemRB.GetSlotPool5e (pc, BaseType, SlotLevel - 1)
+		if Pool is not None:
+			if Pool[0] > 0:
+				Choices.append ((SlotLevel, Spell))
+			continue
 		for i in range (GemRB.GetMemorizedSpellsCount (pc, BaseType, SlotLevel - 1, False)):
 			Memorised = GemRB.GetMemorizedSpell (pc, BaseType, SlotLevel - 1, i)
 			if Memorised and Memorised["Flags"]:

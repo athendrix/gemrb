@@ -2083,4 +2083,179 @@ TEST_F(Bg5eRealDataTest, FighterIndomitableAndArchetype)
 	EXPECT_EQ(Features5e::PoolMax(*pc, ResRef("SUPERIOR")), 5) << "superiority dice with the subclass";
 	fighter.Forget({ "B5FMTRP", "B5FMMEN", "B5FMPSH" });
 }
+
+// DISPEL_5E (rules-spec 6.7): the game's Dispel Magic ends the removed protections enemies still cast (5espells.2da
+// DISPEL) at its slot level, upcast included, through the protections themselves
+TEST_F(Bg5eRealDataTest, DispelMagicEndsTheRemovedProtections)
+{
+	ASSERT_TRUE(Rules().dispel5e);
+	for (const char* ref : { "SPWI701", "SPWI602", "SPWI406", "SPWI318", "SPWI902", "SPPR701" }) {
+		const auto* rules = Rules().GetSpell(ResRef(ref));
+		ASSERT_NE(rules, nullptr) << ref;
+		EXPECT_TRUE(rules->dispel) << ref;
+	}
+	if (game->GetPartySize(false) < 2) GTEST_SKIP() << "the save needs two party members";
+	Actor* caster = game->GetPC(0, false);
+	Actor* target = game->GetPC(1, false);
+	auto active = [target](const char* ref) {
+		int count = 0;
+		auto it = target->fxqueue.GetFirstEffect();
+		while (const Effect* fx = target->fxqueue.GetNextEffect(it)) {
+			// the protection's timed effects (not a permanent glow the spell leaves)
+			if (fx->SourceRef == ResRef(ref) && fx->TimingMode == FX_DURATION_ABSOLUTE) ++count;
+		}
+		return count;
+	};
+	// Dispel Magic's effects, as its projectile carries them: a dispel of its slot level
+	const ResRef dispelRef("SPWI302");
+	Spell* dispel = const_cast<Spell*>(gamedata->GetSpell(dispelRef, false)); // GetEffectBlock isn't const
+	ASSERT_NE(dispel, nullptr);
+	auto cast = [&](int levels) {
+		caster->combat5e.upcastSpell = levels ? dispelRef : ResRef();
+		caster->combat5e.upcastLevels = uint8_t(levels);
+		Projectile projectile;
+		projectile.SetEffects(dispel->GetEffectBlock(caster, caster->Pos, 0, 5));
+		Combat5e::ModifySpellProjectile(*caster, dispelRef, projectile, target->GetGlobalID());
+		caster->combat5e.upcastSpell = ResRef();
+		caster->combat5e.upcastLevels = 0;
+		int level = -1;
+		auto it = projectile.GetEffects().GetFirstEffect();
+		while (const Effect* fx = projectile.GetEffects().GetNextEffect(it)) {
+			if (Combat5e::IsSpellDispel(*fx)) level = int(fx->SpellLevel);
+		}
+		EXPECT_TRUE(Combat5e::HasSpellDispel(projectile.GetEffects()));
+		EXPECT_EQ(level, 3 + levels) << "a dispel of its slot level";
+		EffectQueue effects = projectile.GetEffects();
+		core->ApplyEffectQueue(&effects, target, caster);
+	};
+
+	// Minor Spell Deflection (level 3 in BG) ends to a 3rd-level Dispel Magic
+	core->ApplySpell(ResRef("SPWI318"), target, target, 10);
+	ASSERT_GT(active("SPWI318"), 0);
+	cast(0);
+	EXPECT_EQ(active("SPWI318"), 0) << "a protection of the dispel's level or lower ends";
+	// Spell Turning (7th) answers its own: the dispel reaches the target through it, and a 7th-level slot ends it
+	core->ApplySpell(ResRef("SPWI701"), target, target, 14);
+	ASSERT_GT(active("SPWI701"), 0);
+	cast(4);
+	EXPECT_EQ(active("SPWI701"), 0) << "upcast to 7th level";
+	// a 3rd-level Dispel against Spell Turning needs d20 + the caster's modifier >= 17: a few casts end it
+	core->ApplySpell(ResRef("SPWI701"), target, target, 14);
+	int casts = 0;
+	while (active("SPWI701") && casts < 60) {
+		cast(0);
+		++casts;
+	}
+	EXPECT_EQ(active("SPWI701"), 0) << "ended by a check";
+	EXPECT_GT(casts, 0);
+	gamedata->FreeSpell(dispel, dispelRef, false);
+	target->fxqueue.RemoveExpiredEffects(0);
+}
+
+// FREE_PREPARATION (rules-spec 6.3): a prepared caster of the save keeps a hotlist as long as its slots, swaps it any
+// time through the Prepare5e command, and casts from the shared pool of slots of each level
+TEST_F(Bg5eRealDataTest, PreparedCastersSwapTheirHotlistFreely)
+{
+	ASSERT_TRUE(Rules().freePreparation);
+	// the party's prepared casters: their saved memorisations became a hotlist (no duplicates, no more than the slots)
+	Actor* caster = nullptr;
+	int type = -1;
+	unsigned int level = 0;
+	for (int slot = 0; slot < game->GetPartySize(false); ++slot) {
+		Actor* pc = game->GetPC(slot, false);
+		for (int book : { IE_SPELL_TYPE_WIZARD, IE_SPELL_TYPE_PRIEST }) {
+			if (!pc->spellbook.FreePrepared(book)) continue;
+			for (unsigned int l = 0; l < pc->spellbook.GetSpellLevelCount(book); ++l) {
+				const CRESpellMemorization* sm = pc->spellbook.GetSpellMemorization(book, l);
+				std::set<ResRef> unique;
+				for (const auto& ms : sm->memorizedSpells) {
+					EXPECT_TRUE(unique.insert(ms->SpellResRef).second) << "one entry a spell";
+				}
+				EXPECT_LE(int(sm->memorizedSpells.size()), pc->spellbook.SlotTotal(book, l));
+				EXPECT_EQ(pc->spellbook.ReadyCharges(book, l), pc->spellbook.SlotTotal(book, l) - pc->spellbook.SpentSlots(book, l));
+				if (!caster && pc->spellbook.SlotTotal(book, l) > 0 && pc->spellbook.GetKnownSpellsCount(book, l) > unsigned(pc->spellbook.SlotTotal(book, l))) {
+					caster = pc;
+					type = book;
+					level = l;
+				}
+			}
+		}
+	}
+	// none in the save: a party member's wizard book given two 1st-level slots and the game's 1st-level spells
+	std::vector<ResRef> added;
+	int savedSlots = -1;
+	if (!caster) {
+		for (int slot = 0; slot < game->GetPartySize(false) && !caster; ++slot) {
+			Actor* pc = game->GetPC(slot, false);
+			if (pc->spellbook.FreePrepared(IE_SPELL_TYPE_WIZARD)) caster = pc;
+		}
+		if (!caster) GTEST_SKIP() << "no party member with a wizard book that prepares";
+		type = IE_SPELL_TYPE_WIZARD;
+		level = 0;
+		savedSlots = caster->spellbook.GetMemorizableSpellsCount(type, level, false);
+		caster->spellbook.SetMemorizableSpellsCount(2, type, level, false);
+		for (const char* name : { "SPWI101", "SPWI103", "SPWI104", "SPWI105", "SPWI106", "SPWI107", "SPWI110", "SPWI112" }) {
+			const ResRef ref(name);
+			if (caster->spellbook.KnowSpell(ref) || Rules().SpellRemoved(ref)) continue;
+			auto known = MakeHolder<CREKnownSpell>();
+			known->SpellResRef = ref;
+			known->Level = 0;
+			known->Type = ieWord(type);
+			caster->spellbook.GetSpellMemorization(type, level)->knownSpells.push_back(known);
+			added.push_back(ref);
+		}
+	}
+	Spellbook& book = caster->spellbook;
+	const int total = book.SlotTotal(type, level);
+	CRESpellMemorization* sm = book.GetSpellMemorization(type, level);
+	const std::vector<Holder<CREMemorizedSpell>> saved = sm->memorizedSpells;
+	const int spent = book.SpentSlots(type, level);
+
+	Command prepare(CommandVerb::Prepare5e);
+	prepare.actors.push_back(caster->GetGlobalID());
+	prepare.seat = uint8_t(game->GetCommandQueue().hostSeat + 1); // checked as the server checks a peer's
+	auto send = [&](const ResRef& spell, bool on) {
+		prepare.resref = spell;
+		prepare.ints = { type, int(level), on ? 1 : 0, 0 };
+		std::string reason;
+		if (!CheckPeerCommand(*game, prepare, &reason)) return false;
+		return ApplyCommand(*game, prepare);
+	};
+	// empty the hotlist, then fill it from the known spells: free, the pool untouched
+	while (!sm->memorizedSpells.empty()) {
+		ASSERT_TRUE(send(sm->memorizedSpells.front()->SpellResRef, false));
+	}
+	std::vector<ResRef> known;
+	for (unsigned int i = 0; i < book.GetKnownSpellsCount(type, level); ++i) {
+		const ResRef ref = book.GetKnownSpell(type, level, i)->SpellResRef;
+		if (!Rules().SpellRemoved(ref) && std::find(known.begin(), known.end(), ref) == known.end()) known.push_back(ref);
+	}
+	ASSERT_GT(int(known.size()), total);
+	for (int i = 0; i < total; ++i) {
+		EXPECT_TRUE(send(known[i], true)) << known[i].c_str();
+	}
+	EXPECT_EQ(int(sm->memorizedSpells.size()), total);
+	EXPECT_FALSE(send(known[total], true)) << "never more than the slots";
+	EXPECT_FALSE(send(known[0], true)) << "already prepared";
+	EXPECT_FALSE(send(ResRef("SPWI999"), true)) << "not a known spell";
+	EXPECT_EQ(book.SpentSlots(type, level), spent) << "preparing spends no slot";
+	// swap one: the pool stays
+	EXPECT_TRUE(send(known[0], false));
+	EXPECT_TRUE(send(known[total], true));
+	EXPECT_EQ(book.SpentSlots(type, level), spent);
+	// a peer that doesn't command the caster can't
+	Command stranger = prepare;
+	stranger.actors[0] = 0xdead;
+	EXPECT_FALSE(CheckPeerCommand(*game, stranger));
+
+	// the hotlist back as the save had it
+	while (!sm->memorizedSpells.empty()) book.Unprepare(type, level, sm->memorizedSpells.front()->SpellResRef);
+	sm->memorizedSpells = saved;
+	auto& knownSpells = sm->knownSpells;
+	knownSpells.erase(std::remove_if(knownSpells.begin(), knownSpells.end(),
+					 [&added](const auto& known) { return std::find(added.begin(), added.end(), known->SpellResRef) != added.end(); }),
+			  knownSpells.end());
+	if (savedSlots >= 0) book.SetMemorizableSpellsCount(savedSlots, type, level, false);
+	book.ClearSpellInfo();
+}
 }

@@ -430,7 +430,7 @@ namespace Features5e {
 		bool any = false;
 		const int top = std::min<int>(5, int(spellbook.GetSpellLevelCount(book)));
 		for (int level = top - 1; level >= 0; --level) {
-			while (budget >= level + 1 && spellbook.ReadyCharges(book, unsigned(level)) < int(spellbook.GetMemorizedSpellsCount(book, unsigned(level), false))) {
+			while (budget >= level + 1 && spellbook.ReadyCharges(book, unsigned(level)) < spellbook.SlotTotal(book, unsigned(level))) {
 				if (!spellbook.ChargeLevelOnce(book, unsigned(level))) break;
 				budget -= level + 1;
 				any = true;

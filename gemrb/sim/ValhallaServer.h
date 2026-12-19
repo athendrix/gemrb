@@ -739,7 +739,8 @@ namespace Valhalla {
 	constexpr size_t MaxReactionPrompts = 64;
 	// the most combatants of a turn-based fight a game detail carries
 	constexpr size_t MaxTurnCombatants = 256;
-	constexpr size_t MaxPools5e = 16;
+	// the most 5e pools (class features, and a free-prepared book's spent slots: *SLOTW1..9, *SLOTP1..7) an actor detail carries
+	constexpr size_t MaxPools5e = 48;
 
 	struct ActorDetail {
 		std::vector<uint8_t> chr; // a CHR file (CHR header + CRE)

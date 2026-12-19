@@ -71,11 +71,39 @@ namespace {
 			}
 			if (!known) return Refuse(reason, "the spell is not known at that level");
 		}
+		// a free-prepared book spends a slot of its pool at that level (the memorisation named doesn't matter)
+		if (book.FreePrepared(type)) {
+			if (book.ReadyCharges(type, unsigned(slotLevel)) > 0) return true;
+			return Refuse(reason, "no slot of that level left");
+		}
 		for (unsigned int i = 0; i < book.GetMemorizedSpellsCount(type, unsigned(slotLevel), false); ++i) {
 			const CREMemorizedSpell* ms = book.GetMemorizedSpell(type, unsigned(slotLevel), i);
 			if (ms && ms->Flags && ms->SpellResRef == cmd.resref) return true;
 		}
 		return Refuse(reason, "no such ready memorisation");
+	}
+
+	// Prepare5e's arguments: a commandable party member's free-prepared book, a spell it may (un)prepare there now
+	Actor* CheckPrepare(const Game& game, const Command& cmd, std::string* reason)
+	{
+		Actor* actor = cmd.actors.size() == 1 ? CommandDetail::FindCommandable(game, cmd.actors[0]) : nullptr;
+		if (!actor) return Refuse(reason, "no such commandable actor"), nullptr;
+		if (cmd.target || !cmd.text.empty() || cmd.ints[3] || (cmd.flags & CommandFlag::Point)) return Refuse(reason, "unexpected arguments"), nullptr;
+		if (cmd.ints[2] != 0 && cmd.ints[2] != 1) return Refuse(reason, "prepare or unprepare"), nullptr;
+		const Spellbook& book = actor->spellbook;
+		const int type = cmd.ints[0];
+		if (type < 0 || type >= book.GetTypes()) return Refuse(reason, "spell book type"), nullptr;
+		if (!book.FreePrepared(type)) return Refuse(reason, "not a book that prepares freely"), nullptr;
+		if (cmd.ints[1] < 0 || unsigned(cmd.ints[1]) >= book.GetSpellLevelCount(type)) return Refuse(reason, "spell level"), nullptr;
+		if (!CommandDetail::PlainResRef(cmd.resref)) return Refuse(reason, "spell name"), nullptr;
+		const unsigned int level = unsigned(cmd.ints[1]);
+		if (cmd.ints[2] == 1) {
+			std::string why;
+			if (!book.CanPrepare(type, level, cmd.resref, &why)) return Refuse(reason, why), nullptr;
+		} else if (!book.CanUnprepare(type, level, cmd.resref)) {
+			return Refuse(reason, "not prepared at that level"), nullptr;
+		}
+		return actor;
 	}
 
 	// ChooseFeature5e's arguments: a commandable actor and an option it may take now (Features5e::CanChooseFeature)
@@ -134,6 +162,8 @@ namespace CommandDetail {
 				return TurnBased5e::CheckEndTurn(game, cmd, reason);
 			case CommandVerb::SwitchTurnBased5e:
 				return TurnBased5e::CheckSwitch(game, cmd, reason);
+			case CommandVerb::Prepare5e:
+				return CheckPrepare(game, cmd, reason) != nullptr;
 			default:
 				return true;
 		}
@@ -176,7 +206,12 @@ namespace CommandDetail {
 				{
 					if (!CheckUpcast(game, cmd, nullptr)) return 0;
 					Actor* actor = FindCommandable(game, cmd.actors[0]);
-					if (!actor->spellbook.UnmemorizeSpell(cmd.resref, true, 2)) return 0;
+					Spellbook& book = actor->spellbook;
+					if (book.FreePrepared(cmd.ints[0])) {
+						if (!book.DepleteLevelCharge(cmd.ints[0], unsigned(cmd.ints[1]))) return 0;
+					} else if (!book.UnmemorizeSpell(cmd.resref, true, 2)) {
+						return 0;
+					}
 					Combat5e::SetUpcast(*actor, ResRef(cmd.text.c_str()), cmd.ints[1] - cmd.ints[2]);
 					applied = true;
 					return 1;
@@ -196,6 +231,16 @@ namespace CommandDetail {
 			case CommandVerb::SwitchTurnBased5e:
 				applied = TurnBased5e::ApplySwitch(game, cmd);
 				return applied ? 1 : 0;
+			case CommandVerb::Prepare5e:
+				{
+					// checked again: the hotlist or the party may have changed since the seat sent it
+					Actor* actor = CheckPrepare(game, cmd, nullptr);
+					if (!actor) return 0;
+					Spellbook& book = actor->spellbook;
+					const unsigned int level = unsigned(cmd.ints[1]);
+					applied = cmd.ints[2] ? book.Prepare(cmd.ints[0], level, cmd.resref) : book.Unprepare(cmd.ints[0], level, cmd.resref);
+					return applied ? 1 : 0;
+				}
 			case CommandVerb::ChooseFeature5e:
 				{
 					// checked again: the choice may be gone since the seat sent it

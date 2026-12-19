@@ -135,10 +135,11 @@ namespace Combat5e {
 	}
 
 	// the timing modes of effects that are still in force (EffectQueue.cpp's fx_live)
+	// an effect in force: applied timed effects are FX_DURATION_ABSOLUTE (EffectQueue turns 0 and 10 into it)
 	static bool IsLive(ieWord timing)
 	{
 		static const bool live[] = { true, true, true, false, false, false, false, false, true, true, true, false };
-		return timing < sizeof(live) && live[timing];
+		return timing == FX_DURATION_ABSOLUTE || (timing < sizeof(live) && live[timing]);
 	}
 
 	static EffectRef fx_damage_ref = { "Damage", -1 };
@@ -167,6 +168,18 @@ namespace Combat5e {
 		const FifthEditionRules& rules = Rules();
 		const auto* spellRules = rules.GetSpell(spell);
 		EffectQueue& effects = projectile.GetEffects();
+		// upcasting: the levels this cast was raised by (CommandVerb::Upcast5e)
+		int levels = 0;
+		if (rules.upcasting && caster.combat5e.upcastSpell == spell) {
+			levels = caster.combat5e.upcastLevels;
+		}
+		// a 5e dispel works at its slot level (DISPEL_5E): the spell's 5e level, plus the levels it was raised by
+		if (rules.dispel5e) {
+			auto it = effects.GetFirstEffect();
+			while (Effect* fx = effects.GetNextEffect(it)) {
+				if (IsSpellDispel(*fx)) fx->SpellLevel = ieDword(Clamp(EffectSpellLevel(*fx) + levels, 0, 9));
+			}
+		}
 		// subclass features on any slotted spell: Disciple of Life, Empowered Evocation, Sculpt Spells
 		Features5e::ModifyAnySpell(caster, spell, projectile, effects);
 		if (!spellRules) {
@@ -175,11 +188,6 @@ namespace Combat5e {
 			return true;
 		}
 
-		// upcasting: the levels this cast was raised by (CommandVerb::Upcast5e)
-		int levels = 0;
-		if (rules.upcasting && caster.combat5e.upcastSpell == spell) {
-			levels = caster.combat5e.upcastLevels;
-		}
 		if (levels > 0) {
 			AddDice(effects, spellRules->upcastDice * levels, spellRules->upcastSides, false);
 			const int repeats = spellRules->upcastRepeat * levels;
@@ -306,6 +314,102 @@ namespace Combat5e {
 		if (level < 0 || !actor.spellbook.DepleteLevelCharge(type, unsigned(level))) return false;
 		if (level > spellLevel) SetUpcast(actor, spell, level - spellLevel);
 		return true;
+	}
+
+	// --- 5e Dispel Magic (DISPEL_5E) ---
+
+	static EffectRef fx_dispel_ref = { "DispelEffects", -1 };
+
+	bool IsSpellDispel(const Effect& fx)
+	{
+		EffectQueue::ResolveEffect(fx_dispel_ref);
+		if (fx_dispel_ref.opcode < 0 || fx.Opcode != ieDword(fx_dispel_ref.opcode)) return false;
+		// by level (caster level or Parameter1); 0 dispels everything, as before
+		const ieDword mode = fx.Parameter2 & 3;
+		if (mode != 1 && mode != 2) return false;
+		// a spell's effects carry the 0xffff slot (Spell::GetEffectBlock); an item's its inventory slot
+		return fx.InventorySlot == 0xffff && !fx.SourceRef.IsEmpty();
+	}
+
+	bool HasSpellDispel(const EffectQueue& effects)
+	{
+		if (!Rules().dispel5e) return false;
+		auto it = effects.GetFirstEffect();
+		while (const Effect* fx = effects.GetNextEffect(it)) {
+			if (IsSpellDispel(*fx)) return true;
+		}
+		return false;
+	}
+
+	int EffectSpellLevel(const Effect& fx)
+	{
+		const auto* spellRules = Rules().GetSpell(fx.SourceRef);
+		if (spellRules && spellRules->level > 0) return spellRules->level;
+		if (!fx.SourceRef.IsEmpty() && gamedata->Exists(fx.SourceRef, IE_SPL_CLASS_ID, true)) {
+			const Spell* spl = gamedata->GetSpell(fx.SourceRef, true);
+			if (spl) {
+				const int level = int(spl->SpellLevel);
+				gamedata->FreeSpell(spl, fx.SourceRef, false);
+				return Clamp(level, 0, 9);
+			}
+		}
+		return Clamp(int(fx.Power), 0, 9);
+	}
+
+	int DispelCheckModifier(const Actor* caster)
+	{
+		if (!caster) return 0;
+		const ieDword casting = Rules().CastingAbility(*caster);
+		if (casting) return FifthEditionRules::AbilityModifier(int(caster->GetStat(casting)));
+		// a creature without a casting class: its best mental ability (a 5e monster's spellcasting ability)
+		int best = FifthEditionRules::AbilityModifier(int(caster->GetStat(IE_INT)));
+		best = std::max(best, FifthEditionRules::AbilityModifier(int(caster->GetStat(IE_WIS))));
+		best = std::max(best, FifthEditionRules::AbilityModifier(int(caster->GetStat(IE_CHR))));
+		return best;
+	}
+
+	int Dispel(Actor& target, const Effect& dispeller)
+	{
+		const FifthEditionRules& rules = Rules();
+		const int slotLevel = Clamp(int(dispeller.SpellLevel), 0, 9);
+		const Game* game = core->GetGame();
+		const Actor* caster = game ? game->GetActorByGlobalID(dispeller.CasterID) : nullptr;
+		if (!caster && target.GetCurrentArea()) caster = target.GetCurrentArea()->GetActorByGlobalID(dispeller.CasterID);
+		const int modifier = DispelCheckModifier(caster);
+		// one decision per spell: its source and caster, in the queue's order (the same on every machine)
+		std::vector<std::pair<std::pair<ResRef, ieDword>, bool>> decided;
+		int ended = 0;
+		auto it = target.fxqueue.GetFirstEffect();
+		while (Effect* fx = target.fxqueue.GetNextEffect(it)) {
+			if (fx == &dispeller || !IsLive(fx->TimingMode)) continue;
+			const auto* spellRules = rules.GetSpell(fx->SourceRef);
+			const bool marked = spellRules && spellRules->dispel && (fx->TimingMode == FX_DURATION_ABSOLUTE || fx->TimingMode == FX_DURATION_INSTANT_LIMITED || fx->TimingMode == FX_DURATION_INSTANT_LIMITED_TICKS);
+			if (!(fx->Resistance & FX_CAN_DISPEL) && !marked) continue;
+			const auto key = std::make_pair(fx->SourceRef, fx->CasterID);
+			auto found = std::find_if(decided.begin(), decided.end(), [&key](const auto& d) { return d.first == key; });
+			if (found == decided.end()) {
+				const int level = EffectSpellLevel(*fx);
+				bool ends = level <= slotLevel;
+				if (!ends) {
+					const int roll = RAND(1, 20);
+					const int dc = 10 + level;
+					ends = roll + modifier >= dc;
+					if (core->HasFeedback(FT_COMBAT) && caster) {
+						const Spell* spl = gamedata->Exists(fx->SourceRef, IE_SPL_CLASS_ID, true) ? gamedata->GetSpell(fx->SourceRef, true) : nullptr;
+						String name = spl ? core->GetString(spl->SpellName) : StringFromUtf8(fx->SourceRef.c_str());
+						if (spl) gamedata->FreeSpell(spl, fx->SourceRef, false);
+						String msg = fmt::format(u"Dispel check {} (d20 {} + {}) vs. DC {}: {} {}", roll + modifier, roll, modifier, dc, name,
+									 ends ? u"ends" : u"holds");
+						displaymsg->DisplayStringName(std::move(msg), GUIColors::WHITE, caster);
+					}
+				}
+				decided.emplace_back(key, ends);
+				if (ends) ++ended;
+				found = decided.end() - 1;
+			}
+			if (found->second) fx->TimingMode = FX_DURATION_JUST_EXPIRED;
+		}
+		return ended;
 	}
 
 	// --- reaction settings ---
@@ -723,6 +827,8 @@ namespace Combat5e {
 	{
 		const Game* game = core->GetGame();
 		if (!game) return;
+		// 5e free preparation: depleted memorisations (an old save, a companion joining, an effect) become spent slots
+		if (actor.InParty) actor.spellbook.NormalizeFreePrepared();
 		// once a round, at its start; in a turn-based fight at the start of the creature's turn (TurnStart)
 		if (TurnBased5e::Governs(*game)) return;
 		if (game->GameTime % std::max(1u, core->Time.round_size) != 0) return;

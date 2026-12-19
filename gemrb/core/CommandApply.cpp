@@ -847,6 +847,7 @@ namespace {
 			case CommandVerb::ChooseFeature5e:
 			case CommandVerb::EndTurn5e:
 			case CommandVerb::SwitchTurnBased5e:
+			case CommandVerb::Prepare5e:
 				{
 					bool applied = false;
 					value = CommandDetail::ApplyCombat5e(game, cmd, applied);
@@ -925,6 +926,7 @@ int PredictCommand(const Game& game, const Command& cmd)
 		case CommandVerb::Disengage5e:
 		case CommandVerb::Upcast5e:
 		case CommandVerb::ChooseFeature5e:
+		case CommandVerb::Prepare5e:
 			return CommandDetail::PredictCombat5e(game, cmd);
 		case CommandVerb::UseItem:
 			{

@@ -10,6 +10,7 @@
 #include "overlays.h"
 #include "strrefs.h"
 
+#include "Combat5e.h"
 #include "DisplayMessage.h"
 #include "EffectQueue.h"
 #include "Features5e.h"
@@ -22,6 +23,7 @@
 #include "Projectile.h" //needs for clearair
 #include "ProjectileServer.h"
 #include "RNG.h"
+#include "Rules5e.h"
 #include "ScriptEngine.h"
 #include "ScriptedAnimation.h"
 #include "Spell.h" //needed for fx_cast_spell feedback
@@ -2668,6 +2670,12 @@ int fx_dispel_effects(Scriptable* /*Owner*/, Actor* target, Effect* fx)
 				if (EffectQueue::RollDispelChance(fx->CasterLevel, itemLevel)) target->inventory.RemoveItem(slot);
 				break;
 		}
+	}
+
+	// 5e Dispel Magic (DISPEL_5E): a spell's dispel by level ends the spells of its slot level, higher ones on a check
+	if (Combat5e::IsSpellDispel(*fx) && FifthEditionRules::Active().dispel5e) {
+		Combat5e::Dispel(*target, *fx);
+		return FX_NOT_APPLIED;
 	}
 
 	switch (fx->Parameter2 & 3) {

@@ -15,6 +15,8 @@
 #include "Logging/Logging.h"
 #include "Scriptable/Actor.h"
 
+#include <algorithm>
+
 namespace GemRB {
 
 static bool SBInitialized = false;
@@ -170,9 +172,20 @@ bool Spellbook::HaveSpell(int spellid, int type, ieDword flags)
 	unsigned int count = GetSpellLevelCount(type);
 	for (unsigned int j = 0; j < count; j++) {
 		auto sm = spells[type][j];
+		const bool freePrepared = FreePrepared(type);
 		for (const auto& ms : sm->memorizedSpells) {
-			if (!ms->Flags) continue;
+			if (!ms->Flags && !freePrepared) continue;
 			if (atoi(ms->SpellResRef.c_str() + 4) != spellid) continue;
+			if (freePrepared) {
+				// a prepared spell: castable while a slot of its level or higher is ready; a cast spends its level's
+				// (Combat5e::CastPrepared spends a higher one)
+				if (!(flags & HS_DEPLETE)) {
+					if (ReadySlotsFrom(type, j) > 0) return true;
+					break;
+				}
+				if (DepleteLevelCharge(type, j)) return true;
+				break;
+			}
 
 			if (!(flags & HS_DEPLETE)) return true;
 
@@ -282,11 +295,20 @@ bool Spellbook::KnowSpell(const ResRef& resref, int type, int level) const
 bool Spellbook::HaveSpell(const ResRef& resref, ieDword flags)
 {
 	for (int i = 0; i < NUM_BOOK_TYPES; i++) {
+		const bool freePrepared = FreePrepared(i);
 		for (const auto& sm : spells[i]) {
 			for (const auto& ms : sm->memorizedSpells) {
-				if (!ms->Flags) continue;
+				if (!ms->Flags && !freePrepared) continue;
 				if (ms->SpellResRef != resref) {
 					continue;
+				}
+				if (freePrepared) {
+					if (!(flags & HS_DEPLETE)) {
+						if (ReadySlotsFrom(i, sm->Level) > 0) return true;
+						break;
+					}
+					if (DepleteLevelCharge(i, sm->Level)) return true;
+					break;
 				}
 
 				if (!(flags & HS_DEPLETE)) return true;
@@ -805,7 +827,9 @@ bool Spellbook::UnmemorizeSpell(const ResRef& spellRef, bool deplete, uint8_t fl
 					continue;
 				}
 
-				if (deplete) {
+				if (deplete && FreePrepared(type)) {
+					if (!DepleteLevelCharge(type, sm->Level)) return false;
+				} else if (deplete) {
 					(*s)->Flags = 0;
 				} else {
 					sm->memorizedSpells.erase(s);
@@ -873,6 +897,8 @@ void Spellbook::ChargeAllSpells()
 			for (const auto& memorizedSpell : spellMemo->memorizedSpells) {
 				ChargeSpell(memorizedSpell.get());
 			}
+			// a free-prepared book's pool is full again
+			if (owner5e) owner5e->combat5e.poolsUsed.erase(SpentSlotsKey(i, spellMemo->Level));
 		}
 	}
 }
@@ -887,6 +913,10 @@ bool Spellbook::DepleteSpell(int type)
 	size_t j = GetSpellLevelCount(type);
 	while (j--) {
 		auto sm = spells[type][j];
+		if (FreePrepared(type)) {
+			if (DepleteLevelCharge(type, unsigned(j))) return true;
+			continue;
+		}
 
 		for (const auto& spell : sm->memorizedSpells) {
 			if (!DepleteSpell(spell.get())) continue;
@@ -917,7 +947,9 @@ int Spellbook::ReadyCharges(int type, unsigned int level) const
 {
 	if (type < 0 || type >= NUM_BOOK_TYPES || level >= spells[type].size()) return 0;
 	const auto& sm = spells[type][level];
-	if (!sm || sm->memorizedSpells.empty()) return 0;
+	if (!sm) return 0;
+	if (FreePrepared(type)) return std::max(0, int(sm->SlotCountWithBonus) - SpentSlots(type, level));
+	if (sm->memorizedSpells.empty()) return 0;
 	int ready = 0;
 	if (sorcerer & (1 << type)) {
 		// every spell of the page has the same charges: count the first one's
@@ -938,6 +970,12 @@ bool Spellbook::DepleteLevelCharge(int type, unsigned int level)
 	if (type < 0 || type >= NUM_BOOK_TYPES || level >= spells[type].size()) return false;
 	const auto& sm = spells[type][level];
 	if (!sm) return false;
+	if (FreePrepared(type)) {
+		if (ReadyCharges(type, level) <= 0) return false;
+		owner5e->combat5e.poolsUsed[SpentSlotsKey(type, level)] = uint8_t(std::min(255, SpentSlots(type, level) + 1));
+		ClearSpellInfo();
+		return true;
+	}
 	for (const auto& ms : sm->memorizedSpells) {
 		if (!ms->Flags) continue;
 		const ResRef name = ms->SpellResRef;
@@ -954,6 +992,18 @@ bool Spellbook::ChargeLevelOnce(int type, unsigned int level)
 	if (type < 0 || type >= NUM_BOOK_TYPES || level >= spells[type].size()) return false;
 	const auto& sm = spells[type][level];
 	if (!sm) return false;
+	if (FreePrepared(type)) {
+		const int spent = SpentSlots(type, level);
+		if (spent <= 0) return false;
+		auto& used = owner5e->combat5e.poolsUsed;
+		if (spent == 1) {
+			used.erase(SpentSlotsKey(type, level));
+		} else {
+			used[SpentSlotsKey(type, level)] = uint8_t(spent - 1);
+		}
+		ClearSpellInfo();
+		return true;
+	}
 	bool charged = false;
 	ResRef last;
 	for (const auto& ms : sm->memorizedSpells) {
@@ -976,6 +1026,7 @@ void Spellbook::ChargeType(int type)
 		for (const auto& ms : sm->memorizedSpells) {
 			ms->Flags = 1;
 		}
+		if (owner5e) owner5e->combat5e.poolsUsed.erase(SpentSlotsKey(type, sm->Level));
 	}
 	ClearSpellInfo();
 }
@@ -1165,13 +1216,16 @@ void Spellbook::GenerateSpellInfo()
 	const bool prepared = FifthEditionRules::Active().upcasting;
 	for (int i = 0; i < NUM_BOOK_TYPES; i++) {
 		const bool preparedBook = prepared && IsPreparedBook(i);
+		const bool freePrepared = FreePrepared(i);
 		for (const auto& spellMemo : spells[i]) {
 			const size_t first = spellinfo.size();
+			// a free-prepared book's memorisations are castable while its pool has a slot of their level or higher
+			if (freePrepared && ReadySlotsFrom(i, spellMemo->Level) <= 0) continue;
 			for (unsigned int k = 0; k < spellMemo->memorizedSpells.size(); k++) {
 				const auto slot = spellMemo->memorizedSpells[k];
 				if (!slot)
 					continue;
-				if (!slot->Flags)
+				if (!slot->Flags && !freePrepared)
 					continue;
 				AddSpellInfo(spellMemo->Level, spellMemo->Type, slot->SpellResRef, k);
 			}
@@ -1221,6 +1275,115 @@ int Spellbook::ReadySlotsFrom(int type, unsigned int level) const
 		ready += ReadyCharges(type, l);
 	}
 	return ready;
+}
+
+bool Spellbook::FreePrepared(int type) const
+{
+	if (!owner5e || !owner5e->InParty || !IsPreparedBook(type)) return false;
+	const FifthEditionRules& rules = FifthEditionRules::Active();
+	return rules.freePreparation && rules.upcasting;
+}
+
+ResRef Spellbook::SpentSlotsKey(int type, unsigned int level)
+{
+	const char book = type == IE_SPELL_TYPE_PRIEST ? 'P' : 'W';
+	return ResRef(fmt::format("*SLOT{}{}", book, std::min(level, 8U) + 1));
+}
+
+int Spellbook::SpentSlots(int type, unsigned int level) const
+{
+	if (!owner5e) return 0;
+	const auto& used = owner5e->combat5e.poolsUsed;
+	const auto it = used.find(SpentSlotsKey(type, level));
+	return it == used.end() ? 0 : int(it->second);
+}
+
+int Spellbook::SlotTotal(int type, unsigned int level) const
+{
+	if (type < 0 || type >= NUM_BOOK_TYPES || level >= spells[type].size()) return 0;
+	if (FreePrepared(type)) return int(spells[type][level]->SlotCountWithBonus);
+	return int(spells[type][level]->memorizedSpells.size());
+}
+
+bool Spellbook::CanPrepare(int type, unsigned int level, const ResRef& spell, std::string* why) const
+{
+	auto refuse = [why](const char* reason) {
+		if (why) *why = reason;
+		return false;
+	};
+	if (type < 0 || type >= NUM_BOOK_TYPES || !FreePrepared(type)) return refuse("not a book that prepares freely");
+	if (level >= spells[type].size()) return refuse("spell level");
+	if (spell.IsEmpty() || !KnowSpell(spell, type, int(level))) return refuse("not a spell the caster may prepare at that level");
+	if (FifthEditionRules::Active().SpellRemoved(spell)) return refuse("a spell the 5e lists don't have");
+	const CRESpellMemorization* sm = spells[type][level].get();
+	for (const auto& ms : sm->memorizedSpells) {
+		if (ms->SpellResRef == spell) return refuse("already prepared");
+	}
+	if (sm->memorizedSpells.size() >= sm->SlotCountWithBonus) return refuse("as many spells prepared as slots");
+	return true;
+}
+
+bool Spellbook::Prepare(int type, unsigned int level, const ResRef& spell)
+{
+	if (!CanPrepare(type, level, spell)) return false;
+	auto memorized = MakeHolder<CREMemorizedSpell>();
+	memorized->SpellResRef = spell;
+	memorized->Flags = 1;
+	spells[type][level]->memorizedSpells.push_back(std::move(memorized));
+	ClearSpellInfo();
+	return true;
+}
+
+bool Spellbook::CanUnprepare(int type, unsigned int level, const ResRef& spell) const
+{
+	if (type < 0 || type >= NUM_BOOK_TYPES || !FreePrepared(type) || level >= spells[type].size()) return false;
+	const auto& memorized = spells[type][level]->memorizedSpells;
+	return std::any_of(memorized.begin(), memorized.end(), [&spell](const auto& ms) { return ms->SpellResRef == spell; });
+}
+
+bool Spellbook::Unprepare(int type, unsigned int level, const ResRef& spell)
+{
+	if (!CanUnprepare(type, level, spell)) return false;
+	auto& memorized = spells[type][level]->memorizedSpells;
+	for (auto it = memorized.begin(); it != memorized.end(); ++it) {
+		if ((*it)->SpellResRef != spell) continue;
+		memorized.erase(it);
+		break;
+	}
+	ClearSpellInfo();
+	return true;
+}
+
+bool Spellbook::NormalizeFreePrepared()
+{
+	bool changed = false;
+	for (int type : { IE_SPELL_TYPE_PRIEST, IE_SPELL_TYPE_WIZARD }) {
+		if (type >= NUM_BOOK_TYPES || !FreePrepared(type)) continue;
+		for (const auto& sm : spells[type]) {
+			int depleted = 0;
+			std::vector<Holder<CREMemorizedSpell>> kept;
+			for (const auto& ms : sm->memorizedSpells) {
+				if (!ms->Flags) ++depleted;
+				const bool twice = std::any_of(kept.begin(), kept.end(), [&ms](const auto& k) { return k->SpellResRef == ms->SpellResRef; });
+				if (twice) {
+					changed = true;
+					continue;
+				}
+				if (!ms->Flags) {
+					ms->Flags = 1;
+					changed = true;
+				}
+				kept.push_back(ms);
+			}
+			if (kept.size() != sm->memorizedSpells.size()) sm->memorizedSpells = std::move(kept);
+			if (depleted) {
+				const int spent = std::min<int>(SpentSlots(type, sm->Level) + depleted, std::min<int>(sm->SlotCountWithBonus, 255));
+				if (spent > 0) owner5e->combat5e.poolsUsed[SpentSlotsKey(type, sm->Level)] = uint8_t(spent);
+			}
+		}
+	}
+	if (changed) ClearSpellInfo();
+	return changed;
 }
 
 std::string Spellbook::dump(bool print) const

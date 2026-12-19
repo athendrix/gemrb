@@ -1246,6 +1246,269 @@ TEST_F(Combat5eTest, UncannyDodgeEvasionIndomitableInspirationAura)
 	rules.namedStates.clear();
 	pc->RefreshEffects();
 }
+TEST_F(Combat5eTest, FreePreparationHotlistAndSlotPool)
+{
+	FifthEditionRules& rules = SwitchOn();
+	rules.upcasting = true;
+	rules.freePreparation = true;
+	Spellbook& book = pc->spellbook;
+	constexpr int wizard = IE_SPELL_TYPE_WIZARD;
+	// two first-level slots, one second-level slot; the spellbook: detect, sneak, dummy (1st), panic (2nd)
+	book.SetMemorizableSpellsCount(2, wizard, 0, false);
+	book.SetMemorizableSpellsCount(1, wizard, 1, false);
+	for (const auto& entry : { std::make_pair("detect", 0), std::make_pair("sneak", 0), std::make_pair("dummy", 0), std::make_pair("panic", 1) }) {
+		auto known = MakeHolder<CREKnownSpell>();
+		known->SpellResRef = ResRef(entry.first);
+		known->Level = ieWord(entry.second);
+		known->Type = wizard;
+		book.GetSpellMemorization(wizard, unsigned(entry.second))->knownSpells.push_back(known);
+	}
+	const ResRef detect("detect");
+	const ResRef sneak("sneak");
+	const ResRef dummy("dummy");
+	pc->InParty = 0;
+	EXPECT_FALSE(book.FreePrepared(wizard)) << "not a party member";
+	pc->InParty = 1;
+	ASSERT_TRUE(book.FreePrepared(wizard));
+	EXPECT_FALSE(book.FreePrepared(IE_SPELL_TYPE_INNATE));
+	EXPECT_EQ(book.ReadyCharges(wizard, 0), 2) << "the slots are a pool: nothing prepared, all ready";
+	EXPECT_EQ(book.SlotTotal(wizard, 0), 2);
+
+	// preparing: free, any time; at most as many as slots, only spells of the book, once each
+	const uint64_t before = ComputeStateHash(*game);
+	std::string why;
+	ASSERT_TRUE(book.Prepare(wizard, 0, detect));
+	EXPECT_FALSE(book.CanPrepare(wizard, 0, detect, &why));
+	EXPECT_EQ(why, "already prepared");
+	EXPECT_FALSE(book.CanPrepare(wizard, 0, ResRef("missile"), &why));
+	EXPECT_EQ(why, "not a spell the caster may prepare at that level");
+	EXPECT_FALSE(book.CanPrepare(wizard, 1, detect, &why)) << "at its own level only";
+	ASSERT_TRUE(book.Prepare(wizard, 0, sneak));
+	EXPECT_FALSE(book.CanPrepare(wizard, 0, dummy, &why));
+	EXPECT_EQ(why, "as many spells prepared as slots");
+	EXPECT_EQ(book.ReadyCharges(wizard, 0), 2) << "preparing spends nothing";
+	EXPECT_NE(ComputeStateHash(*game), before) << "the hotlist is the spellbook: hashed";
+
+	// casting spends the pool; the spell stays prepared
+	ASSERT_TRUE(book.HaveSpell(detect, HS_DEPLETE));
+	EXPECT_EQ(book.ReadyCharges(wizard, 0), 1);
+	const uint64_t spent = ComputeStateHash(*game);
+	EXPECT_TRUE(book.HaveSpell(detect, 0)) << "still prepared, a slot is ready";
+	ASSERT_TRUE(book.HaveSpell(detect, HS_DEPLETE)) << "the same spell twice from the pool";
+	EXPECT_EQ(book.ReadyCharges(wizard, 0), 0);
+	EXPECT_NE(ComputeStateHash(*game), spent) << "spent slots are hashed";
+	EXPECT_FALSE(book.HaveSpell(sneak, HS_DEPLETE)) << "no first-level slot left: the higher slot is CastPrepared's";
+	EXPECT_TRUE(book.HaveSpell(sneak, 0)) << "a second-level slot is still ready";
+	ASSERT_TRUE(Combat5e::CastPrepared(*pc, sneak));
+	EXPECT_EQ(book.ReadyCharges(wizard, 1), 0);
+	EXPECT_EQ(pc->combat5e.upcastLevels, 1) << "upcast by the higher slot";
+	Combat5e::SetUpcast(*pc, ResRef(), 0);
+	SpellExtHeader info {};
+	EXPECT_EQ(book.FindSpellInfo(info, detect, 1 << wizard), 0) << "no slot: off the action bar";
+
+	// swapping refills nothing; a rest refills the pool and keeps the hotlist
+	ASSERT_TRUE(book.Unprepare(wizard, 0, sneak));
+	EXPECT_FALSE(book.CanUnprepare(wizard, 0, sneak));
+	ASSERT_TRUE(book.Prepare(wizard, 0, dummy));
+	EXPECT_EQ(book.ReadyCharges(wizard, 0), 0) << "swapping refills nothing";
+	book.ChargeAllSpells();
+	EXPECT_EQ(book.ReadyCharges(wizard, 0), 2);
+	EXPECT_EQ(book.ReadyCharges(wizard, 1), 1);
+	EXPECT_EQ(book.GetMemorizedSpellsCount(wizard, 0, false), 2u);
+	EXPECT_GT(book.FindSpellInfo(info, dummy, 1 << wizard), 0);
+
+	// an old save: memorised twice and spent, becomes a hotlist with the spent ones counted from the pool
+	rules.freePreparation = false;
+	book.ChargeAllSpells();
+	auto known = MakeHolder<CREKnownSpell>();
+	known->SpellResRef = detect;
+	known->Level = 0;
+	known->Type = wizard;
+	book.GetSpellMemorization(wizard, 0)->memorizedSpells.clear();
+	ASSERT_TRUE(book.MemorizeSpell(known, true));
+	ASSERT_TRUE(book.MemorizeSpell(known, true));
+	ASSERT_TRUE(book.HaveSpell(detect, HS_DEPLETE));
+	rules.freePreparation = true;
+	EXPECT_TRUE(book.NormalizeFreePrepared());
+	EXPECT_EQ(book.GetMemorizedSpellsCount(wizard, 0, false), 1u) << "prepared once";
+	EXPECT_EQ(book.ReadyCharges(wizard, 0), 1) << "the spent memorisation is a spent slot";
+	EXPECT_FALSE(book.NormalizeFreePrepared()) << "once";
+
+	// without the switch: memorisation as before
+	rules.freePreparation = false;
+	EXPECT_FALSE(book.FreePrepared(wizard));
+	EXPECT_FALSE(book.CanPrepare(wizard, 0, sneak, &why));
+	pc->InParty = 0;
+	pc->combat5e = ActorCombat5e();
+}
+
+TEST_F(Combat5eTest, PrepareCommandIsValidated)
+{
+	FifthEditionRules& rules = SwitchOn();
+	rules.upcasting = true;
+	rules.freePreparation = true;
+	rules.spells[ResRef("gone")].removed = true;
+	Spellbook& book = pc->spellbook;
+	constexpr int wizard = IE_SPELL_TYPE_WIZARD;
+	book.SetMemorizableSpellsCount(1, wizard, 0, false);
+	for (const char* name : { "detect", "sneak", "gone" }) {
+		auto known = MakeHolder<CREKnownSpell>();
+		known->SpellResRef = ResRef(name);
+		known->Level = 0;
+		known->Type = wizard;
+		book.GetSpellMemorization(wizard, 0)->knownSpells.push_back(known);
+	}
+	pc->InParty = 1;
+	Command cmd(CommandVerb::Prepare5e);
+	cmd.actors.push_back(pc->GetGlobalID());
+	cmd.resref = ResRef("detect");
+	cmd.ints = { wizard, 0, 1, 0 };
+	std::string reason;
+	EXPECT_TRUE(CheckPeerCommand(*game, cmd, &reason)) << reason;
+	auto refused = [&](Command bad, const char* why) {
+		std::string said;
+		EXPECT_FALSE(CheckPeerCommand(*game, bad, &said)) << why;
+		EXPECT_FALSE(ApplyCommand(*game, bad)) << why;
+		return said;
+	};
+	Command bad = cmd;
+	bad.actors[0] = enemy->GetGlobalID();
+	refused(bad, "not the players' creature");
+	bad = cmd;
+	bad.actors.push_back(pc->GetGlobalID());
+	refused(bad, "one actor");
+	bad = cmd;
+	bad.ints[2] = 2;
+	EXPECT_EQ(refused(bad, "prepare is 0 or 1"), "prepare or unprepare");
+	bad = cmd;
+	bad.ints[0] = 7;
+	refused(bad, "book type");
+	bad = cmd;
+	bad.ints[1] = 12;
+	refused(bad, "spell level");
+	bad.ints[1] = -1;
+	refused(bad, "spell level");
+	bad = cmd;
+	bad.ints[3] = 1;
+	refused(bad, "unused argument");
+	bad = cmd;
+	bad.text = "x";
+	refused(bad, "no text");
+	bad = cmd;
+	bad.target = enemy->GetGlobalID();
+	refused(bad, "no target");
+	bad = cmd;
+	bad.resref = ResRef("missile");
+	refused(bad, "not in the book");
+	bad.resref = ResRef("gone");
+	refused(bad, "a removed spell");
+	bad.resref = ResRef("de/tect");
+	refused(bad, "not a plain name");
+	bad = cmd;
+	bad.ints[2] = 0;
+	refused(bad, "not prepared: nothing to unprepare");
+
+	ASSERT_TRUE(ApplyCommand(*game, cmd));
+	EXPECT_EQ(book.GetMemorizedSpellsCount(wizard, 0, false), 1u);
+	refused(cmd, "already prepared");
+	bad = cmd;
+	bad.resref = ResRef("sneak");
+	refused(bad, "never more than the slots");
+	bad = cmd;
+	bad.ints[2] = 0;
+	ASSERT_TRUE(ApplyCommand(*game, bad)) << "unprepare";
+	EXPECT_EQ(book.GetMemorizedSpellsCount(wizard, 0, false), 0u);
+
+	// the server checks again on apply: a hotlist filled since the client sent it
+	ASSERT_TRUE(book.Prepare(wizard, 0, ResRef("sneak")));
+	EXPECT_FALSE(ApplyCommand(*game, cmd));
+	ASSERT_TRUE(book.Unprepare(wizard, 0, ResRef("sneak")));
+	rules.freePreparation = false;
+	EXPECT_FALSE(CheckPeerCommand(*game, cmd, &reason)) << "not without free preparation";
+	pc->InParty = 0;
+}
+
+TEST_F(Combat5eTest, DispelEndsSpellsByLevel)
+{
+	// the rule itself (Combat5e::Dispel); which effects are a spell's dispel and the upcast slot level are checked on
+	// EET's real Dispel Magic (Eet5eRealData), the demo has no DispelEffects opcode
+	FifthEditionRules& rules = SwitchOn();
+	rules.dispel5e = true;
+	rules.spells[ResRef("shield")].level = 1;
+	rules.spells[ResRef("turning")].level = 7;
+	rules.spells[ResRef("turning")].dispel = true; // a removed protection BG made undispellable
+	rules.spells[ResRef("globe")].level = 4;
+	rules.spells[ResRef("globe")].dispel = true;
+	static EffectRef damageRef = { "Damage", -1 };
+
+	auto protect = [this](const char* source, ieDword resistance, int count = 1) {
+		for (int i = 0; i < count; ++i) {
+			std::unique_ptr<Effect> fx = EffectQueue::CreateEffect(damageRef, 0, 0, FX_DURATION_INSTANT_LIMITED);
+			fx->Duration = 100000;
+			fx->SourceRef = ResRef(source);
+			fx->Resistance = resistance;
+			fx->CasterID = enemy->GetGlobalID();
+			enemy->fxqueue.AddEffect(std::move(fx));
+		}
+	};
+	auto live = [this](const char* source) {
+		int n = 0;
+		auto it = enemy->fxqueue.GetFirstEffect();
+		while (const Effect* fx = enemy->fxqueue.GetNextEffect(it)) {
+			if (fx->SourceRef == ResRef(source) && fx->TimingMode == FX_DURATION_INSTANT_LIMITED) ++n;
+		}
+		return n;
+	};
+	auto dispeller = [this](int slotLevel) {
+		std::unique_ptr<Effect> fx = EffectQueue::CreateEffect(damageRef, 0, 1, FX_DURATION_INSTANT_PERMANENT);
+		fx->SourceRef = ResRef("dispel");
+		fx->InventorySlot = 0xffff;
+		fx->SpellLevel = ieDword(slotLevel);
+		fx->CasterID = pc->GetGlobalID();
+		return fx;
+	};
+	auto clear = [this]() {
+		auto it = enemy->fxqueue.GetFirstEffect();
+		while (Effect* fx = enemy->fxqueue.GetNextEffect(it)) {
+			fx->TimingMode = FX_DURATION_JUST_EXPIRED;
+		}
+	};
+	std::unique_ptr<Effect> third = dispeller(3);
+	ASSERT_NE(third, nullptr);
+	EXPECT_FALSE(Combat5e::IsSpellDispel(*third)) << "only the dispel opcode";
+
+	// slot level or lower: ends; BG's undispellable stays undispellable unless marked DISPEL; a bad check holds
+	for (unsigned int stat : { IE_INT, IE_WIS, IE_CHR }) pc->SetBase(stat, 1); // -5
+	EXPECT_EQ(Combat5e::DispelCheckModifier(pc), -5);
+	protect("shield", FX_CAN_DISPEL, 2);
+	protect("turning", 0, 2);
+	protect("mantle", 0);
+	EXPECT_EQ(Combat5e::Dispel(*enemy, *third), 1);
+	EXPECT_EQ(live("shield"), 0) << "level 1: ends";
+	EXPECT_EQ(live("turning"), 2) << "level 7: d20 - 5 never reaches DC 17";
+	EXPECT_EQ(live("mantle"), 1) << "not dispellable, not marked";
+	EXPECT_EQ(Combat5e::Dispel(*enemy, *dispeller(7)), 1) << "a seventh-level dispel ends Spell Turning";
+	EXPECT_EQ(live("turning"), 0);
+	EXPECT_EQ(live("mantle"), 1);
+	clear();
+
+	// the check: d20 + modifier against 10 + level, once per spell (its effects together), from the sim RNG
+	for (unsigned int stat : { IE_INT, IE_WIS, IE_CHR }) pc->SetBase(stat, 10); // +0
+	EXPECT_EQ(Combat5e::DispelCheckModifier(pc), 0);
+	EXPECT_EQ(Combat5e::DispelCheckModifier(nullptr), 0);
+	int ended = 0;
+	for (int i = 0; i < 200; ++i) {
+		protect("globe", 0, 3);
+		Combat5e::Dispel(*enemy, *third);
+		const int left = live("globe");
+		EXPECT_TRUE(left == 0 || left == 3) << "one decision per spell";
+		if (left == 0) ++ended;
+		clear();
+	}
+	// DC 14 at +0: 7 in 20
+	EXPECT_GT(ended, 40);
+	EXPECT_LT(ended, 100);
+}
 }
 
 #endif
