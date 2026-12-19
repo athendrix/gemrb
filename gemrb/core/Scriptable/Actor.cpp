@@ -2913,7 +2913,12 @@ void Actor::RefreshEffects(bool first, const stats_t& previous)
 		Timers.checkHP = 0;
 		ieDword newHP = BaseStats[IE_HITPOINTS];
 		if (core->GetGame()->RealTime < 1000) { // fresh out of chargen
-			newHP += Timers.lastConBonus;
+			// 5e rules: only a creature whose HP are still chargen's (full, without the CON bonus). Every creature
+			// loaded from a file in a game's first 1000 ticks has the bonus already (InitStatsOnLoad): a second one
+			// took a companion with CON 7 from 14 HP to 2, and healed others
+			if (!FifthEditionRules::Active().loaded || BaseStats[IE_HITPOINTS] == BaseStats[IE_MAXHITPOINTS]) {
+				newHP += Timers.lastConBonus;
+			}
 		}
 		if (!(BaseStats[IE_STATE_ID] & STATE_DEAD)) {
 			pcf_hitpoint(this, 0, newHP);
@@ -6337,6 +6342,38 @@ void Actor::CheckWeaponQuickSlot(unsigned int which) const
 		SetupQuickSlot(ACT_WEAPON1 + which, ieWord(Inventory::GetFistSlot()), 0);
 }
 
+// The current HP in a creature file lack the constitution bonus (CREImporter takes it off on saving, InitStatsOnLoad
+// puts it back); RefreshHP adds it to the maximum. Both must count the same levels, or a loaded creature is not at
+// full health (or a save and load changes its HP). Outside 5e: the average level, as ever. With 5e rules
+// (5erules.2da): RefreshHP's levels from the base stats, every level up to CON_BONUS_LEVEL, a 5e multiclass's and
+// dual-class's each class level (a F/M 7/7 counts 14, as its maximum does). The per-class levels (PER_CLASS_LEVELS)
+// are left out: they come back from the simulation sidecar after the creature loads, so the load could not count them
+// as the save did.
+int Actor::HpAdjustmentLevels() const
+{
+	const FifthEditionRules& rules = FifthEditionRules::Active();
+	if (!rules.loaded || third) return int(GetXPLevel(false));
+	const ieDword bonindex = BaseStats[IE_CLASS] - 1;
+	const int tableBonusLevel = bonindex < maxLevelForHpRoll.size() ? maxLevelForHpRoll[bonindex] : 0;
+	const int cap = rules.ConBonusLevelCap(tableBonusLevel);
+	const bool dual = HasPlayerClass() && CountBits(BaseStats[IE_MC_FLAGS] & MC_WAS_ANY) == 1;
+	if (dual) {
+		if (!rules.dualClass5e) return int(GetXPLevel(false));
+		return FifthEditionRules::ConBonusLevels(int(BaseStats[IE_LEVEL]), cap) + FifthEditionRules::ConBonusLevels(int(BaseStats[IE_LEVEL2]), cap);
+	}
+	if (rules.multiclassTogether && IsMultiClassed()) {
+		static const std::array<unsigned int, 3> levelStats = { IE_LEVEL, IE_LEVEL2, IE_LEVEL3 };
+		const size_t classes = std::min<size_t>(CountBits(multiclass), levelStats.size());
+		int levels = 0;
+		for (size_t i = 0; i < classes; ++i) {
+			levels += FifthEditionRules::ConBonusLevels(int(BaseStats[levelStats[i]]), cap);
+		}
+		return levels;
+	}
+	if (IsMultiClassed()) return int(GetXPLevel(false));
+	return FifthEditionRules::ConBonusLevels(int(GetXPLevel(false)), cap);
+}
+
 //if dual stuff needs to be handled on load too, improve this method with it
 int Actor::GetHpAdjustment(int multiplier, bool modified) const
 {
@@ -6401,7 +6438,7 @@ void Actor::InitStatsOnLoad()
 	}
 	CreateDerivedStats();
 	Modified[IE_CON] = BaseStats[IE_CON]; // used by GetHpAdjustment
-	ieDword hp = BaseStats[IE_HITPOINTS] + GetHpAdjustment(GetXPLevel(false));
+	ieDword hp = BaseStats[IE_HITPOINTS] + GetHpAdjustment(HpAdjustmentLevels());
 	SetBaseHP(this, hp);
 
 	SetupFist();

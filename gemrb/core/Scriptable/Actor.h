@@ -922,6 +922,9 @@ public:
 	void ModifyDamage(Scriptable* hitter, int& damage, int& resisted, int damagetype);
 	/* returns the hp adjustment based on constitution */
 	int GetHpAdjustment(int multiplier, bool modified = true) const;
+	/* the levels whose constitution bonus a loaded or saved current HP carries (GetHpAdjustment's multiplier):
+	 * the average level, or with 5e rules the levels RefreshHP gives the bonus for (fork/5e/README.md "Hit points") */
+	int HpAdjustmentLevels() const;
 	/* does all the housekeeping after loading the actor from file */
 	void InitStatsOnLoad();
 	/* sets a colour gradient stat, handles location */

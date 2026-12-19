@@ -344,6 +344,22 @@ of its columns, and would break when GemRB adds one). Without the switch, an ove
 `classes.2da` (from `gemrb/unhardcoded/bg2ee/classes.2da`) with `CONBONLVL` 20 on every row
 does the same.
 
+**Where CON goes** (2026-12-19). A creature file's maximum HP leave the CON bonus out; the engine
+adds it, `HPCONBON`'s modifier times the levels, to the maximum (the `Modified` stat) at every
+refresh, so a CON change (an item, a drain, an Ability Score Improvement) moves the maximum by the
+modifier's change per level, as 5e's retroactive rule. A file's current HP leave it out too:
+`CREImporter` takes it off on saving and `Actor::InitStatsOnLoad` puts it back on loading. With
+5e rules (`5erules.2da` present) both count the levels `RefreshHP` counts
+(`Actor::HpAdjustmentLevels`: every level up to the cap, a 5e multiclass's and dual-class's every
+class level), so a loaded creature is at full health and a save and load keeps its HP; before,
+they counted the average level, and a multiclass companion such as Jaheira 7/7 came in short of
+its maximum. The engine's "fresh out of chargen" step (in a game's first 1000 ticks a creature
+gets the bonus added to its current HP once more, for chargen's characters, whose HP lack it)
+only applies, with 5e rules, to a creature whose current HP still equal its file maximum: every
+creature loaded from a file in those ticks had it already, and a companion with a negative CON
+lost it twice (BG1's Xan, CON 7, died spawned early). Without 5erules.2da nothing changes. The
+mod's companion and monster files leave the bonus out accordingly (its `HitPoints.cs`).
+
 ### Multiclassing (`MULTICLASS_TOGETHER`, `MULTICLASS_XP_PERCENT`, `DUALCLASS_5E`)
 
 Rules-spec 7.4. X(n) is the XP of character level n: the `XPLEVEL.2DA` row of the first class

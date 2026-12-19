@@ -10,6 +10,7 @@
 
 #include "ie_stats.h"
 
+#include "HitPoints5e.h"
 #include "LiveGameFixture.h"
 #include "SessionAssetsSamples.h"
 
@@ -24,6 +25,8 @@
 #include "../../core/Dialog.h"
 #include "../../core/DialogHandler.h"
 #include "../../core/DialogMgr.h"
+#include "../../core/EffectQueue.h"
+#include "../../core/Features5e.h"
 #include "../../core/GUI/GameControl.h"
 #include "../../core/Game.h"
 #include "../../core/GameData.h"
@@ -1941,14 +1944,17 @@ TEST_F(Eet5eRealDataTest, NewPreparedCastersStartWithAHotlist)
 TEST_F(Eet5eRealDataTest, BaldursGateAndSiegeOfDragonspearContentIs5e)
 {
 	// monsters (component 80; the numbers are monsters-5e.csv's): BG1's gnoll (CR 1/4) and Tazok (CR 11), SoD's
-	// Korlasz (CR 6) and Caelar Argent (CR 13); HP, engine AC, THAC0, saves death/wands/poly/breath/spell
+	// Korlasz (CR 6) and Caelar Argent (CR 13); HP, engine AC, THAC0, saves death/wands/poly/breath/spell. The files'
+	// HP leave out the CON bonus the engine adds to a player class (rules-spec 3.4): Tazok's 206 are 134 + 18 × 4,
+	// Korlasz's 46 are 22 + 8 × 3, Caelar's 182 are 137 + 15 × 3 (MonstersShowTheirConvertedHitPoints plays them)
 	EXPECT_EQ(Creature("GNOLL"), (Numbers { { 15, 5, 16, 13, 15, 13, 15, 15 } }));
-	EXPECT_EQ(Creature("TAZOK"), (Numbers { { 206, 5, 17, 6, 15, 5, 10, 15 } }));
-	EXPECT_EQ(Creature("BDKORLAS"), (Numbers { { 46, 7, 14, 11, 8, 14, 11, 11 } }));
-	EXPECT_EQ(Creature("BDCAELAR"), (Numbers { { 182, 4, 16, 6, 10, 5, 11, 13 } }));
-	// a BG1 companion (component 30), not a monster: Khalid at level 1, d10 + CON 16's +3, THAC0 18, the flat saves
+	EXPECT_EQ(Creature("TAZOK"), (Numbers { { 134, 5, 17, 6, 15, 5, 10, 15 } }));
+	EXPECT_EQ(Creature("BDKORLAS"), (Numbers { { 22, 7, 14, 11, 8, 14, 11, 11 } }));
+	EXPECT_EQ(Creature("BDCAELAR"), (Numbers { { 137, 4, 16, 6, 10, 5, 11, 13 } }));
+	// a BG1 companion (component 30), not a monster: Khalid at level 1, d10 in the file (the engine adds CON 17's
+	// +3: 13 in the game), THAC0 18, the flat saves
 	const Numbers khalid = Creature("KHALID");
-	EXPECT_EQ(khalid[0], 13);
+	EXPECT_EQ(khalid[0], 10);
 	EXPECT_EQ(khalid[2], 18);
 	EXPECT_EQ(khalid[7], 14);
 	// items (component 40): SoD's two-handed sword deals a greatsword's 2d6, SoD's leather armour has no 2e
@@ -2083,16 +2089,17 @@ TEST_F(Eet5eRealDataTest, XanBeginsWithTheMoonblade)
 		GTEST_SKIP() << "Kulyok's Xan NPC mod is not installed (reinstall-eet.sh with XAN=1)";
 	}
 	// Xan's creature files: 5e companions (component 30): BG1's at level 2 and Kulyok's at 9 (now 8), THAC0 from the
-	// proficiency bonus, the flat saves
+	// proficiency bonus, the flat saves; the files' HP are the d6's (the engine takes CON 7's -2 a level off: Kulyok's
+	// shows 18, his ToB self 34; CompanionsHaveTheir5eHitPoints plays them)
 	const Numbers bg1 = Creature("XAN_");
 	EXPECT_EQ(bg1[2], 18);
 	EXPECT_EQ(bg1[7], 14);
 	const Numbers soa = Creature("O#XAN09");
-	EXPECT_EQ(soa[0], 18);
+	EXPECT_EQ(soa[0], 34);
 	EXPECT_EQ(soa[2], 17);
 	EXPECT_EQ(soa[7], 14);
 	const Numbers tob = Creature("O#XAN25");
-	EXPECT_EQ(tob[0], 34);
+	EXPECT_EQ(tob[0], 66);
 	EXPECT_EQ(tob[7], 14);
 
 	const ResRef blade("SW1H13");
@@ -2619,5 +2626,442 @@ TEST_F(Eet5eRealDataTest, TurnBasedFightWithTwoSeats)
 		hashes[replica] = server.StateHash();
 	}
 	EXPECT_EQ(hashes[0], hashes[1]);
+}
+
+// Hit points (the mod's rules-spec 3.4, fork/5e/README.md "Hit points"): a creature file's maximum leaves out the CON
+// bonus, which the engine adds for each level (5erules.2da CON_BONUS_LEVEL 20; a 5e multiclass's every class level).
+// Every companion's join file on EET (BG1, SoD with the mod's Xan, SoA, ToB, Kulyok's Xan), as the game shows it:
+// in the area and in the party, at once, in the game's first 1000 ticks (where the engine once gave the bonus a
+// second time: BG1's Xan, CON 7, died of it), after 1000 ticks, after a save and load in the first 1000 ticks and
+// after one later; full health throughout; a CON change moves the maximum and current HP by the modifier's change
+// per level (5e's retroactive rule), an item's CON too, and back.
+namespace {
+	struct CompanionHp {
+		const char* resref;
+		int maxHp; // 5e: the class's hit dice, CON at every level (the companion's own levels, as the mod gives them)
+		int items = 0; // of them from the items it wears
+	};
+
+	// clang-format off
+	const std::vector<CompanionHp> EetCompanionHitPoints {
+		// BG1
+		{ "AJANTI", 22 }, // Paladin 2, CON 16 (before: 28)
+		{ "ALORA", 21 }, // Thief 3, CON 12 (before: 24)
+		{ "BRANWE", 17 }, // Cleric 2, CON 15 (before: 21)
+		{ "CORAN", 43 }, // F/T 3/3, CON 12 (before: 28)
+		{ "DYNAHE", 9 }, // Mage 1, CON 16 (before: 12)
+		{ "EDWIN", 9 }, // Mage 1, CON 16 (before: 12)
+		{ "ELDOTH", 17 }, // Bard 2, CON 15 (before: 21)
+		{ "FALDOR", 18 }, // Druid 3, CON 11 (before: 18)
+		{ "GARRIC", 7 }, // Bard 1, CON 9 (before: 6)
+		{ "IMOEN", 11 }, // Thief 1, CON 16 (before: 14)
+		{ "JAHEIR", 38 }, // F/D 2/2, CON 17 (before: 32)
+		{ "KAGAIN", 15 }, // Fighter 1, CON 20 (before: 20)
+		{ "KHALID", 13 }, // Fighter 1, CON 17 (before: 16)
+		{ "KIVAN", 20 }, // Ranger 2, CON 14 (before: 24)
+		{ "MINSC", 12 }, // Ranger 1, CON 15 (before: 14)
+		{ "MONTAR", 19 }, // F/T 1/1, CON 15 (before: 15)
+		{ "QUAYLE", 48 }, // C/M 5/5, CON 11 (before: 23)
+		{ "SAFANA", 8 }, // Thief 1, CON 10 (before: 8)
+		{ "SHARTE", 14 }, // Fighter 2, CON 9 (before: 12)
+		{ "SKIE", 24 }, // Thief 3, CON 15 (before: 30)
+		{ "TIAX", 35 }, // C/T 2/2, CON 16 (before: 31)
+		{ "VICONI", 11 }, // Cleric 2, CON 8 (before: 9)
+		{ "XAN_", 6 }, // Mage 2, CON 7 (before: 2)
+		{ "XZAR_", 6 }, // Mage 1, CON 10 (before: 6)
+		{ "YESLIC", 38 }, // F/C 2/2, CON 17 (before: 32)
+		{ "BAELOTH", 44 }, // Sorcerer 6, CON 16 (before: 62)
+		{ "DORN", 12 }, // Paladin 1, CON 14 (before: 14)
+		{ "NEERA", 8 }, // Mage 1, CON 14 (before: 10)
+		{ "RASAAD", 10 }, // Monk 1, CON 14 (before: 12)
+		// SoD
+		{ "CORWIN7", 60 }, // Ranger 7, CON 14 (before: 74)
+		{ "GLINT7", 83 }, // C/T 5/5, CON 16 (before: 73)
+		{ "BDMKHI7", 62, 10 }, // Shaman 7, CON 15, and her shield's +10 (BDSHLD07) (before: 76)
+		{ "VOGHIL7", 59 }, // Bard 7, CON 16 (before: 80)
+		{ "B5XSOD", 14 }, // Mage 6, CON 7 (before: 2)
+		{ "EDWIN7_", 51 }, // Mage 7, CON 16 (before: 72)
+		{ "JAHEIR7_", 89 }, // F/D 5/5, CON 17 (before: 74)
+		{ "KHALID7", 67 }, // Fighter 7, CON 17 (before: 88)
+		{ "MINSC7_", 67 }, // Ranger 7, CON 16 (before: 88)
+		{ "VICONI6_", 23 }, // Cleric 5, CON 8 (before: 18)
+		{ "SAFANA7", 38 }, // Thief 7, CON 10 (before: 38)
+		{ "BAELOT7", 51 }, // Sorcerer 7, CON 16 (before: 72)
+		{ "DORN7", 60 }, // Paladin 7, CON 14 (before: 74)
+		{ "NEERA7", 44 }, // Mage 7, CON 14 (before: 58)
+		{ "RASAAD7", 52 }, // Monk 7, CON 14 (before: 66)
+		{ "BDIMOEN", 108 }, // M/T 7/7, CON 16 (before: 94)
+		// SoA
+		{ "AERIE", 73 }, // C/M 10/10, CON 9 (before: 13)
+		{ "ANOMEN7", 139 }, // F/C 7/9, CON 16 (before: 124)
+		{ "CERND10", 51 }, // Druid 8, CON 13 (before: 59)
+		{ "EDWIN7", 58 }, // Mage 8, CON 16 (before: 82)
+		{ "HAER10", 35 }, // Bard 8, CON 9 (before: 27)
+		{ "IMOEN10", 108 }, // M/T 7/7, CON 16 (before: 94)
+		{ "JAHEIR7", 106 }, // F/D 6/6, CON 17 (before: 88)
+		{ "JAN8", 93 }, // M/T 7/7, CON 15 (before: 73)
+		{ "KELDOR8", 76 }, // Paladin 8, CON 17 (before: 100)
+		{ "KORGAN8", 84 }, // Fighter 8, CON 19 (before: 116)
+		{ "MAZZY8", 76 }, // Fighter 8, CON 16 (before: 100)
+		{ "MINSC7", 67 }, // Ranger 7, CON 16 (before: 88)
+		{ "NALIA8", 91 }, // M/T 8/4, CON 16 (before: 95)
+		{ "VALYG8", 76 }, // Ranger 8, CON 16 (before: 100)
+		{ "VICONI6", 35 }, // Cleric 8, CON 8 (before: 27)
+		{ "YOSHI7", 67 }, // Thief 8, CON 16 (before: 91)
+		{ "DORN8", 68 }, // Paladin 8, CON 14 (before: 84)
+		{ "NEERA8", 50 }, // Mage 8, CON 14 (before: 66)
+		{ "OHHEX8", 52 }, // Thief 7, CON 14 (before: 66)
+		{ "RASAAD8", 59 }, // Monk 8, CON 14 (before: 75)
+		{ "O#XAN09", 18 }, // Mage 8, CON 7 (before: 2)
+		// ToB
+		{ "AERIE12", 94 }, // C/M 13/13, CON 9 (before: 16)
+		{ "ANOMEN12", 195 }, // F/C 7/16, CON 16 (before: 201)
+		{ "CERND14", 99 }, // Druid 16, CON 13 (before: 115)
+		{ "EDWIN15", 114 }, // Mage 16, CON 16 (before: 162)
+		{ "HAER19", 67 }, // Bard 16, CON 9 (before: 51)
+		{ "IMOEN15", 171 }, // M/T 16/7, CON 16 (before: 184)
+		{ "JAHEI14", 225 }, // F/D 13/13, CON 17 (before: 186)
+		{ "JAN15", 171 }, // M/T 13/13, CON 15 (before: 133)
+		{ "KELDOR14", 148 }, // Paladin 16, CON 17 (before: 196)
+		{ "KORGAN15", 164 }, // Fighter 16, CON 19 (before: 228)
+		{ "MAZZY15", 148 }, // Fighter 16, CON 16 (before: 196)
+		{ "MINSC14", 148 }, // Ranger 16, CON 16 (before: 196)
+		{ "NALIA18", 147 }, // M/T 16/4, CON 16 (before: 175)
+		{ "VALYG14", 148 }, // Ranger 16, CON 16 (before: 196)
+		{ "VICONI16", 67 }, // Cleric 16, CON 8 (before: 51)
+		{ "SAREVOK", 164 }, // Fighter 16, CON 18 (before: 228)
+		{ "DORN14", 132 }, // Paladin 16, CON 14 (before: 164)
+		{ "NEERA15", 98 }, // Mage 16, CON 14 (before: 130)
+		{ "OHHEX25", 115 }, // Thief 16, CON 14 (before: 147)
+		{ "RASAAD13", 94 }, // Monk 13, CON 14 (before: 120)
+		{ "O#XAN25", 34 }, // Mage 16, CON 7 (before: 2)
+	};
+	// clang-format on
+}
+
+TEST_F(Eet5eRealDataTest, CompanionsHaveTheir5eHitPoints)
+{
+	Server server;
+	Game* game = StartCampaign(server, 2, Valhalla::SessionCampaign::BaldursGate, ResRef("BG1"));
+	ASSERT_NE(game, nullptr);
+	ASSERT_LT(game->RealTime, 100u);
+	struct Placed {
+		const CompanionHp* entry;
+		Point pos;
+		int party = -1; // its party slot, when it joined
+	};
+	std::vector<Placed> placed;
+	Map* area = game->GetCurrentArea();
+	const Point origin = game->FindPC(1)->Pos;
+	for (const CompanionHp& entry : EetCompanionHitPoints) {
+		if (!gamedata->Exists(ResRef(entry.resref), IE_CRE_CLASS_ID, true)) {
+			// Kulyok's Xan is staged on EET by reinstall-eet.sh, the mod's Xan by its component 120
+			ADD_FAILURE() << entry.resref << " is not in the game";
+			continue;
+		}
+		Actor* actor = gamedata->GetCreature(ResRef(entry.resref));
+		ASSERT_NE(actor, nullptr) << entry.resref;
+		EXPECT_EQ(Expected5eMaxHp(*actor), entry.maxHp - entry.items) << entry.resref << ": the table and the reckoning agree";
+		// inert: no scripts, no dialogue, out of the way on a grid
+		for (int i = 0; i < MAX_SCRIPTS; ++i) {
+			actor->SetScript(ResRef(), i);
+		}
+		actor->SetDialog(ResRef());
+		const size_t i = placed.size();
+		area->AddActor(actor, true);
+		actor->SetPosition(origin + Point(int(i % 10) * 48 - 240, int(i / 10) * 40 + 80), true);
+		placed.push_back({ &entry, actor->Pos });
+	}
+	// four of them join: BG1's Xan and Kulyok's (CON 7), SoD's Jaheira (a multiclass) and Imoen (a dual-class)
+	for (Placed& p : placed) {
+		const std::string name = p.entry->resref;
+		if (name != "XAN_" && name != "O#XAN09" && name != "JAHEIR7_" && name != "BDIMOEN") continue;
+		Actor* actor = nullptr;
+		for (Actor* other : area->GetAllActors()) {
+			if (other->Pos == p.pos && !other->InParty) actor = other;
+		}
+		ASSERT_NE(actor, nullptr) << name;
+		ASSERT_GE(game->JoinParty(actor, JP_JOIN), 0) << name;
+		p.party = game->InParty(actor);
+	}
+	ASSERT_EQ(game->GetPartySize(false), 6);
+
+	// each one as the game shows it: its maximum (the Modified stat) and full health
+	auto find = [](Game* g, const Placed& p) -> Actor* {
+		if (p.party >= 0) return g->GetPC(size_t(p.party), false);
+		for (Actor* actor : g->GetCurrentArea()->GetAllActors()) {
+			if (actor->Pos == p.pos && !actor->InParty) return actor;
+		}
+		return nullptr;
+	};
+	auto check = [&](Game* g, const char* when) {
+		for (const Placed& p : placed) {
+			const Actor* actor = find(g, p);
+			ASSERT_NE(actor, nullptr) << p.entry->resref << " " << when;
+			EXPECT_FALSE(actor->GetBase(IE_STATE_ID) & STATE_DEAD) << p.entry->resref << " " << when;
+			EXPECT_EQ(int(actor->GetStat(IE_MAXHITPOINTS)), p.entry->maxHp) << p.entry->resref << " " << when << " (file " << actor->GetBase(IE_MAXHITPOINTS)
+											<< ", CON " << actor->GetStat(IE_CON) << ", features " << Features5e::ExtraHitPoints(*actor) << ")";
+			// full health (an item's maximum HP heal nobody: M'Khiin comes without her shield's 10, as in the game itself)
+			EXPECT_EQ(int(actor->GetBase(IE_HITPOINTS)), p.entry->maxHp - p.entry->items) << p.entry->resref << " " << when << ": full health";
+		}
+	};
+	// saves on the host's seat and loads the save for everyone
+	auto saveAndLoad = [&](const char* name) -> Game* {
+		Command save(CommandVerb::SaveGame);
+		save.text = name;
+		EXPECT_EQ(Send(server, 0, { save }).accepted, 1u);
+		std::string folder;
+		for (int i = 0; i < 30 && folder.empty(); ++i) {
+			Run(server, 1);
+			for (const Valhalla::EventData& event : SeatEvents(server, 0)) {
+				if (event.type == Valhalla::EventType::SaveReady && event.kind == uint8_t(Valhalla::SaveAction::Saved)) folder = event.text;
+			}
+		}
+		EXPECT_FALSE(folder.empty()) << name;
+		if (folder.empty()) return nullptr;
+		Command load(CommandVerb::LoadGame);
+		load.text = folder;
+		const size_t loads = server.LoadsDone();
+		EXPECT_EQ(Send(server, 0, { load }).accepted, 1u);
+		server.SimTick();
+		EXPECT_EQ(server.LoadsDone(), loads + 1);
+		Run(server, 3);
+		return server.GetGame();
+	};
+
+	Run(server, 3);
+	check(game, "at once");
+	ASSERT_LT(game->RealTime, 1000u);
+	game = saveAndLoad("hp-early");
+	ASSERT_NE(game, nullptr);
+	ASSERT_LT(game->RealTime, 1000u) << "a load in the game's first 1000 ticks";
+	check(game, "after a save and load in the first 1000 ticks");
+	Run(server, int(1100 - game->RealTime));
+	ASSERT_GE(game->RealTime, 1000u);
+	check(game, "after 1000 ticks");
+
+	// a CON change: BG1's Xan (level 2) from 7 (-2) to 12 (+1): +3 per level, maximum and current HP alike (5e's
+	// retroactive rule); an item's CON (opcode 10, +6 to 18: +4) adds 3 more per level, and goes again
+	Actor* xan = nullptr;
+	for (const Placed& p : placed) {
+		if (std::string(p.entry->resref) == "XAN_") xan = find(game, p);
+	}
+	ASSERT_NE(xan, nullptr);
+	ASSERT_EQ(xan->GetBase(IE_LEVEL), 2u);
+	const int before = int(xan->GetStat(IE_MAXHITPOINTS));
+	xan->SetBase(IE_CON, 12);
+	Run(server, 2);
+	EXPECT_EQ(int(xan->GetStat(IE_MAXHITPOINTS)), before + 6);
+	EXPECT_EQ(int(xan->GetBase(IE_HITPOINTS)), before + 6);
+	EXPECT_EQ(int(xan->GetStat(IE_MAXHITPOINTS)), Expected5eMaxHp(*xan));
+	static EffectRef conRef = { "ConstitutionModifier", -1 };
+	std::unique_ptr<Effect> item = EffectQueue::CreateEffect(conRef, 6, 0, FX_DURATION_INSTANT_WHILE_EQUIPPED); // +6, cumulative
+	ASSERT_NE(item, nullptr);
+	core->ApplyEffect(std::move(item), xan, xan);
+	Run(server, 2);
+	EXPECT_EQ(xan->GetStat(IE_CON), 18u);
+	EXPECT_EQ(int(xan->GetStat(IE_MAXHITPOINTS)), before + 12);
+	EXPECT_EQ(int(xan->GetBase(IE_HITPOINTS)), before + 12);
+	xan->fxqueue.RemoveAllEffects(conRef);
+	Run(server, 2);
+	EXPECT_EQ(int(xan->GetStat(IE_MAXHITPOINTS)), before + 6);
+	EXPECT_EQ(int(xan->GetBase(IE_HITPOINTS)), before + 6);
+	xan->SetBase(IE_CON, 7);
+	Run(server, 2);
+	EXPECT_EQ(int(xan->GetStat(IE_MAXHITPOINTS)), before);
+	EXPECT_EQ(int(xan->GetBase(IE_HITPOINTS)), before);
+
+	game = saveAndLoad("hp-late");
+	ASSERT_NE(game, nullptr);
+	check(game, "after a save and load");
+	Run(server, 30);
+	check(game, "played on");
+}
+
+// Player characters (rules-spec 3.2-3.4): level 1 at the hit die's maximum, every later level its average (LEVELUP_HP
+// off), the CON modifier at every level, for d6, d8, d10 and d12 (the barbarian) with a low and a high CON; at levels
+// 1, 5 and 20; full health after each level; a save and load (the creature file) keeps them
+TEST_F(Eet5eRealDataTest, PlayerCharactersHitPointsByLevel)
+{
+	Server server;
+	Game* game = StartCampaign(server, 2, Valhalla::SessionCampaign::BaldursGate, ResRef("BG1"));
+	ASSERT_NE(game, nullptr);
+	Run(server, 3);
+	// the new characters themselves (chargen): the die's maximum and their CON, at full health
+	for (unsigned int slot : { 1u, 2u }) {
+		const Actor* pc = game->FindPC(slot);
+		ASSERT_NE(pc, nullptr);
+		const int sides = slot == 1 ? 6 : 10;
+		EXPECT_EQ(int(pc->GetStat(IE_MAXHITPOINTS)), Expected5eMaxHp(sides, 1, int(pc->GetStat(IE_CON)))) << "slot " << slot;
+		EXPECT_EQ(pc->GetBase(IE_HITPOINTS), pc->GetStat(IE_MAXHITPOINTS)) << "slot " << slot;
+	}
+	Actor* pc = game->FindPC(2);
+	AutoTable kitlist = gamedata->LoadTable("kitlist", true);
+	ASSERT_TRUE(kitlist);
+	ieDword barbarian = 0;
+	for (TableMgr::index_t row = 0; row < kitlist->GetRowCount(); ++row) {
+		if (kitlist->QueryField(row, kitlist->GetColumnIndex("ROWNAME")) == "BARBARIAN") {
+			barbarian = ieDword(strtoul(kitlist->QueryField(row, kitlist->GetColumnIndex("KITIDS")).c_str(), nullptr, 0));
+		}
+	}
+	ASSERT_NE(barbarian, 0u);
+	struct Die {
+		const char* name;
+		ieDword cls;
+		ieDword kit;
+		int sides;
+	};
+	const Die dice[] = { { "mage", 1, 0x4000, 6 }, { "thief", 4, 0x4000, 8 }, { "fighter", 2, 0x4000, 10 }, { "barbarian", 2, barbarian, 12 } };
+	auto writer = GetImporter<ActorMgr>(IE_CRE_CLASS_ID);
+	ASSERT_NE(writer, nullptr);
+	const path_t dir = PathJoin(path_t(testing::TempDir()), fmt::format("gemrb-eet5e-hp-{}", getpid()));
+	ASSERT_TRUE(MakeDirectories(dir));
+	for (const Die& die : dice) {
+		for (int con : { 7, 18 }) {
+			const std::string what = fmt::format("{} with CON {}", die.name, con);
+			// a new level 1 character of the class (as chargen makes it: the die's maximum, without CON)
+			pc->classLevels5e = ClassLevels5e();
+			pc->SetBase(IE_MC_FLAGS, pc->GetBase(IE_MC_FLAGS) & ~MC_WAS_ANY);
+			pc->SetBase(IE_CLASS, die.cls);
+			pc->SetBase(IE_KIT, die.kit);
+			pc->SetBase(IE_LEVEL, 1);
+			pc->SetBase(IE_LEVEL2, 0);
+			pc->SetBase(IE_LEVEL3, 0);
+			pc->SetBase(IE_STR, 16);
+			pc->SetBase(IE_DEX, 16);
+			pc->SetBase(IE_INT, 16);
+			pc->SetBase(IE_CON, ieDword(con));
+			pc->SetBase(IE_XP, 0);
+			pc->SetBase(IE_MAXHITPOINTS, ieDword(die.sides));
+			Run(server, 2);
+			// healed (the engine moved the current HP by the change of the CON bonus this remake made)
+			pc->SetBase(IE_HITPOINTS, pc->GetStat(IE_MAXHITPOINTS));
+			Run(server, 1);
+			EXPECT_EQ(int(pc->GetStat(IE_MAXHITPOINTS)), Expected5eMaxHp(die.sides, 1, con)) << what << ", level 1";
+			EXPECT_EQ(pc->GetBase(IE_HITPOINTS), pc->GetStat(IE_MAXHITPOINTS)) << what << ", level 1";
+			pc->SetBase(IE_XP, 10000000);
+			for (int level = 2; level <= 20; ++level) {
+				ASSERT_EQ(pc->TakeClassLevel5e(die.cls), FifthEditionRules::ClassLevelUp::Ok) << what << ", level " << level;
+				// two ticks, as between two level-ups in play (on the tick right after one, the engine's current HP
+				// stat still lags the CON bonus that tick's refresh added, and a level-up then would lose it)
+				Run(server, 2);
+				if (level != 5 && level != 20) continue;
+				EXPECT_EQ(int(pc->GetStat(IE_MAXHITPOINTS)), Expected5eMaxHp(die.sides, level, con)) << what << ", level " << level;
+				EXPECT_EQ(pc->GetBase(IE_HITPOINTS), pc->GetStat(IE_MAXHITPOINTS)) << what << ", level " << level;
+			}
+			// the creature file (a saved game's) and back: the same HP
+			const path_t file = PathJoin(dir, "B5HPPC.chr");
+			{
+				FileStream out;
+				ASSERT_TRUE(out.Create(dir, "B5HPPC", IE_CHR_CLASS_ID));
+				ASSERT_GT(writer->GetStoredFileSize(pc), 0);
+				ASSERT_GE(writer->PutActor(&out, pc, true), 0);
+			}
+			auto reader = GetImporter<ActorMgr>(IE_CRE_CLASS_ID, FileStream::OpenFile(file));
+			ASSERT_NE(reader, nullptr);
+			Actor* loaded = reader->GetActor(0);
+			ASSERT_NE(loaded, nullptr);
+			loaded->classLevels5e = pc->classLevels5e; // the simulation sidecar's part of a save
+			EXPECT_EQ(loaded->GetBase(IE_MAXHITPOINTS), pc->GetBase(IE_MAXHITPOINTS)) << what;
+			EXPECT_EQ(loaded->GetBase(IE_HITPOINTS), pc->GetBase(IE_HITPOINTS)) << what << ": the CON bonus taken off and put back";
+			delete loaded;
+			std::remove(file.c_str());
+		}
+	}
+	RemoveDirectory(dir);
+}
+
+// Monsters (the mod's component 80, rules-spec 8.6 and 3.4): the game shows each converted creature's HP, the
+// monsters-5e.csv's new_hp, also for one with a player class, whose file leaves out the engine's CON bonus (before
+// 2026-12-19 it came on top: Melissan had 240 HP more). Every 40th such creature of the report and the named ones.
+TEST_F(Eet5eRealDataTest, MonstersShowTheirConvertedHitPoints)
+{
+	const char* install = std::getenv("GEMRB_TEST_EET5E");
+	ASSERT_TRUE(install);
+	FileStream* csv = FileStream::OpenFile(PathJoin(path_t(install), "bg5e", "generated", "monsters-5e.csv"));
+	ASSERT_NE(csv, nullptr) << "the install's bg5e/generated/monsters-5e.csv";
+	std::string text(csv->Size(), '\0');
+	csv->Read(&text[0], text.size());
+	delete csv;
+	// resref -> new_hp, of the converted rows (the fields: a quoted one may hold commas)
+	auto fields = [](const std::string& line) {
+		std::vector<std::string> out(1);
+		bool quoted = false;
+		for (char c : line) {
+			if (c == '"') {
+				quoted = !quoted;
+			} else if (c == ',' && !quoted) {
+				out.emplace_back();
+			} else {
+				out.back() += c;
+			}
+		}
+		return out;
+	};
+	// a game first: some creatures' names are a token (<CHARNAME>) that needs the party
+	Server server;
+	Game* game = StartCampaign(server, 2, Valhalla::SessionCampaign::BaldursGate, ResRef("BG1"));
+	ASSERT_NE(game, nullptr);
+	std::vector<std::pair<std::string, int>> sample;
+	std::set<std::string> named { "gnoll", "tazok", "bdkorlas", "bdcaelar" };
+	size_t playerClass = 0;
+	size_t start = text.find('\n') + 1;
+	while (start < text.size()) {
+		size_t end = text.find('\n', start);
+		if (end == std::string::npos) end = text.size();
+		const std::vector<std::string> f = fields(text.substr(start, end - start));
+		start = end + 1;
+		if (f.size() < 12 || f[2] != "converted") continue;
+		const ResRef resref(f[0]);
+		if (named.count(f[0])) {
+			sample.emplace_back(f[0], std::stoi(f[11]));
+			continue;
+		}
+		if (!gamedata->Exists(resref, IE_CRE_CLASS_ID, true)) continue;
+		Actor* probe = gamedata->GetCreature(resref);
+		if (!probe) continue;
+		const ieDword cls = probe->GetBase(IE_CLASS);
+		const bool bonus = cls >= 1 && cls <= 21 && FifthEditionRules::AbilityModifier(int(probe->GetBase(IE_CON))) != 0;
+		const bool atOne = probe->GetBase(IE_MAXHITPOINTS) <= 1 || (probe->GetBase(IE_STATE_ID) & STATE_DEAD); // and corpses
+		delete probe;
+		if (!bonus || atOne) continue;
+		if (playerClass++ % 40 == 0) sample.emplace_back(f[0], std::stoi(f[11]));
+	}
+	ASSERT_GE(sample.size(), 30u);
+
+	Map* area = game->GetCurrentArea();
+	const Point origin = game->FindPC(1)->Pos;
+	static EffectRef maxHpRef = { "MaximumHPModifier", -1 };
+	static EffectRef conRef = { "ConstitutionModifier", -1 };
+	std::vector<std::pair<Actor*, int>> placed;
+	for (const auto& entry : sample) {
+		Actor* actor = gamedata->GetCreature(ResRef(entry.first));
+		ASSERT_NE(actor, nullptr) << entry.first;
+		for (int i = 0; i < MAX_SCRIPTS; ++i) {
+			actor->SetScript(ResRef(), i);
+		}
+		actor->SetDialog(ResRef());
+		actor->SetBase(IE_EA, EA_NEUTRAL);
+		const size_t i = placed.size();
+		area->AddActor(actor, true);
+		actor->SetPosition(origin + Point(int(i % 10) * 48 - 240, int(i / 10) * 40 + 80), true);
+		placed.emplace_back(actor, entry.second);
+	}
+	Run(server, 3);
+	// their current HP: the file's and the CON bonus (the maximum's, gear that adds to it heals nobody)
+	for (const auto& entry : placed) {
+		EXPECT_EQ(int(entry.first->GetBase(IE_HITPOINTS)), entry.second) << entry.first->GetScriptName().c_str() << ": full health";
+	}
+	// their maximum, without what their gear adds to their HP and CON (Phaere's +15 HP: the gear's, not the conversion's)
+	for (const auto& entry : placed) {
+		entry.first->fxqueue.RemoveAllEffects(maxHpRef);
+		entry.first->fxqueue.RemoveAllEffects(conRef);
+	}
+	Run(server, 3);
+	for (const auto& entry : placed) {
+		const Actor* actor = entry.first;
+		EXPECT_EQ(int(actor->GetStat(IE_MAXHITPOINTS)), entry.second) << actor->GetScriptName().c_str() << " (class " << actor->GetBase(IE_CLASS) << ", CON " << actor->GetBase(IE_CON) << "/" << actor->GetStat(IE_CON)
+									      << ", file " << actor->GetBase(IE_MAXHITPOINTS) << ", features " << Features5e::ExtraHitPoints(*actor) << ")";
+	}
 }
 }

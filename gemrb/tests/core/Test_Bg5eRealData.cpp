@@ -15,6 +15,8 @@
 
 #include "ie_stats.h"
 
+#include "HitPoints5e.h"
+
 #include "../../core/ActorMgr.h"
 #include "../../core/Chargen5e.h"
 #include "../../core/Combat5e.h"
@@ -2365,5 +2367,123 @@ TEST_F(Bg5eRealDataTest, PreparedCastersSwapTheirHotlistFreely)
 			  knownSpells.end());
 	if (savedSlots >= 0) book.SetMemorizableSpellsCount(savedSlots, type, level, false);
 	book.ClearSpellInfo();
+}
+
+// Hit points (the mod's rules-spec 3.4, fork/5e/README.md "Hit points"): every SoA and ToB companion's join file in
+// BG2:EE as the game shows it, in the area and in the party: the class's 5e hit dice and CON at every level (the
+// file leaves CON out, the engine adds it), at full health; its creature file (a saved game's) keeps the HP
+TEST_F(Bg5eRealDataTest, CompanionsHaveTheir5eHitPoints)
+{
+	struct CompanionHp {
+		const char* resref;
+		int maxHp;
+	};
+	// clang-format off
+	static const std::vector<CompanionHp> companions {
+		// SoA
+		{ "AERIE", 73 }, // C/M 10/10, CON 9 (before: 13)
+		{ "ANOMEN7", 139 }, // F/C 7/9, CON 16 (before: 124)
+		{ "CERND10", 51 }, // Druid 8, CON 13 (before: 59)
+		{ "EDWIN7", 58 }, // Mage 8, CON 16 (before: 82)
+		{ "HAER10", 35 }, // Bard 8, CON 9 (before: 27)
+		// BG2:EE's prologue Imoen (IMOEN10, script name "Imoen", not the companions' "Imoen2") is converted as a monster
+		{ "IMOEN211", 129 }, // M/T 10/7, CON 16 (before: 124)
+		{ "JAHEIR7", 106 }, // F/D 6/6, CON 17 (before: 88)
+		{ "JAN8", 93 }, // M/T 7/7, CON 15 (before: 73)
+		{ "KELDOR8", 76 }, // Paladin 8, CON 17 (before: 100)
+		{ "KORGAN8", 84 }, // Fighter 8, CON 19 (before: 116)
+		{ "MAZZY8", 76 }, // Fighter 8, CON 16 (before: 100)
+		{ "MINSC7", 67 }, // Ranger 7, CON 16 (before: 88)
+		{ "NALIA8", 91 }, // M/T 8/4, CON 16 (before: 95)
+		{ "VALYG8", 76 }, // Ranger 8, CON 16 (before: 100)
+		{ "VICONI6", 35 }, // Cleric 8, CON 8 (before: 27)
+		{ "YOSHI7", 67 }, // Thief 8, CON 16 (before: 91)
+		{ "DORN8", 68 }, // Paladin 8, CON 14 (before: 84)
+		{ "NEERA8", 50 }, // Mage 8, CON 14 (before: 66)
+		{ "OHHEX8", 52 }, // Thief 7, CON 14 (before: 66)
+		{ "RASAAD8", 59 }, // Monk 8, CON 14 (before: 75)
+		// ToB
+		{ "AERIE12", 94 }, // C/M 13/13, CON 9 (before: 16)
+		{ "ANOMEN12", 195 }, // F/C 7/16, CON 16 (before: 201)
+		{ "CERND14", 99 }, // Druid 16, CON 13 (before: 115)
+		{ "EDWIN15", 114 }, // Mage 16, CON 16 (before: 162)
+		{ "HAER19", 67 }, // Bard 16, CON 9 (before: 51)
+		{ "IMOEN15", 171 }, // M/T 16/7, CON 16 (before: 184)
+		{ "JAHEI14", 225 }, // F/D 13/13, CON 17 (before: 186)
+		{ "JAN15", 171 }, // M/T 13/13, CON 15 (before: 133)
+		{ "KELDOR14", 148 }, // Paladin 16, CON 17 (before: 196)
+		{ "KORGAN15", 164 }, // Fighter 16, CON 19 (before: 228)
+		{ "MAZZY15", 148 }, // Fighter 16, CON 16 (before: 196)
+		{ "MINSC14", 148 }, // Ranger 16, CON 16 (before: 196)
+		{ "NALIA18", 147 }, // M/T 16/4, CON 16 (before: 175)
+		{ "VALYG14", 148 }, // Ranger 16, CON 16 (before: 196)
+		{ "VICONI16", 67 }, // Cleric 16, CON 8 (before: 51)
+		{ "SAREVOK", 164 }, // Fighter 16, CON 18 (before: 228)
+		{ "DORN14", 132 }, // Paladin 16, CON 14 (before: 164)
+		{ "NEERA15", 98 }, // Mage 16, CON 14 (before: 130)
+		{ "OHHEX25", 115 }, // Thief 16, CON 14 (before: 147)
+		{ "RASAAD13", 94 }, // Monk 13, CON 14 (before: 120)
+	};
+	// clang-format on
+	Server& server = *The().server;
+	Map* area = game->GetCurrentArea();
+	ASSERT_NE(area, nullptr);
+	const Point origin = game->GetPC(0, false)->Pos;
+	std::vector<std::pair<Actor*, const CompanionHp*>> placed;
+	for (const CompanionHp& entry : companions) {
+		Actor* actor = gamedata->GetCreature(ResRef(entry.resref));
+		ASSERT_NE(actor, nullptr) << entry.resref;
+		EXPECT_EQ(Expected5eMaxHp(*actor), entry.maxHp) << entry.resref << ": the table and the reckoning agree";
+		for (int i = 0; i < MAX_SCRIPTS; ++i) {
+			actor->SetScript(ResRef(), i);
+		}
+		actor->SetDialog(ResRef());
+		const size_t i = placed.size();
+		area->AddActor(actor, true);
+		actor->SetPosition(origin + Point(int(i % 10) * 48 - 240, int(i / 10) * 40 + 80), true);
+		placed.emplace_back(actor, &entry);
+	}
+	// one joins the party, if there is room: Aerie (a multiclass)
+	Actor* joined = nullptr;
+	if (game->GetPartySize(false) < 6) {
+		joined = placed.front().first;
+		ASSERT_GE(game->JoinParty(joined, JP_JOIN), 0);
+	}
+	for (int i = 0; i < 3; ++i) {
+		server.SimTick();
+	}
+	auto writer = GetImporter<ActorMgr>(IE_CRE_CLASS_ID);
+	ASSERT_NE(writer, nullptr);
+	const path_t dir = PathJoin(path_t(testing::TempDir()), fmt::format("gemrb-bg5e-hp-{}", getpid()));
+	ASSERT_TRUE(MakeDirectories(dir));
+	const path_t file = PathJoin(dir, "B5HPNPC.cre");
+	for (const auto& entry : placed) {
+		const Actor* actor = entry.first;
+		EXPECT_FALSE(actor->GetBase(IE_STATE_ID) & STATE_DEAD) << entry.second->resref;
+		EXPECT_EQ(int(actor->GetStat(IE_MAXHITPOINTS)), entry.second->maxHp) << entry.second->resref;
+		EXPECT_EQ(int(actor->GetBase(IE_HITPOINTS)), entry.second->maxHp) << entry.second->resref << ": full health";
+		{
+			FileStream out;
+			ASSERT_TRUE(out.Create(dir, "B5HPNPC", IE_CRE_CLASS_ID));
+			ASSERT_GT(writer->GetStoredFileSize(actor), 0); // as an area's save (AREImporter::PutActors)
+			ASSERT_GE(writer->PutActor(&out, actor), 0);
+		}
+		auto reader = GetImporter<ActorMgr>(IE_CRE_CLASS_ID, FileStream::OpenFile(file));
+		ASSERT_NE(reader, nullptr);
+		Actor* loaded = reader->GetActor(0);
+		ASSERT_NE(loaded, nullptr);
+		EXPECT_EQ(loaded->GetBase(IE_MAXHITPOINTS), actor->GetBase(IE_MAXHITPOINTS)) << entry.second->resref;
+		EXPECT_EQ(loaded->GetBase(IE_HITPOINTS), actor->GetBase(IE_HITPOINTS)) << entry.second->resref << ": a save and load keeps the HP";
+		delete loaded;
+		std::remove(file.c_str());
+	}
+	RemoveDirectory(dir);
+	if (joined) game->LeaveParty(joined);
+	for (const auto& entry : placed) {
+		entry.first->DestroySelf();
+	}
+	for (int i = 0; i < 3; ++i) {
+		server.SimTick();
+	}
 }
 }
