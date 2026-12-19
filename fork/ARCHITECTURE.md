@@ -307,7 +307,8 @@ Done (branch `s3-finish`):
   left-overs `ApplyEffect` 38, `PrepareSpontaneousCast` 39, `ConsolidateLoot` 40, `Bag` 41, `JournalEntry` 42,
   `LeaveParty` 43, `EndCutScene` 44; `DismissTextScreen` 45 (a text screen by its server-side serial, CLIENT.md §8a);
   `AssignSeat` 46 (who commands which party member in a session, CLIENT.md §10a); `SetPermissions` 62 (what the host
-  allows each seat, CLIENT.md §10b) (CLIENT.md §10).
+  allows each seat, CLIENT.md §10b); `EndTurn5e` 63 (ends the current turn of a 5e turn-based fight, 5e/README.md
+  "Turn-based mode"), `SwitchTurnBased5e` 64 (the host switches that mode during the game) (CLIENT.md §10).
 - **Drag state**: the item between drag and drop is simulation state, a per-seat *held item* owned by `Game`
   (hashed in `game/runtime`, saved in the sidecar `HAND` chunk). `PickUpItem` moves it from a slot or the pile at
   the actor's feet into the seat's hand (gold goes to the party at once), `DropItem` places it (swapping puts the

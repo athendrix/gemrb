@@ -757,6 +757,8 @@ public:
 	Holder<Sprite2D> CopyPortrait(int which) const;
 
 	void ResetAttackProjectile() { attackProjectile = nullptr; }
+	/** A swing whose projectile has not left yet (turn-based mode waits for it). */
+	bool HasAttackProjectile() const { return attackProjectile != nullptr; }
 	void SetName(String str, unsigned char type);
 	void SetName(ieStrRef strref, unsigned char type);
 	/* Returns by how much movement speed should be divided to account for loot weight */

@@ -492,6 +492,8 @@ void Map::UpdateScripts()
 
 	ieDword time = game->Ticks; // make sure everything moves at the same time
 	const bool combat5e = Combat5e::Enabled();
+	// a 5e turn-based fight (core/TurnBased5e.h): only the creature whose turn it is acts
+	const bool turnBased = TurnBased5e::Governs(*game);
 
 	//Run actor scripts (only for 0 priority)
 	const auto& runQueue = queue[int(Priority::RunScripts)];
@@ -504,6 +506,13 @@ void Map::UpdateScripts()
 		}
 
 		if (game->TimeStoppedFor(actor)) {
+			continue;
+		}
+
+		if (turnBased && TurnBased5e::Frozen(*game, *actor)) {
+			// someone else's turn: no scripts, actions or steps; a swing or a hit already under way plays out
+			actor->fxqueue.Cleanup();
+			actor->UpdateActorState();
 			continue;
 		}
 
@@ -548,11 +557,13 @@ void Map::UpdateScripts()
 						   actor->GetScriptName(), actor->Pos, actor->Destination);
 				actor->NewPath();
 			}
-		} else if (combat5e) {
+		} else if (combat5e || turnBased) {
 			const Point oldPos = actor->Pos;
-			DoStepForActor(actor, time);
+			// turn-based: the movement budget of the turn
+			if (!turnBased || TurnBased5e::MayStep(*game, *actor)) DoStepForActor(actor, time);
+			if (turnBased) TurnBased5e::Stepped(*game, *actor, oldPos);
 			// 5e: leaving an enemy's reach provokes opportunity attacks
-			Combat5e::AfterStep(*actor, oldPos);
+			if (combat5e) Combat5e::AfterStep(*actor, oldPos);
 		} else {
 			DoStepForActor(actor, time);
 		}

@@ -737,6 +737,8 @@ namespace Valhalla {
 	// the most 5e reaction settings an actor detail carries, and reaction prompts the game detail carries
 	constexpr size_t MaxReactionSettings = 64;
 	constexpr size_t MaxReactionPrompts = 64;
+	// the most combatants of a turn-based fight a game detail carries
+	constexpr size_t MaxTurnCombatants = 256;
 	constexpr size_t MaxPools5e = 16;
 
 	struct ActorDetail {
@@ -782,6 +784,27 @@ namespace Valhalla {
 			std::string reaction;
 		};
 		std::vector<ReactionPrompt> reactionPrompts;
+		// the 5e turn-based fight (Game::turnBased5e), an optional trailing section after the prompts
+		// (whose count is then 0 when none are open); active false without it
+		struct TurnBased {
+			bool active = false;
+			bool suspended = false;
+			uint32_t round = 0;
+			uint32_t roundBase = 0;
+			uint32_t turnSerial = 0;
+			uint32_t turnStart = 0;
+			uint8_t flags = 0;
+			uint32_t moved = 0;
+			uint32_t moveBudget = 0;
+			uint16_t current = 0;
+			struct Combatant {
+				uint32_t id = 0;
+				int32_t initiative = 0;
+				uint8_t dex = 0;
+			};
+			std::vector<Combatant> order;
+		};
+		TurnBased turnBased;
 	};
 	bool DecodeGameDetail(const std::vector<uint8_t>& bytes, GameDetail& out);
 

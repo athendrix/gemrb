@@ -2028,8 +2028,14 @@ bool Game::SimulationTick()
 	for (size_t idx = 0; idx < Maps.size(); ++idx) {
 		Maps[idx]->UpdateFog();
 	}
-	for (size_t idx = 0; idx < Maps.size(); ++idx) {
-		Maps[idx]->UpdateEffects();
+	// 5e turn-based mode (core/TurnBased5e.h): while a fight governs, world time stands still during
+	// the turns (it advances between them) and only the creature whose turn it is acts; without the
+	// host option this is false and changes nothing
+	const bool turnBased = TurnBased5e::BeforeTick(*this);
+	if (!turnBased) {
+		for (size_t idx = 0; idx < Maps.size(); ++idx) {
+			Maps[idx]->UpdateEffects();
+		}
 	}
 	for (size_t idx = 0; idx < Maps.size(); ++idx) {
 		Maps[idx]->UpdateProjectiles();
@@ -2038,19 +2044,27 @@ bool Game::SimulationTick()
 		Maps[idx]->UpdateVisualEffects();
 	}
 
-	//this measures in-world time (affected by effects, actions, etc)
-	AdvanceTime(1);
-	UpdateWeather();
-	// drop an area comment, party oneliner or initiate party banter (with Interact)
-	// party comments have a priority, but they happen half of the time, at most
-	if (!CheckPartyBanter()) {
-		CheckAreaComment();
+	if (!turnBased) {
+		//this measures in-world time (affected by effects, actions, etc)
+		AdvanceTime(1);
+		UpdateWeather();
+		// drop an area comment, party oneliner or initiate party banter (with Interact)
+		// party comments have a priority, but they happen half of the time, at most
+		if (!CheckPartyBanter()) {
+			CheckAreaComment();
+		}
+		CheckBored();
 	}
-	CheckBored();
 
 	RealTime++;
 	UpdateScripts();
+	if (turnBased) TurnBased5e::AfterTick(*this);
 	return true;
+}
+
+ieDword Game::ActionTime() const
+{
+	return TurnBased5e::Governs(*this) ? turnBased5e.actionClock : ieDword(GameTime);
 }
 
 void Game::SetHostOptions5e(const FifthEditionRules::HostOptions& options)

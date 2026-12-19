@@ -304,7 +304,8 @@ struct GEM_EXPORT FifthEditionRules {
 	struct HostOptions {
 		bool oneSlottedSpell = false; // ONE_SLOTTED_SPELL: one slotted spell per round (2024)
 		bool opportunityAttacks = false; // OPPORTUNITY_ATTACKS
-		bool turnBased = false; // TURN_BASED: placeholder, nothing reads it yet
+		bool turnBased = false; // TURN_BASED: the turn-based mode (core/TurnBased5e.h)
+		int turnTimeout = 0; // TURN_TIMEOUT: seconds a player's turn may last in turn-based mode, 0 for no limit
 		int characterLevelCap = 20; // CHARACTER_LEVEL_CAP
 		int xpPerLevelAbove20 = 0; // XP_PER_LEVEL_ABOVE_20
 		int multiclassXPPercent = 75; // MULTICLASS_XP_PERCENT
@@ -315,7 +316,8 @@ struct GEM_EXPORT FifthEditionRules {
 		{
 			return oneSlottedSpell == o.oneSlottedSpell && opportunityAttacks == o.opportunityAttacks && turnBased == o.turnBased &&
 				characterLevelCap == o.characterLevelCap && xpPerLevelAbove20 == o.xpPerLevelAbove20 &&
-				multiclassXPPercent == o.multiclassXPPercent && abilityScores == o.abilityScores && levelUpHP == o.levelUpHP;
+				multiclassXPPercent == o.multiclassXPPercent && abilityScores == o.abilityScores && levelUpHP == o.levelUpHP &&
+				turnTimeout == o.turnTimeout;
 		}
 		bool operator!=(const HostOptions& o) const { return !(*this == o); }
 		/** Sets an option by its 5erules.2da row name; false for an unknown name or a value out of range. */
@@ -332,6 +334,7 @@ struct GEM_EXPORT FifthEditionRules {
 	bool oneSlottedSpell = false;
 	bool opportunityAttacks = false;
 	bool turnBased = false;
+	int turnTimeout = 0;
 	int abilityScoreMethod = 0;
 	int levelUpHPRolled = 0;
 	/** The host options as the tables (or the last ApplyHostOptions) set them. */
@@ -572,6 +575,8 @@ struct GEM_EXPORT FifthEditionRules {
 	static int ProficiencyBonus(int level);
 	/** floor((score - 10) / 2) */
 	static int AbilityModifier(int score);
+	/** A TURN_TIMEOUT value: 0 (none), 30, 60 or 120 seconds. */
+	static bool ValidTurnTimeout(int seconds);
 	/** The ability a 5e save of this engine save type (0 spell ... 4 polymorph) uses. */
 	static ieDword SaveAbility(ieDword type, const Actor& actor);
 

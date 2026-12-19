@@ -150,7 +150,7 @@ static const StringView spell_suffices[] = { "SPIT", "SPPR", "SPWI", "SPIN", "SP
 
 //this function handles the polymorphism of Spell[RES] actions
 //it returns spellres
-bool ResolveSpellName(ResRef& spellRes, const Holder<Action>parameters)
+bool ResolveSpellName(ResRef& spellRes, const Holder<Action> parameters)
 {
 	if (!parameters->resref0Parameter.IsEmpty()) {
 		spellRes = parameters->resref0Parameter;
@@ -293,7 +293,7 @@ void ClickCore(Scriptable* Sender, const MouseEvent& me, int speed)
 	Sender->ReleaseCurrentAction();
 }
 
-void PlaySequenceCore(Scriptable* Sender, const Holder<Action>parameters, Animation::index_t value)
+void PlaySequenceCore(Scriptable* Sender, const Holder<Action> parameters, Animation::index_t value)
 {
 	Scriptable* tar;
 
@@ -1643,7 +1643,7 @@ void AttackCore(Scriptable* Sender, Scriptable* target, int flags)
 		if (engaged) {
 			attacker->FaceTarget(engaged);
 			Sender->objects.LastTarget = engaged->GetGlobalID();
-			attacker->PerformAttack(core->GetGame()->GameTime);
+			attacker->PerformAttack(core->GetGame()->ActionTime());
 			return;
 		}
 		MoveNearerTo(attacker, target, Feet2Pixels(weaponRange, angle));
@@ -1662,7 +1662,7 @@ void AttackCore(Scriptable* Sender, Scriptable* target, int flags)
 
 	Sender->objects.LastTarget = target->GetGlobalID();
 	Sender->objects.LastTargetPersistent = Sender->objects.LastTarget;
-	attacker->PerformAttack(core->GetGame()->GameTime);
+	attacker->PerformAttack(core->GetGame()->ActionTime());
 }
 
 void MoveNearerTo(Scriptable* Sender, const Scriptable* target, int distance, MNT flags)
@@ -1780,7 +1780,7 @@ static Holder<Object> ObjectCopy(const Object* object)
 	return newObject;
 }
 
-Holder<Action> ParamCopy(const Holder<Action>parameters)
+Holder<Action> ParamCopy(const Holder<Action> parameters)
 {
 	Holder<Action> newAction = Action::MakeAction();
 	newAction->actionID = parameters->actionID;
@@ -1796,9 +1796,9 @@ Holder<Action> ParamCopy(const Holder<Action>parameters)
 	return newAction;
 }
 
-Holder<Action> ParamCopyNoOverride(const Holder<Action>parameters)
+Holder<Action> ParamCopyNoOverride(const Holder<Action> parameters)
 {
-	Holder<Action>newAction = Action::MakeAction();
+	Holder<Action> newAction = Action::MakeAction();
 	newAction->actionID = parameters->actionID;
 	newAction->int0Parameter = parameters->int0Parameter;
 	newAction->int1Parameter = parameters->int1Parameter;
@@ -2306,7 +2306,14 @@ static bool StartCast5e(Scriptable* Sender, int& flags, bool& bonus)
 		Sender->ReleaseCurrentAction();
 		return false;
 	}
-	if (!act || (flags & SC_NOINTERRUPT) || !Combat5e::Enabled()) return true;
+	if (!act || (flags & SC_NOINTERRUPT)) return true;
+	// a 5e turn-based fight: one action a turn (core/TurnBased5e.h); bonus-action spells take the bonus action
+	if (!TurnBased5e::MayCast(*act) && !(Combat5e::Enabled() && (Combat5e::IsBonusActionSpell(Sender->SpellResRef) || Features5e::Quickened(*act, Sender->SpellResRef)) && Combat5e::HasBonusAction(*act))) {
+		Log(COMBAT, "GameScript", "{}: no action left this turn", fmt::WideToChar { act->GetShortName() });
+		Sender->ReleaseCurrentAction();
+		return false;
+	}
+	if (!Combat5e::Enabled()) return true;
 	const bool bonusSpell = Combat5e::IsBonusActionSpell(Sender->SpellResRef) || Features5e::Quickened(*act, Sender->SpellResRef);
 	if (bonusSpell && Combat5e::HasBonusAction(*act) &&
 	    !Combat5e::SlottedSpellBlocked(*act, Sender->SpellResRef)) {
@@ -2318,13 +2325,15 @@ static bool StartCast5e(Scriptable* Sender, int& flags, bool& bonus)
 		if (!Sender->CurrentActionTicks) {
 			Log(COMBAT, "GameScript", "{}: one slotted spell per round, waiting", fmt::WideToChar { act->GetShortName() });
 		}
+		// in a turn-based fight the next round is the creature's next turn: no waiting through this one
+		if (TurnBased5e::IsTurnOf(*core->GetGame(), *act)) Sender->ReleaseCurrentAction();
 		return false;
 	}
 	return true;
 }
 
 // shared spellcasting action code for casting on scriptables
-void SpellCore(Scriptable* Sender, Holder<Action>parameters, int flags)
+void SpellCore(Scriptable* Sender, Holder<Action> parameters, int flags)
 {
 	ResRef spellResRef;
 	int level = 0;
@@ -2459,6 +2468,7 @@ void SpellCore(Scriptable* Sender, Holder<Action>parameters, int flags)
 		if (!StartCast5e(Sender, flags, bonus)) return;
 		duration = Sender->CastSpell(tar, flags & SC_DEPLETE, flags & SC_INSTANT, flags & SC_NOINTERRUPT, level);
 		if (bonus && duration != -1) Combat5e::UseBonusAction(*static_cast<Actor*>(Sender));
+		if (duration != -1 && Sender->Type == ST_ACTOR) TurnBased5e::NoteCast(*static_cast<Actor*>(Sender), bonus);
 	}
 	if (Sender->Type == ST_DOOR) duration = 0;
 	if (duration == -1) {
@@ -2498,7 +2508,7 @@ void SpellCore(Scriptable* Sender, Holder<Action>parameters, int flags)
 
 
 // shared spellcasting action code for casting on the ground
-void SpellPointCore(Scriptable* Sender, Holder<Action>parameters, int flags)
+void SpellPointCore(Scriptable* Sender, Holder<Action> parameters, int flags)
 {
 	ResRef spellResRef;
 	int level = 0;
@@ -2583,6 +2593,7 @@ void SpellPointCore(Scriptable* Sender, Holder<Action>parameters, int flags)
 		if (!StartCast5e(Sender, flags, bonus)) return;
 		duration = Sender->CastSpellPoint(parameters->pointParameter, flags & SC_DEPLETE, flags & SC_INSTANT, flags & SC_NOINTERRUPT, level);
 		if (bonus && duration != -1) Combat5e::UseBonusAction(*static_cast<Actor*>(Sender));
+		if (duration != -1 && Sender->Type == ST_ACTOR) TurnBased5e::NoteCast(*static_cast<Actor*>(Sender), bonus);
 	}
 	if (Sender->Type == ST_DOOR) duration = 0;
 	if (duration == -1) {
@@ -2613,7 +2624,7 @@ void SpellPointCore(Scriptable* Sender, Holder<Action>parameters, int flags)
 	Sender->ReleaseCurrentAction();
 }
 
-void AddXPCore(const Holder<Action>parameters, bool divide)
+void AddXPCore(const Holder<Action> parameters, bool divide)
 {
 	AutoTable xptable;
 

@@ -838,6 +838,8 @@ FifthEditionRules FifthEditionRules::Load()
 			rules.opportunityAttacks = value != 0;
 		} else if (name == "TURN_BASED") {
 			rules.turnBased = value != 0;
+		} else if (name == "TURN_TIMEOUT") {
+			rules.turnTimeout = FifthEditionRules::ValidTurnTimeout(value) ? value : 0;
 		} else if (name == "ABILITY_SCORES") {
 			rules.abilityScoreMethod = Clamp(value, 0, 2);
 		} else if (name == "LEVELUP_HP") {
@@ -1402,6 +1404,7 @@ FifthEditionRules::HostOptions FifthEditionRules::GetHostOptions() const
 	options.oneSlottedSpell = oneSlottedSpell;
 	options.opportunityAttacks = opportunityAttacks;
 	options.turnBased = turnBased;
+	options.turnTimeout = turnTimeout;
 	options.characterLevelCap = characterLevelCap;
 	options.xpPerLevelAbove20 = xpPerLevelAbove20;
 	options.multiclassXPPercent = multiclassXPPercent;
@@ -1415,6 +1418,7 @@ void FifthEditionRules::ApplyHostOptions(const HostOptions& options)
 	oneSlottedSpell = options.oneSlottedSpell;
 	opportunityAttacks = options.opportunityAttacks;
 	turnBased = options.turnBased;
+	turnTimeout = options.turnTimeout;
 	characterLevelCap = options.characterLevelCap;
 	xpPerLevelAbove20 = options.xpPerLevelAbove20;
 	multiclassXPPercent = options.multiclassXPPercent;
@@ -1425,7 +1429,8 @@ void FifthEditionRules::ApplyHostOptions(const HostOptions& options)
 const std::vector<std::string>& FifthEditionRules::HostOptions::Names()
 {
 	static const std::vector<std::string> names = { "ONE_SLOTTED_SPELL", "OPPORTUNITY_ATTACKS", "TURN_BASED", "CHARACTER_LEVEL_CAP",
-							"XP_PER_LEVEL_ABOVE_20", "MULTICLASS_XP_PERCENT", "ABILITY_SCORES", "LEVELUP_HP" };
+							"XP_PER_LEVEL_ABOVE_20", "MULTICLASS_XP_PERCENT", "ABILITY_SCORES", "LEVELUP_HP",
+							"TURN_TIMEOUT" };
 	return names;
 }
 
@@ -1447,6 +1452,8 @@ bool FifthEditionRules::HostOptions::Set(const std::string& name, int value)
 		abilityScores = value;
 	} else if (name == "LEVELUP_HP" && (value == 0 || value == 1)) {
 		levelUpHP = value;
+	} else if (name == "TURN_TIMEOUT" && ValidTurnTimeout(value)) {
+		turnTimeout = value;
 	} else {
 		return false;
 	}
@@ -1480,8 +1487,8 @@ bool FifthEditionRules::HostOptions::Decode(const std::string& text)
 
 bool FifthEditionRules::HostOptions::Get(const std::string& name, int& value) const
 {
-	const std::array<int, 8> values = { oneSlottedSpell, opportunityAttacks, turnBased, characterLevelCap,
-					    xpPerLevelAbove20, multiclassXPPercent, abilityScores, levelUpHP };
+	const std::array<int, 9> values = { oneSlottedSpell, opportunityAttacks, turnBased, characterLevelCap,
+					    xpPerLevelAbove20, multiclassXPPercent, abilityScores, levelUpHP, turnTimeout };
 	const auto& names = Names();
 	for (size_t i = 0; i < names.size(); ++i) {
 		if (names[i] == name) {
@@ -1490,6 +1497,11 @@ bool FifthEditionRules::HostOptions::Get(const std::string& name, int& value) co
 		}
 	}
 	return false;
+}
+
+bool FifthEditionRules::ValidTurnTimeout(int seconds)
+{
+	return seconds == 0 || seconds == 30 || seconds == 60 || seconds == 120;
 }
 
 int FifthEditionRules::Combine(bool advantage, bool disadvantage)

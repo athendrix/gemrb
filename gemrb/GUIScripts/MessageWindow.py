@@ -84,6 +84,9 @@ def OnLoad():
 		# class feature choices of a level-up: invocations, metamagic, a patron (FeatureChoice5e.py)
 		import FeatureChoice5e
 		FeatureChoice5e.Start ()
+		# the initiative strip and End Turn of the turn-based mode (TurnBased5e.py)
+		import TurnBased5e
+		TurnBased5e.Start ()
 
 # also used by keybindings
 def ToggleMenuWindow():

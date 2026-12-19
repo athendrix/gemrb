@@ -108,6 +108,23 @@ namespace SimulationSave {
 		};
 		Pending pending;
 
+		// a saved turn-based fight (TBST), resolved in Commit() when the area actors exist: each
+		// combatant by party slot or by area, scripting name and its rank among the area's actors of
+		// that name (global IDs are not kept outside deterministic mode)
+		struct TurnLocator {
+			uint8_t list = 0; // 0 a party slot, 1 an area actor
+			uint32_t index = 0; // the party slot, or the rank among the area's non-party actors of that name
+			std::string area;
+			std::string name;
+			TurnCombatant5e combatant;
+		};
+		struct PendingTurn {
+			const Game* game = nullptr;
+			TurnBasedState5e state; // without its order
+			std::vector<TurnLocator> order;
+		};
+		PendingTurn pendingTurn;
+
 		// bounds-checked: reading past the end gives zeros and marks the reader failed
 		class Reader {
 		public:
@@ -697,6 +714,146 @@ namespace SimulationSave {
 	}
 
 	namespace {
+		// --- the 5e turn-based fight (core/TurnBased5e.h): TBST, only while one is on ---
+
+		constexpr uint32_t MaxTurnCombatants = 1024;
+
+		// where a combatant is: its party slot, or its area and rank among the area's non-party actors of its name
+		bool LocateCombatant(const Game& game, ieDword id, TurnLocator& out)
+		{
+			const Actor* actor = game.GetActorByGlobalID(id);
+			if (!actor) return false;
+			const auto& name = actor->GetScriptName();
+			out.name = std::string(name.c_str(), name.length());
+			if (actor->InParty) {
+				out.list = 0;
+				out.index = uint32_t(actor->InParty - 1);
+				return true;
+			}
+			const Map* map = actor->GetCurrentArea();
+			if (!map) return false;
+			out.list = 1;
+			out.area = std::string(map->GetScriptName().c_str(), map->GetScriptName().length());
+			uint32_t rank = 0;
+			for (const Actor* other : map->GetAllActors()) {
+				if (other == actor) break;
+				if (!other->InParty && SameName(*other, out.name)) ++rank;
+			}
+			out.index = rank;
+			return true;
+		}
+
+		Actor* FindCombatant(const Game& game, const TurnLocator& where)
+		{
+			if (where.list == 0) {
+				Actor* pc = where.index < uint32_t(game.GetPartySize(false)) ? game.GetPC(where.index, false) : nullptr;
+				return pc && SameName(*pc, where.name) ? pc : nullptr;
+			}
+			for (size_t m = 0; m < game.GetLoadedMapCount(); ++m) {
+				const Map* map = game.GetMap(unsigned(m));
+				if (!map || std::string(map->GetScriptName().c_str(), map->GetScriptName().length()) != where.area) continue;
+				uint32_t rank = 0;
+				for (Actor* other : map->GetAllActors()) {
+					if (other->InParty || !SameName(*other, where.name)) continue;
+					if (rank++ == where.index) return other;
+				}
+			}
+			return nullptr;
+		}
+
+		void WriteTurnBased(Writer& w, const Game& game)
+		{
+			const TurnBasedState5e& tb = game.turnBased5e;
+			if (!tb.active) return;
+			std::vector<TurnLocator> order;
+			for (const TurnCombatant5e& c : tb.order) {
+				TurnLocator where;
+				where.combatant = c;
+				if (LocateCombatant(game, c.id, where)) order.push_back(std::move(where));
+			}
+			const size_t chunk = w.BeginChunk("TBST");
+			w.U32(1); // format
+			w.U32(tb.suspended ? 1 : 0);
+			for (uint32_t value : { tb.round, tb.roundBase, tb.current, tb.turnSerial, tb.turnStart, tb.turnTicks, tb.idleTicks, tb.moved,
+						tb.moveBudget, uint32_t(tb.flags), tb.worldTicks, tb.actionClock }) {
+				w.U32(value);
+			}
+			w.U32(uint32_t(order.size()));
+			for (const TurnLocator& where : order) {
+				w.U32(where.list);
+				w.U32(where.index);
+				w.Name(where.area.c_str(), where.area.size());
+				w.Name(where.name.c_str(), where.name.size());
+				w.U32(uint32_t(int32_t(where.combatant.initiative)));
+				w.U32(where.combatant.dex);
+				w.U32(where.combatant.id);
+			}
+			w.EndChunk(chunk);
+		}
+
+		// untrusted: bounded counts, plain names, values in range; resolved by Commit()
+		bool ReadTurnBased(Reader& r, const Game& game, PendingTurn& out)
+		{
+			PendingTurn read;
+			if (r.U32() != 1) return false;
+			const uint32_t suspended = r.U32();
+			TurnBasedState5e& tb = read.state;
+			uint32_t* fields[] = { &tb.round, &tb.roundBase, &tb.current, &tb.turnSerial, &tb.turnStart, &tb.turnTicks, &tb.idleTicks,
+					       &tb.moved, &tb.moveBudget, nullptr, &tb.worldTicks, &tb.actionClock };
+			uint32_t flags = 0;
+			for (uint32_t* field : fields) {
+				*(field ? field : &flags) = r.U32();
+			}
+			const uint32_t count = r.U32();
+			if (r.Failed() || suspended > 1 || flags > 0xFF || count == 0 || count > MaxTurnCombatants || tb.current >= count) return false;
+			tb.suspended = suspended != 0;
+			tb.flags = uint8_t(flags);
+			for (uint32_t i = 0; i < count && !r.Failed(); ++i) {
+				TurnLocator where;
+				where.list = uint8_t(std::min<uint32_t>(r.U32(), 255));
+				where.index = r.U32();
+				where.area = r.Name();
+				where.name = r.Name();
+				const int32_t initiative = int32_t(r.U32());
+				const uint32_t dex = r.U32();
+				where.combatant.id = r.U32();
+				if (where.list > 1 || where.area.size() > 8 || where.name.size() > 32 || initiative < -100 || initiative > 100 || dex > 255) return false;
+				where.combatant.initiative = int16_t(initiative);
+				where.combatant.dex = uint8_t(dex);
+				read.order.push_back(std::move(where));
+			}
+			if (r.Failed()) return false;
+			read.game = &game;
+			out = std::move(read);
+			return true;
+		}
+
+		// the area actors exist: the fight goes on with the combatants found (a missing one drops out)
+		void CommitTurnBased(Game& game)
+		{
+			if (pendingTurn.game != &game) return;
+			TurnBasedState5e tb = pendingTurn.state;
+			const uint32_t current = tb.current;
+			tb.current = 0;
+			for (uint32_t i = 0; i < pendingTurn.order.size(); ++i) {
+				const TurnLocator& where = pendingTurn.order[i];
+				const Actor* actor = FindCombatant(game, where);
+				if (!actor) {
+					Log(WARNING, "SimulationSave", "Turn-based fight: '{}' is gone, it leaves the order", where.name);
+					continue;
+				}
+				if (i < current) ++tb.current;
+				TurnCombatant5e c = where.combatant;
+				c.id = actor->GetGlobalID();
+				tb.order.push_back(c);
+			}
+			pendingTurn = PendingTurn();
+			if (tb.order.empty()) return;
+			if (tb.current >= tb.order.size()) tb.current = 0;
+			tb.active = true;
+			game.turnBased5e = std::move(tb);
+		}
+
 		// --- 5e combat state (core/Combat5e.h): C5EG the game's, C5EA the actors' ---
 
 		void WriteCombat5eFields(Writer& w, const ActorCombat5e& c)
@@ -953,6 +1110,8 @@ namespace SimulationSave {
 
 	size_t ApplyRulesState(const path_t& folder, Game& game)
 	{
+		pendingTurn = PendingTurn();
+		game.turnBased5e = TurnBasedState5e();
 		if (folder.empty()) return 0;
 		// on disk, or in memory (a session client's copy of its server's save)
 		std::vector<uint8_t> data;
@@ -986,6 +1145,13 @@ namespace SimulationSave {
 			} else if (std::memcmp(tag, "C5EG", 4) == 0) {
 				Reader r(data.data() + V1Size + chunks.Pos(), chunkSize);
 				applied += ReadCombat5eGame(r, game);
+			} else if (std::memcmp(tag, "TBST", 4) == 0) {
+				Reader r(data.data() + V1Size + chunks.Pos(), chunkSize);
+				if (ReadTurnBased(r, game, pendingTurn)) {
+					++applied;
+				} else {
+					Log(WARNING, "SimulationSave", "The saved turn-based fight is unreadable: real time");
+				}
 			} else if (std::memcmp(tag, "C5EA", 4) == 0) {
 				Reader r(data.data() + V1Size + chunks.Pos(), chunkSize);
 				applied += ApplyCombat5eGlobal(ReadCombat5eActors(r), game);
@@ -1027,6 +1193,7 @@ namespace SimulationSave {
 		WriteSeatAssignments(w, game);
 		WriteSeatPermissions(w, game);
 		WriteCombat5eGame(w, game);
+		WriteTurnBased(w, game);
 		WriteCombat5eActors(w, game);
 		WriteFeatures5eActors(w, game);
 
@@ -1147,6 +1314,8 @@ namespace SimulationSave {
 
 	bool Commit(Game& game)
 	{
+		// a turn-based fight, in every mode (its combatants are found by place and name)
+		CommitTurnBased(game);
 		if (pending.game != &game) {
 			return false;
 		}

@@ -84,6 +84,13 @@ class Game;
  *         (Game::options5e): count, then name and value per option (FifthEditionRules::HostOptions
  *         names); then the next prompt ID and the open reaction prompts (Game::reactionPrompts5e):
  *         count, then ID, actor, reaction, source and tick. Applied in every mode.
+ *   TBST  (only while a 5e turn-based fight is on, core/TurnBased5e.h) format 1, suspended, round, round base,
+ *         current index, turn serial, turn start, turn ticks, idle ticks, movement used and budget,
+ *         flags, world ticks of the round, action clock; then the order: count (1-1024), per
+ *         combatant its list (0 a party slot, 1 an area actor), index (the party slot, or its rank
+ *         among the area's non-party actors of its scripting name), area, scripting name,
+ *         initiative, DEX and the global ID it had. Read in every mode and resolved by Commit()
+ *         by place and name (a combatant not found leaves the order); unreadable: real time.
  *   C5EA  (only when some actor has any) the 5e combat state (Actor::combat5e): count, then per
  *         actor its list (0 party, 1 NPCs, 2 an area actor), index (global ID for list 2), scripting
  *         name, the rounds of the bonus action, reaction, slotted spell, Disengage and attack, the

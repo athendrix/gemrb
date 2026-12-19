@@ -845,6 +845,8 @@ namespace {
 			case CommandVerb::Upcast5e:
 			case CommandVerb::GameOption5e:
 			case CommandVerb::ChooseFeature5e:
+			case CommandVerb::EndTurn5e:
+			case CommandVerb::SwitchTurnBased5e:
 				{
 					bool applied = false;
 					value = CommandDetail::ApplyCombat5e(game, cmd, applied);

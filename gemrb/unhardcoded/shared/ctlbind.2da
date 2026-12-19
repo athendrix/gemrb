@@ -17,7 +17,7 @@ back            keymap:Map          keymap:Journal
 guide           text_input          *
 start           pause               keymap:Options
 leftstick       select_all          *
-rightstick      center_camera       *
+rightstick      center_camera       keymap:End_Turn
 leftshoulder    party_prev          keymap:Special_Abilities
 rightshoulder   party_next          keymap:Group_Attack
 dpup            nav_up              keymap:Spell_Slot_1

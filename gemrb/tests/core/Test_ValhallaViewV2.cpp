@@ -390,6 +390,101 @@ TEST_F(ValhallaViewV2Test, ReactionPromptsAndSettingsReachTheClients)
 	pc->combat5e.reactionSettings.clear();
 }
 
+TEST_F(ValhallaViewV2Test, TurnBasedFightReachesTheClients)
+{
+	// the 5e turn-based fight (core/TurnBased5e.h) lives in the server's game: the game detail carries the
+	// order and the current turn to every client's initiative strip
+	Server server;
+	Start(server, Config());
+	Valhalla::DetailAssembler assembler;
+	server.HostTick();
+	server.HostTick();
+	(void) Details(server, assembler);
+	Game* game = server.GetGame();
+	Actor* pc = game->GetPC(0, false);
+	Actor* rabbit = game->GetActorByGlobalID(Rabbit(server));
+	ASSERT_TRUE(pc && rabbit);
+	// a hostile going for the party keeps the fight on
+	const ieDword rabbitEA = rabbit->GetBase(IE_EA);
+	rabbit->SetBase(IE_EA, EA_ENEMY);
+	rabbit->objects.LastTarget = pc->GetGlobalID();
+	TurnBasedState5e& tb = game->turnBased5e;
+	tb.active = true;
+	tb.round = 3;
+	tb.roundBase = 10;
+	tb.turnSerial = 9;
+	tb.flags = TurnBasedState5e::PlayerTurn | TurnBasedState5e::ActionUsed;
+	tb.moved = 48 * 5;
+	tb.moveBudget = 48 * 30;
+	// every party member is in the fight (the server would add the missing ones)
+	for (int i = 0; i < game->GetPartySize(false); ++i) {
+		tb.order.push_back({ game->GetPC(size_t(i), false)->GetGlobalID(), int16_t(17 - i), 16 });
+	}
+	tb.order.push_back({ rabbit->GetGlobalID(), -2, 3 });
+	tb.current = 0;
+	const size_t count = tb.order.size();
+
+	Valhalla::GameDetail gameDetail;
+	bool sawGame = false;
+	for (int tick = 0; tick < 4 && !sawGame; ++tick) {
+		server.HostTick();
+		for (const Valhalla::DetailBlob& blob : Details(server, assembler)) {
+			if (blob.subject != 0) continue;
+			ASSERT_TRUE(Valhalla::DecodeGameDetail(blob.bytes, gameDetail));
+			sawGame = true;
+
+			// malformed fight sections are refused whole: no combatants, a current one out of range, cut short,
+			// trailing bytes
+			const size_t at = blob.bytes.size() - 4 - count * 9; // count, current, the combatants
+			std::vector<uint8_t> bad = blob.bytes;
+			bad[at] = 0;
+			bad[at + 1] = 0;
+			Valhalla::GameDetail refused;
+			EXPECT_FALSE(Valhalla::DecodeGameDetail(bad, refused));
+			bad = blob.bytes;
+			bad[at + 2] = uint8_t(count);
+			EXPECT_FALSE(Valhalla::DecodeGameDetail(bad, refused));
+			bad = blob.bytes;
+			bad.pop_back();
+			EXPECT_FALSE(Valhalla::DecodeGameDetail(bad, refused));
+			bad = blob.bytes;
+			bad.push_back(0);
+			EXPECT_FALSE(Valhalla::DecodeGameDetail(bad, refused));
+			bad = blob.bytes;
+			bad[at + 4] = bad[at + 5] = bad[at + 6] = bad[at + 7] = 0; // global ID 0
+			EXPECT_FALSE(Valhalla::DecodeGameDetail(bad, refused));
+		}
+	}
+	ASSERT_TRUE(sawGame);
+	ASSERT_TRUE(gameDetail.turnBased.active);
+	EXPECT_FALSE(gameDetail.turnBased.suspended);
+	EXPECT_EQ(gameDetail.turnBased.round, 3u);
+	EXPECT_EQ(gameDetail.turnBased.roundBase, 10u);
+	EXPECT_EQ(gameDetail.turnBased.turnSerial, 9u);
+	EXPECT_EQ(gameDetail.turnBased.flags, tb.flags);
+	EXPECT_EQ(gameDetail.turnBased.moved, 48u * 5);
+	EXPECT_EQ(gameDetail.turnBased.moveBudget, 48u * 30);
+	EXPECT_EQ(gameDetail.turnBased.current, 0);
+	ASSERT_EQ(gameDetail.turnBased.order.size(), count);
+	EXPECT_EQ(gameDetail.turnBased.order[0].id, pc->GetGlobalID());
+	EXPECT_EQ(gameDetail.turnBased.order[0].initiative, 17);
+	EXPECT_EQ(gameDetail.turnBased.order.back().id, rabbit->GetGlobalID());
+	EXPECT_EQ(gameDetail.turnBased.order.back().initiative, -2);
+	EXPECT_EQ(gameDetail.turnBased.order.back().dex, 3);
+	EXPECT_TRUE(gameDetail.reactionPrompts.empty()) << "the prompts' section is there, empty, for the fight after it";
+
+	// the fight is over: the next game detail has no fight section
+	game->turnBased5e = TurnBasedState5e();
+	rabbit->SetBase(IE_EA, rabbitEA);
+	rabbit->objects.LastTarget = 0;
+	server.HostTick();
+	for (const Valhalla::DetailBlob& blob : Details(server, assembler)) {
+		if (blob.subject != 0) continue;
+		ASSERT_TRUE(Valhalla::DecodeGameDetail(blob.bytes, gameDetail));
+		EXPECT_FALSE(gameDetail.turnBased.active);
+	}
+}
+
 TEST_F(ValhallaViewV2Test, FuzzedViewsDeltasAndDetailsDecodeSafely)
 {
 	Server server;

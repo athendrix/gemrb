@@ -63,12 +63,18 @@ action-bar function, quick slot, window toggle and quick save is bindable.
 | Guide | soft keyboard | |
 | LB / L1, RB / R1 | previous / next party member (alone; view follows) | Special Abilities / Group Attack |
 | L3 | select all | |
-| R3 | centre view on selection | |
+| R3 | centre view on selection | End Turn (5e turn-based mode, `keymap:End_Turn`) |
 | D-pad | jump cursor to the next object (world) or control (GUI window) in that direction | quick spell 1 / quick item 1 / quick weapon 1 / 2 |
 | LT / L2 | modifier (hold) | |
 | RT / R2 | highlight interactive objects (hold, like Alt) | |
 | Left stick | virtual cursor | |
 | Right stick | camera (analog) | |
+
+**Turn-based mode** (5e, [5e/README.md](5e/README.md) "Turn-based mode"): the initiative strip at the top of the
+screen (`TurnBased5e.py`) is a window like the others (the cursor on its End Turn button and A press it). LT + R3
+ends the turn directly (the `End_Turn` row of `keymap.2da`, also Ctrl+E on the keyboard and the radial menu's last
+wedge on the player's turn); the host switches the mode with the `Turn_Based` row (add a key in `keymap.ini`, as for
+`Radial Menu`).
 
 **Cursor.** Radial dead zone (`GamepadLDeadZone`), quadratic response curve, up to 2× acceleration after 0.6 s at full
 deflection, `ControllerCursorSpeed` px/s. Within ~36 px (or an object's own size) of an interactive object (visible

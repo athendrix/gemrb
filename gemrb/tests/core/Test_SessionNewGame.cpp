@@ -13,6 +13,8 @@
 #include "LiveGameFixture.h"
 #include "SessionAssetsSamples.h"
 
+#include "../../client/ClientLink.h"
+#include "../../client/ClientWorld.h"
 #include "../../core/ActorMgr.h"
 #include "../../core/CacheDir.h"
 #include "../../core/Campaign.h"
@@ -22,6 +24,7 @@
 #include "../../core/Game.h"
 #include "../../core/GameData.h"
 #include "../../core/GameScript/GameScript.h"
+#include "../../core/Geometry.h"
 #include "../../core/Interface.h"
 #include "../../core/Inventory.h"
 #include "../../core/Item.h"
@@ -32,12 +35,14 @@
 #include "../../core/SessionAssets.h"
 #include "../../core/SessionCharGen.h"
 #include "../../core/SessionLevelUp.h"
+#include "../../core/SimulationSave.h"
 #include "../../core/Spell.h"
 #include "../../core/Spellbook.h"
 #include "../../core/StateHash.h"
 #include "../../core/Streams/FileStream.h"
 #include "../../core/System/VFS.h"
 #include "../../core/TableMgr.h"
+#include "../../core/TurnBased5e.h"
 #include "../../core/WorldMap.h"
 #include "../../sim/ValhallaServer.h"
 
@@ -2006,6 +2011,200 @@ TEST_F(Eet5eRealDataTest, CampaignsFollowOneAnotherUnderTheMod)
 		ExpectModBlocksRan(game);
 		// the 5e rules stay on through the transitions
 		EXPECT_TRUE(FifthEditionRules::Active().saves);
+		hashes[replica] = server.StateHash();
+	}
+	EXPECT_EQ(hashes[0], hashes[1]);
+}
+// The turn-based mode (core/TurnBased5e.h, rules-spec 7a.6) in a real fight: the host switches it on in Candlekeep,
+// a gibberling comes, the fight goes in turns, each seat plays its own character's turns (attacks and ends them with
+// EndTurn5e; the other seat's End Turn is refused), saving in the fight is refused as BG does with enemies near while
+// the fight's state goes through the sidecar and back, two clients show the same turns as the server, and the fight
+// ends in real time again. Two replicas end alike.
+TEST_F(Eet5eRealDataTest, TurnBasedFightWithTwoSeats)
+{
+	uint64_t hashes[2] = {};
+	for (int replica = 0; replica < 2; ++replica) {
+		Server server;
+		Game* game = StartCampaign(server, 2, Valhalla::SessionCampaign::BaldursGate, ResRef("BG1"));
+		ASSERT_NE(game, nullptr);
+		Run(server, 900);
+		ASSERT_EQ(server.Phase(), SessionPhase::Playing);
+		// the host switches it on in the game (a player seat may not)
+		Command option(CommandVerb::SwitchTurnBased5e);
+		option.ints[0] = 1;
+		EXPECT_EQ(Send(server, 1, { option }).rejected, 1u) << "the host's option";
+		ASSERT_EQ(Send(server, 0, { option }).accepted, 1u);
+		Run(server, 1);
+		ASSERT_TRUE(game->options5e.turnBased);
+		EXPECT_FALSE(game->turnBased5e.active) << "nothing hostile in sight in Candlekeep's yard";
+
+		// each seat commands its own character
+		const Actor* first = game->FindPC(1);
+		const Actor* second = game->FindPC(2);
+		ASSERT_TRUE(first && second);
+		EXPECT_EQ(game->SeatOf(first), 0);
+		EXPECT_EQ(game->SeatOf(second), 1);
+		// two gibberlings; the level 1 party gets the hit points to see the fight through (the same on every replica)
+		for (unsigned int slot : { 1u, 2u }) {
+			Actor* pc = game->FindPC(slot);
+			pc->SetBase(IE_MAXHITPOINTS, 120);
+			pc->SetBase(IE_HITPOINTS, 120);
+		}
+		Map* area = game->GetCurrentArea();
+		for (const Point& offset : { Point(90, 30), Point(130, -20) }) {
+			const Point at = first->Pos + offset;
+			area->AddActionInFront(GenerateAction(fmt::format("CreateCreature(\"GIBBER\",[{}.{}],0)", at.x, at.y)));
+		}
+
+		// two clients watch through the link (fork/CLIENT.md): both must show the same fight as the server
+		LinkServer host(server);
+		std::vector<std::unique_ptr<LinkClient>> links;
+		ClientWorld worlds[2];
+		for (uint8_t seat = 0; seat < 2; ++seat) {
+			auto pair = LoopbackTransport::CreatePair();
+			host.AddClient(std::move(pair.first));
+			links.emplace_back(new LinkClient(std::move(pair.second), seat));
+		}
+		host.Poll();
+		for (uint8_t seat = 0; seat < 2; ++seat) {
+			links[seat]->Poll(worlds[seat], 0);
+			ASSERT_TRUE(links[seat]->Welcomed());
+		}
+		int clientsAgreed = 0; // ticks on which both clients showed the server's current turn
+		const auto tickAndWatch = [&](int at) {
+			server.SimTick();
+			host.Publish();
+			host.Poll();
+			for (uint8_t seat = 0; seat < 2; ++seat) {
+				links[seat]->Poll(worlds[seat], uint64_t(at) * 66);
+				ASSERT_TRUE(links[seat]->Open()) << links[seat]->Error();
+				worlds[seat].TakeEvents();
+			}
+			const Valhalla::DetailBlob* shown[2] = { worlds[0].Detail(0), worlds[1].Detail(0) };
+			if (!shown[0] || !shown[1]) return;
+			EXPECT_EQ(shown[0]->bytes, shown[1]->bytes) << "both clients show the same game";
+			Valhalla::GameDetail detail;
+			ASSERT_TRUE(Valhalla::DecodeGameDetail(shown[0]->bytes, detail));
+			const TurnBasedState5e& tb = server.GetGame()->turnBased5e;
+			if (detail.turnBased.active && tb.active && detail.turnBased.turnSerial == tb.turnSerial && detail.turnBased.order.size() == tb.order.size() &&
+			    detail.turnBased.order[detail.turnBased.current].id == tb.Current()) {
+				++clientsAgreed;
+			}
+		};
+
+		std::set<ieDword> turns[2]; // the turns each seat played
+		std::set<ieDword> creatureTurns;
+		uint32_t ordered = 0; // the turn whose attack was ordered
+		uint32_t maxRound = 0;
+		bool refusedOther = false;
+		bool saved = false;
+		bool loaded = false;
+		int tick = 0;
+		for (; tick < 12000; ++tick) {
+			game = server.GetGame();
+			ASSERT_NE(game, nullptr);
+			game = server.GetGame();
+			const TurnBasedState5e& tb = game->turnBased5e;
+			if (tb.active) maxRound = std::max(maxRound, tb.round);
+			if (!tb.active && maxRound > 0 && loaded) break;
+			// in a party member's turn: BG lets nobody save with enemies near (the session refuses it, the fight goes
+			// on); the fight's own state goes through the sidecar and back unchanged with these real creatures
+			if (!saved && refusedOther && TurnBased5e::Governs(*game) && (tb.flags & TurnBasedState5e::PlayerTurn)) {
+				saved = true;
+				Command save(CommandVerb::SaveGame);
+				save.text = "turnbased";
+				const size_t saves = server.SavesDone();
+				ASSERT_EQ(Send(server, 0, { save }).accepted, 1u);
+				const TurnBasedState5e before = tb;
+				tickAndWatch(tick);
+				EXPECT_EQ(server.SavesDone(), saves) << "no saving with enemies near";
+				EXPECT_EQ(game->turnBased5e.turnSerial, before.turnSerial);
+				EXPECT_TRUE(game->turnBased5e.active);
+
+				const uint64_t hash = server.StateHash();
+				const TurnBasedState5e atSave = game->turnBased5e;
+				const path_t folder = PathJoin(path_t(testing::TempDir()), fmt::format("gemrb-eet5e-turnbased-{}", getpid()));
+				DelTree(folder, false);
+				ASSERT_TRUE(MakeDirectories(folder));
+				ASSERT_TRUE(SimulationSave::Write(folder, *game));
+				game->turnBased5e = TurnBasedState5e();
+				SimulationSave::ApplyRulesState(folder, *game);
+				SimulationSave::Commit(*game);
+				EXPECT_EQ(game->turnBased5e, atSave) << "the order and the current turn come back";
+				EXPECT_EQ(server.StateHash(), hash);
+				loaded = game->turnBased5e == atSave;
+				DelTree(folder, false);
+				RemoveDirectory(folder);
+				continue;
+			}
+			const Actor* actor = game->GetActorByGlobalID(tb.Current());
+			if (TurnBased5e::Governs(*game) && actor && (tb.flags & TurnBasedState5e::PlayerTurn)) {
+				const uint8_t seat = game->SeatOf(actor);
+				ASSERT_LE(seat, 1);
+				turns[seat].insert(tb.turnSerial);
+				Command end(CommandVerb::EndTurn5e);
+				end.actors.push_back(actor->GetGlobalID());
+				end.ints[0] = int32_t(tb.turnSerial);
+				if (!refusedOther) {
+					// the other seat may not end this turn
+					const auto result = Send(server, uint8_t(1 - seat), { end });
+					tickAndWatch(tick);
+					refusedOther = result.rejected == 1 || game->turnBased5e.turnSerial == uint32_t(end.ints[0]);
+					EXPECT_EQ(game->turnBased5e.turnSerial, uint32_t(end.ints[0])) << "another seat's End Turn changes nothing";
+					continue;
+				}
+				if (ordered != tb.turnSerial) {
+					ordered = tb.turnSerial;
+					// attack the nearest hostile (the action bar's attack: NIDSpecial3 with the target)
+					const Actor* foe = nullptr;
+					for (const Actor* other : actor->GetCurrentArea()->GetAllActors()) {
+						if (other->GetStat(IE_EA) <= EA_EVILCUTOFF || (other->GetStat(IE_STATE_ID) & STATE_DEAD)) continue;
+						if (!foe || SquaredDistance(other->Pos, actor->Pos) < SquaredDistance(foe->Pos, actor->Pos)) foe = other;
+					}
+					if (foe) {
+						EXPECT_EQ(Send(server, seat, { Command::Action(actor->GetGlobalID(), "NIDSpecial3()", 0, foe->GetGlobalID()) }).accepted, 1u);
+					}
+				} else if ((tb.flags & (TurnBasedState5e::ActionUsed | TurnBasedState5e::MoveSpent)) && actor->attackcount == 0 && tb.turnTicks > 20) {
+					EXPECT_EQ(Send(server, seat, { end }).accepted, 1u);
+				} else if (tb.turnTicks > 400) {
+					// out of reach this turn: the walk took it
+					EXPECT_EQ(Send(server, seat, { end }).accepted, 1u);
+				}
+			} else if (TurnBased5e::Governs(*game) && actor) {
+				creatureTurns.insert(tb.turnSerial);
+			}
+			tickAndWatch(tick);
+			const uint32_t screen = server.GetGame()->OpenTextScreen();
+			if (screen) {
+				Command close(CommandVerb::DismissTextScreen);
+				close.ints[0] = int32_t(screen);
+				Send(server, 0, { close });
+			}
+		}
+		game = server.GetGame();
+		EXPECT_LT(tick, 12000) << "the fight ends";
+		EXPECT_FALSE(game->turnBased5e.active) << "real time again";
+		EXPECT_GE(maxRound, 2u);
+		EXPECT_TRUE(refusedOther);
+		EXPECT_FALSE(turns[0].empty()) << "the host played its character's turns";
+		EXPECT_FALSE(turns[1].empty()) << "seat 1 played its character's turns";
+		EXPECT_FALSE(creatureTurns.empty()) << "the gibberling had turns";
+		EXPECT_TRUE(loaded);
+		EXPECT_GT(clientsAgreed, 50) << "the clients followed the turns";
+		tickAndWatch(tick + 1);
+		Valhalla::GameDetail last;
+		ASSERT_NE(worlds[0].Detail(0), nullptr);
+		ASSERT_TRUE(Valhalla::DecodeGameDetail(worlds[0].Detail(0)->bytes, last));
+		EXPECT_FALSE(last.turnBased.active) << "the clients see the fight end";
+		bool gibberlingDead = true;
+		for (const Actor* actor : game->GetCurrentArea()->GetAllActors()) {
+			if (actor->GetStat(IE_EA) > EA_EVILCUTOFF && actor->ValidTarget(GA_NO_DEAD | GA_NO_UNSCHEDULED) && game->GetCurrentArea()->IsVisible(actor->Pos)) {
+				gibberlingDead = false;
+				ADD_FAILURE() << "still fighting: " << actor->GetScriptName().c_str() << " at " << actor->Pos.x << "," << actor->Pos.y;
+			}
+		}
+		EXPECT_TRUE(gibberlingDead) << "no hostile left in sight";
+		ASSERT_EQ(server.Phase(), SessionPhase::Playing);
 		hashes[replica] = server.StateHash();
 	}
 	EXPECT_EQ(hashes[0], hashes[1]);

@@ -572,14 +572,30 @@ namespace Valhalla {
 			if (detail.textScreen == 0 && (detail.textScreenChapter != 0 || !detail.textScreenResource.empty() || r.Left() == 0)) return false;
 		}
 		if (r.Left() != 0) {
-			// the 5e reaction prompts
+			// the 5e reaction prompts (none: the section is there for the turn-based fight after it)
 			uint16_t count;
-			if (!r.U16(count) || count == 0 || count > MaxReactionPrompts) return false;
+			if (!r.U16(count) || count > MaxReactionPrompts) return false;
+			if (count == 0 && r.Left() == 0) return false;
 			detail.reactionPrompts.resize(count);
 			for (GameDetail::ReactionPrompt& prompt : detail.reactionPrompts) {
 				if (!r.U32(prompt.id) || !r.U32(prompt.actor) || !r.U32(prompt.source) || !r.U32(prompt.tick)) return false;
 				if (!r.Name8(prompt.reaction) || prompt.reaction.empty() || prompt.id == 0) return false;
 			}
+		}
+		if (r.Left() != 0) {
+			// the 5e turn-based fight
+			GameDetail::TurnBased& tb = detail.turnBased;
+			uint8_t suspended;
+			uint16_t count;
+			if (!r.U8(suspended) || suspended > 1 || !r.U32(tb.round) || !r.U32(tb.roundBase) || !r.U32(tb.turnSerial) || !r.U32(tb.turnStart)) return false;
+			if (!r.U8(tb.flags) || !r.U32(tb.moved) || !r.U32(tb.moveBudget) || !r.U16(count) || !r.U16(tb.current)) return false;
+			if (count == 0 || count > MaxTurnCombatants || tb.current >= count || !r.Has(size_t(count) * 9)) return false;
+			tb.order.resize(count);
+			for (GameDetail::TurnBased::Combatant& c : tb.order) {
+				if (!r.U32(c.id) || !r.I32(c.initiative) || !r.U8(c.dex) || c.id == 0 || c.initiative < -100 || c.initiative > 100) return false;
+			}
+			tb.suspended = suspended != 0;
+			tb.active = true;
 		}
 		if (r.Left() != 0) return false;
 		out = std::move(detail);

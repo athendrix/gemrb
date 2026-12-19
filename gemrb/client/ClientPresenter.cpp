@@ -344,6 +344,28 @@ void ClientPresenter::ApplyDetails(const ClientWorld& world, Game& game, const s
 				prompts.push_back(copy);
 			}
 			game.reactionPrompts5e = std::move(prompts);
+			// the 5e turn-based fight (GemRB.GetTurnBased5e: the initiative strip, End Turn)
+			TurnBasedState5e tb;
+			if (detail.turnBased.active) {
+				tb.active = true;
+				tb.suspended = detail.turnBased.suspended;
+				tb.round = detail.turnBased.round;
+				tb.roundBase = detail.turnBased.roundBase;
+				tb.turnSerial = detail.turnBased.turnSerial;
+				tb.turnStart = detail.turnBased.turnStart;
+				tb.flags = detail.turnBased.flags;
+				tb.moved = detail.turnBased.moved;
+				tb.moveBudget = detail.turnBased.moveBudget;
+				tb.current = detail.turnBased.current;
+				for (const auto& c : detail.turnBased.order) {
+					TurnCombatant5e copy;
+					copy.id = c.id;
+					copy.initiative = int16_t(c.initiative);
+					copy.dex = c.dex;
+					tb.order.push_back(copy);
+				}
+			}
+			game.turnBased5e = std::move(tb);
 		}
 	}
 }

@@ -105,7 +105,7 @@ ControllerBindings ControllerBindings::Defaults()
 	b.SetFromRow("guide", "text_input", "*");
 	b.SetFromRow("start", "pause", "keymap:Options");
 	b.SetFromRow("leftstick", "select_all", "*");
-	b.SetFromRow("rightstick", "center_camera", "*");
+	b.SetFromRow("rightstick", "center_camera", "keymap:End_Turn");
 	b.SetFromRow("leftshoulder", "party_prev", "keymap:Special_Abilities");
 	b.SetFromRow("rightshoulder", "party_next", "keymap:Group_Attack");
 	b.SetFromRow("dpup", "nav_up", "keymap:Spell_Slot_1");

@@ -72,6 +72,8 @@ Special_Abilities      FloatMenuWindow  FloatMenuSelectAbilities          0
 Toggle_Always_Run     GUICommonWindows ToggleAlwaysRun                   0
 Radial_Menu           RadialMenu       ToggleRadialMenu                  0
 Party_Control         PartyControl     TogglePartyControl                0
+End_Turn              TurnBased5e      EndTurnPressed                    0
+Turn_Based            TurnBased5e      TogglePressed                     0
 Default               GUICommon        ResolveKey                        0
 
 # a mapping between keymap.ini key names (here as row names) and our python code

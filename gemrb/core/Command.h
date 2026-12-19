@@ -334,6 +334,21 @@ enum class CommandVerb : uint8_t {
 	 */
 	SetPermissions = 62,
 
+	// --- 5e turn-based mode (core/TurnBased5e.h) -----------------------------------------------
+
+	/**
+	 * actors[0] ends its turn in a turn-based fight; ints[0] is the turn (TurnBasedState5e::turnSerial), so a
+	 * late or second press is dropped. Only the seat commanding that party member (the host's for those no
+	 * seat has), only on its own turn, only a turn a player plays (TurnBased5e::CheckEndTurn).
+	 */
+	EndTurn5e = 63,
+	/**
+	 * The host switches the turn-based mode (the TURN_BASED option) on (ints[0] 1) or off (0) during the game;
+	 * nothing else set. Only the host's seat (Game::HostSeat, also in a session, where GameOption5e is not
+	 * a player seat's); in a fight, off takes effect when the current turn ends (TurnBased5e::CheckSwitch).
+	 */
+	SwitchTurnBased5e = 64,
+
 	Count
 };
 

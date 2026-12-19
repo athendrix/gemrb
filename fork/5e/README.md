@@ -49,7 +49,8 @@ spell states). Unknown rows are logged and ignored.
 | `UPCASTING` | 0/1 | Spells cast from a higher slot scale by their `UPDICE`/`UPREPEAT`; memorising (prepared) casters cast a memorised spell from any ready slot of its level or higher (2024). | engine + GUI |
 | `ONE_SLOTTED_SPELL` | 0/1, host option | One spell that uses a slot (level 1+) per round, the 2024 rule. Cantrips, innate abilities and reactions are free. | engine |
 | `OPPORTUNITY_ATTACKS` | 0/1, host option | Leaving a hostile's melee reach provokes an attack (its reaction). | engine |
-| `TURN_BASED` | 0, host option | Placeholder: nothing reads it yet. | - |
+| `TURN_BASED` | 0/1, host option | Fights are played in turns ("Turn-based mode" below); off: real time as always. The host can switch it during the game (between turns). | engine + GUI |
+| `TURN_TIMEOUT` | 0 (none), 30, 60 or 120 seconds; host option | With `TURN_BASED`: a player's turn ends by itself after this long (simulation ticks). A missing row is 0. | engine |
 | `ABILITY_SCORES` | 0 rolled, 1 point buy, 2 standard array; host option | How characters get their scores ("Character creation" below); a session's server checks it. | GUI + engine |
 | `LEVELUP_HP` | 0 average, 1 rolled; host option | With `HIT_DICE`: each level after the first gets the die's average (die / 2 + 1) or a roll of the simulation's dice. | GUI + engine |
 | `HIT_DICE` | 0/1 | The `HP*` tables are the classes' real hit dice (`SIDES` the die, `ROLLS` 1, the first level its maximum): single classes too go through the multiclass hit point rule, which then follows `LEVELUP_HP`. | GUI + engine |
@@ -213,6 +214,61 @@ Creatures the players don't control avoid provoking (`AttackCore`): when an enem
 and their target is not, they fight the nearest one in reach instead (lowest global ID on a tie);
 with nobody in reach to fight, they Disengage while their round's attacks are unused. All of this
 reads only simulation state, so it is deterministic.
+
+### Turn-based mode (`TURN_BASED`, `TURN_TIMEOUT`)
+
+rules-spec 7a.6. `core/TurnBased5e.{h,cpp}`, the state `Game::turnBased5e`; the strip `GUIScripts/TurnBased5e.py`.
+
+- **Starting and ending.** With the option on, a fight starts on the tick a hostile creature (`EA` above
+  `EVILCUTOFF`, alive, not hidden or invisible, not `IF_STOPATTACK`) stands where the party sees it (the fog's
+  visible cells, the auto-pause's "enemy seen"). It ends when no hostile is still fighting: none in the party's
+  area that the party sees or that targets a party member (`LastTarget`, `LastSpellTarget`). Outside fights the
+  game runs in real time.
+- **Who takes part.** The party, allies the party sees (`EA` up to `GOODCUTOFF`: summons, charmed creatures,
+  friendly NPCs) and the hostiles in the fight. Creatures that join later (come in sight, summoned) roll then and
+  take their place in the order; one placed before the current creature first acts next round. The dead and those
+  who leave drop out at the end of a turn.
+- **Initiative.** d20 + DEX modifier with the simulation's dice, rolled in global ID order; the order is the highest
+  first, ties by the higher DEX score, then the lower global ID. The order stays for the whole fight.
+- **A turn.** Only the current creature acts; everybody else is frozen as under Time Stop (scripts, actions and
+  movement wait; dead creatures and projectiles in flight go on). The creature gets an action (a round of attacks, a
+  spell that is not a bonus action, Disengage), its bonus action and reaction as in real time (`Combat5e`, the round
+  is the fight's round), and movement: its speed in feet, 30 ft at BG's walking rate (movement rate 9), scaled by its
+  own (haste, slow, encumbrance), at most 120. Movement is measured with the 5e feet the rest of the code uses
+  (`Feet2Pixels`: 16 pixels across, 12 up or down a foot); the walk stops when it is used up. Reactions (opportunity
+  attacks, Shield) happen on others' turns; an Ask prompt still pauses the game.
+- **Party members** are played by the seat that commands them (the host for unassigned ones; nobody else, not even
+  the host for another player's character). Their turn ends with End Turn (`EndTurn5e`, below) or the host's
+  `TURN_TIMEOUT`; never by itself. Panicked, berserk or confused party members and every other creature run their
+  own scripts for one turn, which ends when the round of attacks is done, a spell has been cast, the movement is used
+  up, after 2 seconds of doing nothing or at the latest after 12 seconds. Helpless, sleeping and held creatures'
+  turns are skipped.
+- **World time.** The world clock stands still during the turns. At the end of each turn the world advances by that
+  turn's share of the 6-second round: what is left of the round split evenly over the turns left, the round's last
+  turn taking the rest (effects, durations, spell timers, weather run tick by tick), so a round of turns is 6 seconds of game time and a
+  "1 round" effect lasts until its creature's next turn ends. The active creature's attacks are timed by its own
+  clock (`Game::ActionTime`).
+- **Cutscenes, dialogue.** While a cutscene runs or a dialogue is open the fight is suspended: the game runs in real
+  time and the fight resumes at the same turn afterwards (the same places the auto-pause is suppressed).
+- **Switching.** The host chooses `TURN_BASED` with the other game options at a new game and switches it during the
+  game with the `Turn_Based` key (`GemRB.SetTurnBased5e`, the `SwitchTurnBased5e` command, wire number 64: `ints[0]`
+  1 on or 0 off, nothing else; only from the host's seat, also in a session, where `GameOption5e` is no player
+  seat's): on, a fight starts on the next tick hostiles are in sight; off during a fight, it ends when the current
+  turn does.
+- **End Turn** (`CommandVerb::EndTurn5e`, wire number 63): `actors` the current creature, `ints[0]` the turn's serial
+  (`TurnBasedState5e::turnSerial`, so a late or doubled press is dropped), nothing else set. Accepted only from the
+  seat that commands that party member, on its own turn, while a seat plays it (`TurnBased5e::CheckEndTurn`, on the
+  server and again where it is applied).
+- **State.** `Game::turnBased5e` is simulation state: hashed (`game/turnbased`, only during a fight; the
+  `TURN_TIMEOUT` option only when not 0) and saved in the sidecar (chunk `TBST`, combatants by party slot or by area,
+  script name and rank, so a save made mid-fight comes back at the same turn; BG still refuses to save with enemies near,
+  so that is a fight against enemies further away). Without the option nothing of it
+  runs: real time and the smoke digests are unchanged.
+- **Interface** (`TurnBased5e.py`, started with the reaction prompts): a strip at the top shows the round, the order
+  (party blue, hostiles red, the current creature framed), the current turn's movement left, action, bonus action,
+  reaction and the time left; other seats see whose turn they wait for. End Turn: the strip's button, Ctrl+E, the
+  `End_Turn` row of `keymap.2da`, the radial menu (last wedge, on the player's turn) and the controller (`LT` + right
+  stick click). Session clients get the fight in the game detail (fork/CLIENT.md §5).
 
 ### Spell attacks, save DCs, concentration, upcasting
 
@@ -604,6 +660,12 @@ of its own):
 
 ## Not done yet
 
+- Turn-based mode: items used (`UseItem`) are not limited to the turn's action; the Alert feat adds nothing to
+  initiative; a creature's reaction comes back at the start of each round, not its own turn; modal actions (stealth,
+  detect traps) and area and global scripts are not frozen; summons and charmed allies are played by their scripts.
+  Checked by gtest (`Test_TurnBased5e.cpp`, the game detail in `Test_ValhallaViewV2.cpp`) and the EET real-data suite
+  (`Eet5eRealData*TurnBased*`: a two-seat fight in Candlekeep watched by two linked clients, the fight state through
+  the sidecar), not yet played by people; the initiative strip (`TurnBased5e.py`) has not been run in a client yet.
 - Per-class levels: the action bar follows the first class (a fighter who takes wizard levels
   has no cast button unless the bar is customised); 5e's limited multiclass armour and weapon
   proficiencies aren't modelled (usability is that of any class taken);

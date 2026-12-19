@@ -187,6 +187,8 @@ namespace Combat5e {
 
 	/** Once per tick for each actor in a running area (Map::UpdateScripts): concentration and expired upcasts. */
 	GEM_EXPORT void ActorTick(Actor& actor);
+	/** What happens once a round at its start (concentration ending, class features); a turn-based fight's turn start. */
+	GEM_EXPORT void TurnStart(Actor& actor);
 }
 
 }

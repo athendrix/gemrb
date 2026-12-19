@@ -853,6 +853,8 @@ uint64_t ComputeStateHash(const Game& game, std::vector<StateHashSection>* secti
 				for (const std::string& name : FifthEditionRules::HostOptions::Names()) {
 					int value = 0;
 					game.options5e.Get(name, value);
+					// options added later count only when set (older hashes stay valid)
+					if (name == "TURN_TIMEOUT" && !value) continue;
 					p.AddSigned(value);
 				}
 				p.Add32(game.nextReactionPrompt5e);
@@ -863,6 +865,23 @@ uint64_t ComputeStateHash(const Game& game, std::vector<StateHashSection>* secti
 					AddName(p, prompt.reaction);
 					p.Add32(prompt.source);
 					p.Add32(prompt.tick);
+				}
+			});
+		}
+		// a 5e turn-based fight (only while one is on: real-time games hash as before)
+		if (game.turnBased5e.active) {
+			sec.Part(g, "game/turnbased", [&](StateHasher& p) {
+				const TurnBasedState5e& tb = game.turnBased5e;
+				p.Add8(tb.suspended);
+				for (uint32_t value : { tb.round, tb.roundBase, tb.current, tb.turnSerial, tb.turnStart, tb.turnTicks, tb.idleTicks,
+							tb.moved, tb.moveBudget, uint32_t(tb.flags), tb.worldTicks, tb.actionClock }) {
+					p.Add32(value);
+				}
+				p.Add32(uint32_t(tb.order.size()));
+				for (const TurnCombatant5e& c : tb.order) {
+					p.Add32(c.id);
+					p.AddSigned(c.initiative);
+					p.Add8(c.dex);
 				}
 			});
 		}

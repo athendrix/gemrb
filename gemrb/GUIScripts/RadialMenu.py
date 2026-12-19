@@ -289,6 +289,12 @@ def TopRing (pc):
 	if Rules5e.ActionEconomy ():
 		import Reactions5e
 		entries.append (Entry ("action", "Reactions", run = lambda: Reactions5e.OpenSettings (pc), action = ACT_DEFEND))
+	# the turn-based mode: this seat's turn ends here too (in the last wedge: the ring keeps one page)
+	import TurnBased5e
+	if TurnBased5e.CanEndTurn ():
+		if len (entries) >= 8:
+			entries.pop ()
+		entries.append (Entry ("action", "End Turn", run = TurnBased5e.EndTurnPressed, action = ACT_STOP))
 	return Ring (GemRB.GetPlayerName (pc, 0) or "", entries, pc)
 
 def DescribeRing (ring, depth = 1):

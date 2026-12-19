@@ -267,6 +267,13 @@ and game-wide values (reputation, journal, formation, chapter).
   (`Game::reactionPrompts5e`; u16 count ≤ 64, per prompt u32 id, actor, source, tick and char[8] reaction). The
   text screen section is then present with serial 0 when no screen is open. The presenter copies them into the
   mirror's game, where `GemRB.GetReactionPrompts5e()` and `Reactions5e.py` read them.
+  Then, only during a 5e turn-based fight (`Game::turnBased5e`, 5e/README.md "Turn-based mode"; the prompts' count is
+  then 0 when none are open): u8 suspended (0/1), u32 round, round base, turn serial, turn start (`RealTime`), u8
+  turn flags, u32 movement used and movement budget (1/48 ft), u16 combatant count (1–256), u16 current index (below
+  the count), then per combatant u32 global ID (not 0), i32 initiative (−100–100) and u8 DEX. Anything else, or
+  bytes left over, refuses the whole detail. The presenter copies it into the mirror's game, where
+  `GemRB.GetTurnBased5e()` and `TurnBased5e.py` read it; the turn's ticks are not sent (the strip counts the time
+  left from the turn's start).
 - **When**: a party member's detail is rebuilt when a command naming it applied this tick, and otherwise one party
   member per tick round robin; it is sent only if its bytes differ from the last ones sent (the server keeps the
   last sent bytes per subject). A new or reconnected seat gets everything.

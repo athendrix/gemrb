@@ -21,6 +21,7 @@
 #include "Command.h"
 #include "RNG.h"
 #include "Rules5e.h"
+#include "TurnBased5e.h"
 
 #include "Scriptable/Scriptable.h"
 
@@ -46,9 +47,9 @@ enum BlitFlags : uint32_t;
 #define SX_COMBAT 4 //combat xp, adjusted by difficulty
 
 //joinparty flags
-#define JP_JOIN    1 //refresh join time
-#define JP_INITPOS 2 //init startpos
-#define JP_SELECT  4 //select the actor after joining
+#define JP_JOIN     1 //refresh join time
+#define JP_INITPOS  2 //init startpos
+#define JP_SELECT   4 //select the actor after joining
 #define JP_OVERRIDE 8 // replace actor, if any
 
 enum class ProtagonistMode {
@@ -361,6 +362,10 @@ public:
 	// 5e reactions waiting for their player's answer (core/Combat5e.h), and the next prompt's ID
 	std::vector<ReactionPrompt5e> reactionPrompts5e;
 	uint32_t nextReactionPrompt5e = 1;
+	// the 5e turn-based fight (core/TurnBased5e.h): default outside one; hashed and saved (chunk TBST)
+	TurnBasedState5e turnBased5e;
+	/** The clock attacks are timed by: GameTime, or in a turn-based fight the turn clock (world time stands still). */
+	ieDword ActionTime() const;
 	void SetHostOptions5e(const FifthEditionRules::HostOptions& options);
 
 	std::unique_ptr<Particles> weather;

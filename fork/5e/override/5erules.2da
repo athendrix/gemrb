@@ -39,5 +39,6 @@ UPCASTING              1
 ONE_SLOTTED_SPELL      1
 OPPORTUNITY_ATTACKS    1
 TURN_BASED             0
+TURN_TIMEOUT           0
 ABILITY_SCORES         1
 LEVELUP_HP             0

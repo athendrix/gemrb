@@ -30,8 +30,10 @@ Options = (
 		"How new characters get their ability scores: rolled (reroll as often as you like), 27-point buy (8-15), or the standard array 15, 14, 13, 12, 10, 8. A background then adds +2/+1 or +1/+1/+1."),
 	("LEVELUP_HP", "Level-up hit points", ((0, "Average"), (1, "Rolled")),
 		"Hit points gained at a level-up after the first: the fixed average of the hit die (half plus one), or rolled."),
-	("TURN_BASED", "Turn-based combat", ((0, "Off"),),
-		"Not available yet."),
+	("TURN_BASED", "Turn-based combat", ((0, "Off"), (1, "On")),
+		"Fights are played in turns: when enemies come in sight everyone rolls initiative and acts in turn (move, action, bonus action; reactions on others' turns). Outside fights, cutscenes and dialogue the game runs in real time. The host can switch it during the game (the Turn_Based key)."),
+	("TURN_TIMEOUT", "Turn time limit", ((0, "Off"), (30, "30 s"), (60, "60 s"), (120, "120 s")),
+		"Turn-based combat: a player's turn ends by itself after this long (Off: only End Turn ends it)."),
 )
 
 Chosen = {}

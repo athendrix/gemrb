@@ -69,6 +69,10 @@ struct StateHashSection {
  *   (item, amount in stock, infinite supply, charges, flags) and purchased categories. Stores
  *   are written to the cache and dropped from memory on every save (and when the next game
  *   loads), and the cached copies are not hashed;
+ * - game/turnbased: only while a 5e turn-based fight is on (Game::turnBased5e, core/TurnBased5e.h):
+ *   suspension, round, round base, current index, turn serial, start, ticks, idle ticks, movement
+ *   used and budget, flags, world ticks of the round, the action clock, then the order (global ID,
+ *   initiative, DEX);
  * - game/seats: only while a party member is assigned to another seat than the host's
  *   (Game::SeatOf): the assignments by global ID;
  * - game/permissions: only while a seat's permissions differ from the defaults (Game::SeatPermissions,

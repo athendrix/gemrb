@@ -54,6 +54,8 @@ namespace Combat5e {
 
 	uint32_t Round(const Game& game)
 	{
+		// a turn-based fight counts its own rounds: one per round of turns (core/TurnBased5e.h)
+		if (TurnBased5e::Governs(game)) return TurnBased5e::Round(game);
 		const unsigned int size = std::max(1u, core->Time.round_size);
 		return game.GameTime / size + 1;
 	}
@@ -446,6 +448,8 @@ namespace Combat5e {
 		if (attacker.combat5e.attackRound != Round()) {
 			Disengage(attacker);
 			attacker.attackcount = 0;
+			// in a turn-based fight the Disengage action is the turn's action
+			TurnBased5e::UseAction(attacker);
 			Log(COMBAT, "Combat5e", "{} disengages", fmt::WideToChar { attacker.GetShortName() });
 		}
 		return nullptr;
@@ -719,8 +723,14 @@ namespace Combat5e {
 	{
 		const Game* game = core->GetGame();
 		if (!game) return;
-		// once a round, at its start
+		// once a round, at its start; in a turn-based fight at the start of the creature's turn (TurnStart)
+		if (TurnBased5e::Governs(*game)) return;
 		if (game->GameTime % std::max(1u, core->Time.round_size) != 0) return;
+		TurnStart(actor);
+	}
+
+	void TurnStart(Actor& actor)
+	{
 		if (!actor.combat5e.concentration.IsEmpty()) ExpireConcentration(actor);
 		// class features of the party's levels (5egrant.2da)
 		if (actor.InParty) Features5e::GrantFeatures(actor);

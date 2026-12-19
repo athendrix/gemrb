@@ -17,7 +17,7 @@ def Switch (name):
 
 # the switches a host chooses per game (rules-spec 7b, GameOptions5e.py): the game's own values
 HostOptionNames = ("ONE_SLOTTED_SPELL", "OPPORTUNITY_ATTACKS", "TURN_BASED", "CHARACTER_LEVEL_CAP", \
-	"XP_PER_LEVEL_ABOVE_20", "MULTICLASS_XP_PERCENT", "ABILITY_SCORES", "LEVELUP_HP")
+	"XP_PER_LEVEL_ABOVE_20", "MULTICLASS_XP_PERCENT", "ABILITY_SCORES", "LEVELUP_HP", "TURN_TIMEOUT")
 
 def SwitchValue (name, default):
 	"""The value of a 5erules.2da switch, or default when the table or its row is missing.

@@ -7585,7 +7585,12 @@ void Actor::PerformAttack(ieDword gameTime)
 		game->PartyAttack = true;
 	}
 
-	if (!Timers.roundStart || (gameTime - Timers.roundStart > core->Time.attack_round_size)) { // the original didn't use a normal round
+	// a 5e turn-based fight: one round of attacks on the creature's turn, if its action is free
+	// (core/TurnBased5e.h); otherwise the real-time rounds
+	const int turnRound = TurnBased5e::AttackRoundGate(*this);
+	if (turnRound > 0) {
+		InitRound(gameTime);
+	} else if (turnRound < 0 && (!Timers.roundStart || (gameTime - Timers.roundStart > core->Time.attack_round_size))) { // the original didn't use a normal round
 		// TODO: do we need cleverness for secondround here?
 		InitRound(gameTime);
 	}

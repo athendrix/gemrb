@@ -12208,6 +12208,113 @@ static PyObject* GemRB_GetReactionPrompts5e(PyObject* /*self*/, PyObject* /*args
 	return list;
 }
 
+PyDoc_STRVAR(GemRB_GetTurnBased5e__doc,
+	     "===== GetTurnBased5e =====\n\
+\n\
+**Prototype:** GemRB.GetTurnBased5e ()\n\
+\n\
+**Description:** The 5e turn-based fight (core/TurnBased5e.h), for the initiative strip \n\
+(TurnBased5e.py): None outside one; else a dictionary with Round, Suspended (a cutscene or \n\
+dialogue holds it), Current (the global ID whose turn it is), Turn (the turn's serial, for \n\
+EndTurn5e), PlayerTurn (a seat plays it), Seat (the seat commanding the current creature), \n\
+Movement and Speed (feet left and the turn's total), ActionUsed, BonusUsed, ReactionUsed, \n\
+TimeLeft (seconds of the host's turn timeout, -1 none) and Order: a list of dictionaries \n\
+(ID, Name, Initiative, Party, Hostile, Current). Reads the game: a session client's copy.\n\
+\n\
+**Return value:** dictionary or None");
+
+static PyObject* GemRB_GetTurnBased5e(PyObject* /*self*/, PyObject* /*args*/)
+{
+	const Game* game = core->GetGame();
+	if (!game || !game->turnBased5e.active) Py_RETURN_NONE;
+	const TurnBasedState5e& tb = game->turnBased5e;
+	PyObject* dict = PyDict_New();
+	SetDictLong(dict, "Round", long(tb.round));
+	PyDict_SetItemString(dict, "Suspended", tb.suspended ? Py_True : Py_False);
+	SetDictLong(dict, "Current", long(tb.Current()));
+	SetDictLong(dict, "Turn", long(tb.turnSerial));
+	PyDict_SetItemString(dict, "PlayerTurn", (tb.flags & TurnBasedState5e::PlayerTurn) ? Py_True : Py_False);
+	const Actor* current = game->GetActorByGlobalID(tb.Current());
+	SetDictLong(dict, "Seat", long(game->SeatOf(current)));
+	SetDictLong(dict, "Movement", long(TurnBased5e::MovementLeftFeet(*game)));
+	SetDictLong(dict, "Speed", long(tb.moveBudget / TurnBased5e::MoveUnits));
+	PyDict_SetItemString(dict, "ActionUsed", (tb.flags & TurnBasedState5e::ActionUsed) ? Py_True : Py_False);
+	const bool bonusUsed = current && current->combat5e.bonusRound == TurnBased5e::Round(*game);
+	const bool reactionUsed = current && current->combat5e.reactionRound == TurnBased5e::Round(*game);
+	PyDict_SetItemString(dict, "BonusUsed", bonusUsed ? Py_True : Py_False);
+	PyDict_SetItemString(dict, "ReactionUsed", reactionUsed ? Py_True : Py_False);
+	long timeLeft = -1;
+	const uint32_t timeout = TurnBased5e::TimeoutTicks(*game);
+	if (timeout && (tb.flags & TurnBasedState5e::PlayerTurn)) {
+		// the turn's own ticks (a session client sees its start: paused time counts there)
+		const uint32_t spent = core->GetPresentationClient() ? game->RealTime - std::min<uint32_t>(game->RealTime, tb.turnStart) : tb.turnTicks;
+		timeLeft = long((timeout - std::min(timeout, spent)) / std::max(1u, core->Time.defaultTicksPerSec));
+	}
+	SetDictLong(dict, "TimeLeft", timeLeft);
+	PyObject* order = PyList_New(0);
+	for (const TurnCombatant5e& c : tb.order) {
+		PyObject* entry = PyDict_New();
+		SetDictLong(entry, "ID", long(c.id));
+		SetDictLong(entry, "Initiative", long(c.initiative));
+		const Actor* actor = game->GetActorByGlobalID(c.id);
+		PyObject* name = PyString_FromStringObj(actor ? actor->GetName() : String());
+		PyDict_SetItemString(entry, "Name", name);
+		Py_DECREF(name);
+		PyDict_SetItemString(entry, "Party", actor && actor->InParty ? Py_True : Py_False);
+		PyDict_SetItemString(entry, "Hostile", actor && actor->GetStat(IE_EA) > EA_EVILCUTOFF ? Py_True : Py_False);
+		PyDict_SetItemString(entry, "Current", c.id == tb.Current() ? Py_True : Py_False);
+		PyList_Append(order, entry);
+		Py_DECREF(entry);
+	}
+	PyDict_SetItemString(dict, "Order", order);
+	Py_DECREF(order);
+	return dict;
+}
+
+PyDoc_STRVAR(GemRB_EndTurn5e__doc,
+	     "===== EndTurn5e =====\n\
+\n\
+**Prototype:** GemRB.EndTurn5e ()\n\
+\n\
+**Description:** Ends the current turn of a 5e turn-based fight, if it is a party member's \n\
+that this machine's seat commands (the EndTurn5e command, checked again where it applies).\n\
+\n\
+**Return value:** True if the command was sent");
+
+static PyObject* GemRB_EndTurn5e(PyObject* /*self*/, PyObject* /*args*/)
+{
+	Game* game = core->GetGame();
+	if (!game || !game->turnBased5e.active) Py_RETURN_FALSE;
+	const TurnBasedState5e& tb = game->turnBased5e;
+	const Actor* actor = game->GetActorByGlobalID(tb.Current());
+	if (!actor || !actor->InParty || !(tb.flags & TurnBasedState5e::PlayerTurn)) Py_RETURN_FALSE;
+	if (game->SeatOf(actor) != game->GetCommandQueue().localSeat) Py_RETURN_FALSE;
+	SubmitPlayerCommand(ActorCommand(CommandVerb::EndTurn5e, actor, int32_t(tb.turnSerial)));
+	Py_RETURN_TRUE;
+}
+
+PyDoc_STRVAR(GemRB_SetTurnBased5e__doc,
+	     "===== SetTurnBased5e =====\n\
+\n\
+**Prototype:** GemRB.SetTurnBased5e (on)\n\
+\n\
+**Description:** The host switches the 5e turn-based mode on or off during the game \n\
+(the SwitchTurnBased5e command; other seats' are refused). In a fight, off takes \n\
+effect when the current turn ends.\n\
+\n\
+**Return value:** N/A");
+
+static PyObject* GemRB_SetTurnBased5e(PyObject* /*self*/, PyObject* args)
+{
+	int on = 0;
+	PARSE_ARGS(args, "i", &on);
+	GET_GAME();
+	Command cmd(CommandVerb::SwitchTurnBased5e);
+	cmd.ints[0] = on ? 1 : 0;
+	SubmitPlayerCommand(std::move(cmd));
+	Py_RETURN_NONE;
+}
+
 PyDoc_STRVAR(GemRB_AnswerReaction5e__doc,
 	     "===== AnswerReaction5e =====\n\
 \n\
@@ -14403,10 +14510,13 @@ static PyMethodDef GemRBMethods[] = {
 	METHOD(GetReactions5e, METH_VARARGS),
 	METHOD(SetReaction5e, METH_VARARGS),
 	METHOD(GetReactionPrompts5e, METH_NOARGS),
+	METHOD(GetTurnBased5e, METH_NOARGS),
 	METHOD(AnswerReaction5e, METH_VARARGS),
 	METHOD(Disengage5e, METH_VARARGS),
 	METHOD(GetFeatureChoices5e, METH_VARARGS),
 	METHOD(ChooseFeature5e, METH_VARARGS),
+	METHOD(EndTurn5e, METH_NOARGS),
+	METHOD(SetTurnBased5e, METH_VARARGS),
 	METHOD(RollAbilities5e, METH_VARARGS),
 	METHOD(GetBackgrounds5e, METH_NOARGS),
 	METHOD(CheckBackground5e, METH_VARARGS),

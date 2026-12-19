@@ -394,7 +394,8 @@ namespace Valhalla {
 			// the player's notes, after the journal (only when there are any: older details stay alike)
 			const auto& notes = game.GetPlayerNotes();
 			const uint32_t screen = game.OpenTextScreen();
-			if (!notes.empty() || screen || !game.reactionPrompts5e.empty()) {
+			const bool turnBased = game.turnBased5e.active && !game.turnBased5e.order.empty();
+			if (!notes.empty() || screen || !game.reactionPrompts5e.empty() || turnBased) {
 				w.U16(uint16_t(notes.size())); // at most Game::MaxPlayerNotes (0: a text screen follows)
 				for (const auto& note : notes) {
 					w.U32(note.first);
@@ -406,7 +407,7 @@ namespace Valhalla {
 			// while it is open still shows it; only while one is open (or with serial 0 before
 			// the reaction prompts)
 			const auto& prompts = game.reactionPrompts5e;
-			if (screen || !prompts.empty()) {
+			if (screen || !prompts.empty() || turnBased) {
 				w.U32(screen);
 				w.U32(screen ? uint32_t(game.GetGlobal("CHAPTER", 0)) : 0);
 				const std::string resource = screen ? game.TextScreen.c_str() : "";
@@ -415,7 +416,7 @@ namespace Valhalla {
 			}
 			// the 5e reaction questions waiting for their players (Combat5e::Ask), after the text
 			// screen: the client's Reactions5e.py shows each to the seat commanding the actor
-			if (!prompts.empty()) {
+			if (!prompts.empty() || turnBased) {
 				const size_t count = std::min<size_t>(prompts.size(), MaxReactionPrompts);
 				w.U16(uint16_t(count));
 				for (size_t i = 0; i < count; ++i) {
@@ -425,6 +426,28 @@ namespace Valhalla {
 					w.U32(prompt.source);
 					w.U32(prompt.tick);
 					w.Name8(prompt.reaction.c_str(), prompt.reaction.length());
+				}
+			}
+			// the 5e turn-based fight (core/TurnBased5e.h), after the prompts (whose count is then 0 when none
+			// are open): the initiative strip and End Turn of the client's TurnBased5e.py. Only what changes
+			// with the turns and steps (the turn's ticks are not sent: the client counts from its start)
+			if (turnBased) {
+				const TurnBasedState5e& tb = game.turnBased5e;
+				const size_t count = std::min<size_t>(tb.order.size(), MaxTurnCombatants);
+				w.U8(tb.suspended ? 1 : 0);
+				w.U32(tb.round);
+				w.U32(tb.roundBase);
+				w.U32(tb.turnSerial);
+				w.U32(tb.turnStart);
+				w.U8(tb.flags);
+				w.U32(tb.moved);
+				w.U32(tb.moveBudget);
+				w.U16(uint16_t(count));
+				w.U16(uint16_t(std::min<size_t>(tb.current, count ? count - 1 : 0)));
+				for (size_t i = 0; i < count; ++i) {
+					w.U32(tb.order[i].id);
+					w.I32(tb.order[i].initiative);
+					w.U8(tb.order[i].dex);
 				}
 			}
 		}

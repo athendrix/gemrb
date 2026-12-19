@@ -130,6 +130,10 @@ namespace CommandDetail {
 				return Refuse(reason, "host only");
 			case CommandVerb::ChooseFeature5e:
 				return CheckChooseFeature(game, cmd, reason) != nullptr;
+			case CommandVerb::EndTurn5e:
+				return TurnBased5e::CheckEndTurn(game, cmd, reason);
+			case CommandVerb::SwitchTurnBased5e:
+				return TurnBased5e::CheckSwitch(game, cmd, reason);
 			default:
 				return true;
 		}
@@ -163,6 +167,8 @@ namespace CommandDetail {
 					// the round's action: its attacks are spent
 					Combat5e::Disengage(*actor);
 					actor->attackcount = 0;
+					// in a turn-based fight it is the turn's action
+					TurnBased5e::UseAction(*actor);
 					applied = true;
 					return 1;
 				}
@@ -183,6 +189,13 @@ namespace CommandDetail {
 					applied = true;
 					return 1;
 				}
+			case CommandVerb::EndTurn5e:
+				// checked again on every machine: the turn may have ended since the seat sent it
+				applied = TurnBased5e::ApplyEndTurn(game, cmd);
+				return applied ? 1 : 0;
+			case CommandVerb::SwitchTurnBased5e:
+				applied = TurnBased5e::ApplySwitch(game, cmd);
+				return applied ? 1 : 0;
 			case CommandVerb::ChooseFeature5e:
 				{
 					// checked again: the choice may be gone since the seat sent it
