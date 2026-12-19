@@ -4387,7 +4387,8 @@ bool Actor::HandleCastingStance(const ResRef& spellResRef, bool deplete, bool in
 {
 	// iwd2 doesn't care, eg. Izbelah in the Volcano will cast Temporal Statis without having it
 	// AND using a normal Spell(Myself,2081)
-	if (deplete && !spellbook.HaveSpell(spellResRef, HS_DEPLETE) && !third) {
+	// 5e prepared casting: a spent prepared spell is cast from another ready slot (Combat5e::CastPrepared)
+	if (deplete && !spellbook.HaveSpell(spellResRef, HS_DEPLETE) && !third && !Combat5e::CastPrepared(*this, spellResRef)) {
 		SetStance(IE_ANI_READY);
 		return true;
 	}

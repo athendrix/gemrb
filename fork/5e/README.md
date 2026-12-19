@@ -46,7 +46,7 @@ spell states). Unknown rows are logged and ignored.
 | `ACTION_ECONOMY` | 0/1 | Bonus actions and reactions (below); needed by the rows after it. | engine |
 | `OFFHAND_BONUS_ACTION` | 0/1 | The off-hand attack is the bonus action, not one of the round's attacks. | engine |
 | `CONCENTRATION` | 0/1 | One concentration spell (`CONC` in `5espells.2da`) at a time, broken by damage. | engine |
-| `UPCASTING` | 0/1 | Spells cast from a higher slot scale by their `UPDICE`/`UPREPEAT` (spontaneous books). | engine + GUI |
+| `UPCASTING` | 0/1 | Spells cast from a higher slot scale by their `UPDICE`/`UPREPEAT`; memorising (prepared) casters cast a memorised spell from any ready slot of its level or higher (2024). | engine + GUI |
 | `ONE_SLOTTED_SPELL` | 0/1, host option | One spell that uses a slot (level 1+) per round, the 2024 rule. Cantrips, innate abilities and reactions are free. | engine |
 | `OPPORTUNITY_ATTACKS` | 0/1, host option | Leaving a hostile's melee reach provokes an attack (its reaction). | engine |
 | `TURN_BASED` | 0, host option | Placeholder: nothing reads it yet. | - |
@@ -104,6 +104,8 @@ Rows are SPL resrefs; a spell without a row is an ordinary action. Columns:
 | `ATTACK` | `MELEE`, `RANGED` or `*` | A spell attack roll against an actor target: d20 + proficiency + casting ability modifier against AC (`20 − AC`); a natural 20 doubles the damage dice, a natural 1 misses; a miss carries no effects. Use it on spells without a save. |
 | `UPDICE` | `XdY` or `*` | Per slot level above the spell's: X more dice on its damage (opcode 12) and healing (opcode 17) effects. |
 | `UPREPEAT` | count | Per slot level above: its effects once more each (one more missile). |
+| `LEVEL` | 0 or 1–9 | The spell's 5e level when it isn't the one in its name (`SPWI306` Hold Person: 2): the class lists (`Spellbook.GetMageSpells`, `GetLearnablePriestSpells`, the server's `SessionRules` and `CommandSpells` list checks) offer it at that level. The installer moves the spell file's own level too. |
+| `REMOVED` | 0/1 | Left out of the class lists, character creation, level-up and scroll learning (rules-spec 6.7: Spell Turning, the breach chain); creatures that have it still cast it. |
 
 ### Known spells tables
 
@@ -190,7 +192,10 @@ the round it last used them, `ActorCombat5e`, saved in the sidecar and hashed on
   `UPREPEAT` while a higher slot of its book is ready first asks for the slot level
   (`ActionsWindow.Upcast5eOffer`, a small window: Cast / Slot level / Cancel); a higher level goes
   through `GemRB.Upcast5e`. Memorising casters can upcast too: they spend a ready memorisation
-  of the higher level, as a 5e prepared caster casts from any higher slot.
+  of the higher level, as a 5e prepared caster casts from any higher slot. The window lists the
+  slot levels with a ready memorisation, the lowest first; Enter casts, Escape cancels; on a
+  controller the D-pad jumps the pointer between its buttons, A presses, B cancels
+  (fork/CONTROLLER.md). The radial menu's spell entries call the same `SpellPressed`.
 - **Valhalla clients**: the prompts are in the game detail and the reaction settings in each
   party member's detail (fork/CLIENT.md §5), so a client's `Reactions5e.py` asks the seat that
   commands the creature and the other seats see whom the game waits for. Checked live by
@@ -222,8 +227,16 @@ reads only simulation state, so it is deterministic.
   dying or being incapacitated ends it. Once its effects have all expired, it is over.
 - **Upcasting** (`UPCASTING`): `GemRB.Upcast5e` spends a higher-level slot of a spontaneous
   book and casts the lower-level known spell from it (like `PrepareSpontaneousCast`): its
-  `UPDICE` and `UPREPEAT` apply per level of difference. Memorising casters cast the copies they
-  memorised, as before.
+  `UPDICE` and `UPREPEAT` apply per level of difference. For a memorising book the spell must be
+  memorised (prepared) at its own level of that book, else the command is refused.
+- **Prepared casting** (`UPCASTING`, party members of a wizard or priest book that isn't
+  spontaneous): a memorised spell is prepared, and stays castable while any slot of its level or
+  higher is ready, as in 2024. `Spellbook::GenerateSpellInfo` keeps a spent memorisation on the
+  action bar with the count of ready slots of its level and above (`ReadySlotsFrom`); casting it
+  without a ready copy of its own (`Combat5e::CastPrepared`, from `Actor::HandleCastingStance`)
+  spends the lowest ready memorisation of a level at or above it and, when that is higher,
+  upcasts it (`SetUpcast`, the same state `Upcast5e` sets: hashed and saved). Creatures cast
+  only what they memorised, as before (their scripts check `HaveSpell` first).
 
 ### Hit points (`CON_BONUS_LEVEL`)
 

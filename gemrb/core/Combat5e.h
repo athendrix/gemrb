@@ -118,6 +118,14 @@ namespace Combat5e {
 	 * Upcasting (CommandVerb::Upcast5e): the actor's next cast of spell is upcast by levels slot levels.
 	 */
 	GEM_EXPORT void SetUpcast(Actor& actor, const ResRef& spell, int levels);
+	/**
+	 * 2024 prepared casting (UPCASTING, rules-spec 6.4): a party member casts a prepared spell (memorised in a
+	 * wizard or priest book that isn't spontaneous) whose own memorisations are spent from another ready slot:
+	 * of its level, else the lowest higher level, which upcasts it. Whether there is such a slot.
+	 */
+	GEM_EXPORT bool CanCastPrepared(const Actor& actor, const ResRef& spell);
+	/** Spends that slot for a cast of spell (Actor::HandleCastingStance); false if there is none. */
+	GEM_EXPORT bool CastPrepared(Actor& actor, const ResRef& spell);
 
 	// reaction settings
 	GEM_EXPORT ActorCombat5e::Setting GetSetting(const Actor& actor, const ResRef& reaction);

@@ -229,6 +229,15 @@ public:
 	bool ChargeLevelOnce(int type, unsigned int level);
 	/** Recharges every memorisation of a type. */
 	void ChargeType(int type);
+	/**
+	 * 5e prepared casting (rules-spec 6.4, the UPCASTING switch): a wizard or priest book that isn't
+	 * spontaneous. Its memorisations are its spell slots, and the spells memorised in it its prepared spells.
+	 */
+	bool IsPreparedBook(int type) const;
+	/** The page (0-based level) of a prepared book where spell is memorised, ready or spent, and its type; -1 if none. */
+	int PreparedLevel(const ResRef& spell, int& type) const;
+	/** The ready slots of a prepared book at level and above. */
+	int ReadySlotsFrom(int type, unsigned int level) const;
 
 	/** creates sorcerer's selection of spells to memorise:
 	selects all spells as many times as the spell page allows */

@@ -59,12 +59,18 @@ namespace {
 		if (!CommandDetail::PlainResRef(cmd.resref) || !CommandDetail::PlainResRef(cmd.text)) return Refuse(reason, "spell names");
 		const ResRef spell(cmd.text.c_str());
 		if (!FifthEditionRules::Active().GetSpell(spell)) return Refuse(reason, "not a spell of 5espells.2da");
-		bool known = false;
-		for (unsigned int i = 0; i < book.GetKnownSpellsCount(type, unsigned(spellLevel)) && !known; ++i) {
-			auto ks = book.GetKnownSpell(type, unsigned(spellLevel), i);
-			known = ks && ks->SpellResRef == spell;
+		if (book.IsPreparedBook(type)) {
+			// a prepared caster casts what it prepared: the spell is memorised (ready or spent) at its level
+			int preparedType = -1;
+			if (book.PreparedLevel(spell, preparedType) != spellLevel || preparedType != type) return Refuse(reason, "the spell is not prepared at that level");
+		} else {
+			bool known = false;
+			for (unsigned int i = 0; i < book.GetKnownSpellsCount(type, unsigned(spellLevel)) && !known; ++i) {
+				auto ks = book.GetKnownSpell(type, unsigned(spellLevel), i);
+				known = ks && ks->SpellResRef == spell;
+			}
+			if (!known) return Refuse(reason, "the spell is not known at that level");
 		}
-		if (!known) return Refuse(reason, "the spell is not known at that level");
 		for (unsigned int i = 0; i < book.GetMemorizedSpellsCount(type, unsigned(slotLevel), false); ++i) {
 			const CREMemorizedSpell* ms = book.GetMemorizedSpell(type, unsigned(slotLevel), i);
 			if (ms && ms->Flags && ms->SpellResRef == cmd.resref) return true;
@@ -221,7 +227,7 @@ namespace CommandDetail {
 		if (range != 0x7fffffff && (PersonalDistance(pos, actor) > range || !area->IsVisibleLOS(actor->Pos, pos))) return false;
 		const Actor* victim = Scriptable::As<const Actor>(target);
 		if (victim && victim != actor && victim->Untargetable(spell, actor)) return false;
-		if (deplete && !actor->spellbook.HaveSpell(spell, 0)) return false;
+		if (deplete && !actor->spellbook.HaveSpell(spell, 0) && !Combat5e::CanCastPrepared(*actor, spell)) return false;
 
 		// cast it now, without casting time; whatever the actor was doing goes on (rules-spec 7a.1)
 		const Point savedPos = actor->objects.LastTargetPos;

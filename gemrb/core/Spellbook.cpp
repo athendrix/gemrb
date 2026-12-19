@@ -9,6 +9,7 @@
 #include "GameData.h"
 #include "Interface.h"
 #include "PluginMgr.h"
+#include "Rules5e.h"
 #include "Spell.h"
 
 #include "Logging/Logging.h"
@@ -1160,8 +1161,12 @@ void Spellbook::SetCustomSpellInfo(const std::vector<ResRef>& data, const ResRef
 void Spellbook::GenerateSpellInfo()
 {
 	ClearSpellInfo(); //just in case
+	// 5e prepared casting: a prepared spell can be cast while any slot of its level or higher is ready
+	const bool prepared = FifthEditionRules::Active().upcasting;
 	for (int i = 0; i < NUM_BOOK_TYPES; i++) {
+		const bool preparedBook = prepared && IsPreparedBook(i);
 		for (const auto& spellMemo : spells[i]) {
+			const size_t first = spellinfo.size();
 			for (unsigned int k = 0; k < spellMemo->memorizedSpells.size(); k++) {
 				const auto slot = spellMemo->memorizedSpells[k];
 				if (!slot)
@@ -1170,8 +1175,52 @@ void Spellbook::GenerateSpellInfo()
 					continue;
 				AddSpellInfo(spellMemo->Level, spellMemo->Type, slot->SpellResRef, k);
 			}
+			if (!preparedBook) continue;
+			const int ready = ReadySlotsFrom(i, spellMemo->Level);
+			if (!ready) continue;
+			for (unsigned int k = 0; k < spellMemo->memorizedSpells.size(); k++) {
+				const auto slot = spellMemo->memorizedSpells[k];
+				if (!slot || slot->Flags || FindSpellInfo(spellMemo->Level, spellMemo->Type, slot->SpellResRef)) continue;
+				AddSpellInfo(spellMemo->Level, spellMemo->Type, slot->SpellResRef, k);
+			}
+			// the casts left: every ready slot of this level and above
+			for (size_t n = first; n < spellinfo.size(); ++n) {
+				spellinfo[n]->count = ieDword(ready);
+			}
 		}
 	}
+}
+
+bool Spellbook::IsPreparedBook(int type) const
+{
+	return (type == IE_SPELL_TYPE_PRIEST || type == IE_SPELL_TYPE_WIZARD) && type < int(spells.size()) && !(sorcerer & (1 << type));
+}
+
+int Spellbook::PreparedLevel(const ResRef& spell, int& type) const
+{
+	for (int t : { IE_SPELL_TYPE_PRIEST, IE_SPELL_TYPE_WIZARD }) {
+		if (!IsPreparedBook(t)) continue;
+		for (const auto& sm : spells[t]) {
+			if (!sm) continue;
+			for (const auto& ms : sm->memorizedSpells) {
+				if (ms && ms->SpellResRef == spell) {
+					type = t;
+					return int(sm->Level);
+				}
+			}
+		}
+	}
+	return -1;
+}
+
+int Spellbook::ReadySlotsFrom(int type, unsigned int level) const
+{
+	if (!IsPreparedBook(type)) return 0;
+	int ready = 0;
+	for (unsigned int l = level; l < spells[type].size(); ++l) {
+		ready += ReadyCharges(type, l);
+	}
+	return ready;
 }
 
 std::string Spellbook::dump(bool print) const

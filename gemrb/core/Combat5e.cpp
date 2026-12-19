@@ -276,6 +276,36 @@ namespace Combat5e {
 		actor.combat5e.upcastLevels = uint8_t(Clamp(levels, 0, 9));
 	}
 
+	// the lowest prepared-book level with a ready slot for a cast of spell (0-based), its book type; -1 if none
+	static int PreparedSlot(const Actor& actor, const ResRef& spell, int& type, int& spellLevel)
+	{
+		if (!Rules().upcasting || !actor.InParty || spell.IsEmpty()) return -1;
+		const Spellbook& book = actor.spellbook;
+		spellLevel = book.PreparedLevel(spell, type);
+		if (spellLevel < 0) return -1;
+		for (unsigned int level = unsigned(spellLevel); level < book.GetSpellLevelCount(type); ++level) {
+			if (book.ReadyCharges(type, level) > 0) return int(level);
+		}
+		return -1;
+	}
+
+	bool CanCastPrepared(const Actor& actor, const ResRef& spell)
+	{
+		int type = 0;
+		int spellLevel = 0;
+		return PreparedSlot(actor, spell, type, spellLevel) >= 0;
+	}
+
+	bool CastPrepared(Actor& actor, const ResRef& spell)
+	{
+		int type = 0;
+		int spellLevel = 0;
+		const int level = PreparedSlot(actor, spell, type, spellLevel);
+		if (level < 0 || !actor.spellbook.DepleteLevelCharge(type, unsigned(level))) return false;
+		if (level > spellLevel) SetUpcast(actor, spell, level - spellLevel);
+		return true;
+	}
+
 	// --- reaction settings ---
 
 	ActorCombat5e::Setting DefaultSetting(const Actor& actor, const ResRef& reaction)

@@ -444,6 +444,145 @@ TEST_F(Combat5eTest, UpcastingAddsDiceAndRepeats)
 	EXPECT_TRUE(pc->combat5e.upcastSpell.IsEmpty());
 }
 
+TEST_F(Combat5eTest, PreparedCastingSpendsAnySlotOfItsLevelOrAbove)
+{
+	FifthEditionRules& rules = SwitchOn();
+	rules.upcasting = true;
+	Spellbook& book = pc->spellbook;
+	constexpr int wizard = IE_SPELL_TYPE_WIZARD;
+	// a prepared caster: two first-level slots (detect, dummy prepared), one second-level slot (panic)
+	book.SetMemorizableSpellsCount(2, wizard, 0, false);
+	book.SetMemorizableSpellsCount(1, wizard, 1, false);
+	auto prepare = [&book](const char* name, ieWord level) {
+		auto known = MakeHolder<CREKnownSpell>();
+		known->SpellResRef = ResRef(name);
+		known->Level = level;
+		known->Type = wizard;
+		return book.MemorizeSpell(known, true);
+	};
+	ASSERT_TRUE(prepare("detect", 0));
+	ASSERT_TRUE(prepare("dummy", 0));
+	ASSERT_TRUE(prepare("panic", 1));
+	const ResRef detect("detect");
+	pc->InParty = 1;
+	ASSERT_TRUE(book.IsPreparedBook(wizard));
+
+	// detect's own slot is spent: another first-level slot casts it, then the second-level one (upcast by one)
+	ASSERT_TRUE(book.HaveSpell(detect, HS_DEPLETE));
+	EXPECT_FALSE(book.HaveSpell(detect, 0));
+	EXPECT_EQ(book.ReadySlotsFrom(wizard, 0), 2);
+	// the action bar still offers it, with the casts left
+	SpellExtHeader info {};
+	EXPECT_GT(book.FindSpellInfo(info, detect, 1 << wizard), 0) << "a spent prepared spell stays castable";
+	EXPECT_EQ(info.count, 2u);
+	EXPECT_TRUE(Combat5e::CanCastPrepared(*pc, detect));
+	ASSERT_TRUE(Combat5e::CastPrepared(*pc, detect));
+	EXPECT_EQ(book.ReadyCharges(wizard, 0), 0);
+	EXPECT_EQ(book.ReadyCharges(wizard, 1), 1) << "the lowest slot first";
+	EXPECT_TRUE(pc->combat5e.upcastSpell.IsEmpty());
+	ASSERT_TRUE(Combat5e::CastPrepared(*pc, detect));
+	EXPECT_EQ(book.ReadyCharges(wizard, 1), 0);
+	EXPECT_EQ(pc->combat5e.upcastSpell, detect);
+	EXPECT_EQ(pc->combat5e.upcastLevels, 1);
+	EXPECT_FALSE(Combat5e::CanCastPrepared(*pc, detect)) << "no slot left";
+	EXPECT_EQ(book.FindSpellInfo(info, detect, 1 << wizard), 0) << "nor on the action bar";
+	Combat5e::SetUpcast(*pc, ResRef(), 0);
+
+	// a slot never serves a lower level, an unprepared spell, a non-member or a game without the rule
+	book.ChargeType(wizard);
+	EXPECT_FALSE(Combat5e::CanCastPrepared(*pc, ResRef("sneak"))) << "not prepared";
+	ASSERT_TRUE(book.HaveSpell(ResRef("panic"), HS_DEPLETE));
+	EXPECT_FALSE(Combat5e::CanCastPrepared(*pc, ResRef("panic"))) << "first-level slots don't cast second-level spells";
+	pc->InParty = 0;
+	EXPECT_FALSE(Combat5e::CanCastPrepared(*pc, detect));
+	pc->InParty = 1;
+	rules.upcasting = false;
+	EXPECT_FALSE(Combat5e::CanCastPrepared(*pc, detect));
+	ASSERT_TRUE(book.HaveSpell(detect, HS_DEPLETE));
+	EXPECT_EQ(book.FindSpellInfo(info, detect, 1 << wizard), 0) << "without the rule a spent spell is gone from the bar";
+	pc->InParty = 0;
+}
+
+TEST_F(Combat5eTest, UpcastCommandCastsAPreparedSpellFromAHigherSlot)
+{
+	FifthEditionRules& rules = SwitchOn();
+	rules.upcasting = true;
+	rules.spells[ResRef("detect")].upcastDice = 1;
+	rules.spells[ResRef("detect")].upcastSides = 6;
+	rules.spells[ResRef("sneak")].upcastDice = 1;
+	rules.spells[ResRef("sneak")].upcastSides = 6;
+	Spellbook& book = pc->spellbook;
+	constexpr int wizard = IE_SPELL_TYPE_WIZARD;
+	book.SetMemorizableSpellsCount(1, wizard, 0, false);
+	book.SetMemorizableSpellsCount(1, wizard, 2, false);
+	for (const auto& entry : { std::make_pair("detect", 0), std::make_pair("panic", 2) }) {
+		const char* name = entry.first;
+		const int level = entry.second;
+		auto known = MakeHolder<CREKnownSpell>();
+		known->SpellResRef = ResRef(name);
+		known->Level = ieWord(level);
+		known->Type = wizard;
+		ASSERT_TRUE(book.MemorizeSpell(known, true));
+		book.GetSpellMemorization(wizard, unsigned(level))->knownSpells.push_back(known);
+	}
+	// sneak is in the book (known) but not prepared
+	auto sneak = MakeHolder<CREKnownSpell>();
+	sneak->SpellResRef = ResRef("sneak");
+	sneak->Level = 0;
+	sneak->Type = wizard;
+	book.GetSpellMemorization(wizard, 0)->knownSpells.push_back(sneak);
+
+	Command cmd(CommandVerb::Upcast5e);
+	cmd.actors.push_back(pc->GetGlobalID());
+	cmd.resref = ResRef("panic"); // the ready third-level slot to spend
+	cmd.text = "detect";
+	cmd.ints[0] = wizard;
+	cmd.ints[1] = 2;
+	cmd.ints[2] = 0;
+	std::string reason;
+	cmd.text = "sneak";
+	EXPECT_FALSE(CheckPeerCommand(*game, cmd, &reason));
+	EXPECT_EQ(reason, "the spell is not prepared at that level");
+	cmd.text = "detect";
+	cmd.ints[1] = 9;
+	EXPECT_FALSE(CheckPeerCommand(*game, cmd, &reason)) << "a slot level the caster doesn't have";
+	cmd.ints[1] = 0;
+	EXPECT_FALSE(CheckPeerCommand(*game, cmd, &reason)) << "not a higher slot";
+	cmd.ints[1] = 2;
+	cmd.ints[2] = -1;
+	EXPECT_FALSE(CheckPeerCommand(*game, cmd, &reason));
+	cmd.ints[2] = 0;
+	cmd.ints[0] = 7;
+	EXPECT_FALSE(CheckPeerCommand(*game, cmd, &reason)) << "book type";
+	cmd.ints[0] = wizard;
+	cmd.resref = ResRef("detect");
+	EXPECT_FALSE(CheckPeerCommand(*game, cmd, &reason)) << "no ready memorisation of that name at the slot level";
+	cmd.resref = ResRef("panic");
+	ASSERT_TRUE(ApplyCommand(*game, cmd));
+	EXPECT_EQ(book.ReadyCharges(wizard, 2), 0);
+	EXPECT_EQ(book.ReadyCharges(wizard, 0), 1) << "the prepared spell's own slot stays";
+	EXPECT_EQ(pc->combat5e.upcastSpell, ResRef("detect"));
+	EXPECT_EQ(pc->combat5e.upcastLevels, 2);
+	EXPECT_FALSE(ApplyCommand(*game, cmd)) << "the slot is spent";
+	Combat5e::SetUpcast(*pc, ResRef(), 0);
+}
+
+TEST_F(Combat5eTest, SpellListsFollowTheFifthEditionLevels)
+{
+	FifthEditionRules& rules = SwitchOn();
+	rules.spells[ResRef("SPWI306")].level = 2; // wizard Hold Person
+	rules.spells[ResRef("SPWI701")].removed = true; // Spell Turning
+	rules.spells[ResRef("SPWI304")].concentration = false; // a row without LEVEL
+	EXPECT_FALSE(rules.ListedAtNameLevel(ResRef("SPWI306")));
+	EXPECT_TRUE(rules.ListedAtNameLevel(ResRef("SPWI304")));
+	EXPECT_TRUE(rules.ListedAtNameLevel(ResRef("SPWI305"))) << "no row";
+	EXPECT_FALSE(rules.ListedAtNameLevel(ResRef("SPWI701")));
+	EXPECT_TRUE(rules.SpellRemoved(ResRef("SPWI701")));
+	EXPECT_EQ(rules.MovedTo(true, 2), std::vector<ResRef> { ResRef("SPWI306") });
+	EXPECT_TRUE(rules.MovedTo(false, 2).empty()) << "a wizard spell isn't a priest's";
+	EXPECT_TRUE(rules.MovedTo(true, 3).empty());
+}
+
 TEST_F(Combat5eTest, ReactionSpellOnHit)
 {
 	FifthEditionRules& rules = SwitchOn();
