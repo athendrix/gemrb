@@ -74,10 +74,6 @@ def InitPriestWindow (Window):
 		Button.SetFlags (IE_GUI_BUTTON_NO_IMAGE, OP_OR)
 		Button.SetState (IE_GUI_BUTTON_LOCKED)
 
-	# free preparation (5e): keyboard shortcuts for the hotlist and the known spells
-	if Prepare5e.Active (GemRB.GameGetSelectedPCSingle (), IE_SPELL_TYPE_PRIEST):
-		Prepare5e.SetupKeys (Window, 3, 27, GUICommon.GetGUISpellButtonCount ())
-
 	return
 
 def UpdatePriestWindow (Window):
@@ -168,6 +164,7 @@ def UpdatePriestWindow (Window):
 		i = -1
 	for i in range (i + 1, btncount):
 		Button = Window.GetControl (27 + i)
+		Button.SetText ("") # a free preparation mark (Prepare5e.MarkKnown)
 		
 		Button.SetFlags (IE_GUI_BUTTON_NO_IMAGE, OP_OR)
 		Button.SetFlags (IE_GUI_BUTTON_PICTURE, OP_NAND)

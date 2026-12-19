@@ -247,6 +247,7 @@ public:
 	 * memorisations are the hotlist of prepared spells (each spell at most once, at most the level's slots, their
 	 * flags always ready); its slots are a pool per level, the memorisable count with bonus less the spent ones, which
 	 * the actor keeps in ActorCombat5e::poolsUsed (SpentSlotsKey) and a long rest gives back. Preparing costs nothing.
+	 * A book without slots (a wizard's priest book with a feat's Bless) is not a caster's and memorises as before.
 	 */
 	void SetOwner5e(Actor* owner) { owner5e = owner; }
 	bool FreePrepared(int type) const;
@@ -262,9 +263,16 @@ public:
 	bool CanUnprepare(int type, unsigned int level, const ResRef& spell) const;
 	bool Unprepare(int type, unsigned int level, const ResRef& spell);
 	/**
+	 * Fills the free places of a free-prepared book's hotlist with the known spells not on it, level by level in the
+	 * book's order (removed spells left out): a new character can cast at once. The number of spells prepared.
+	 */
+	int FillHotlist(int type);
+	/**
 	 * Brings a free-prepared book to its form (an old save, a companion joining, an effect that depleted a memorisation):
-	 * each depleted memorisation becomes a spent slot, every memorisation ready, a spell prepared twice once. Whether
-	 * anything changed.
+	 * each depleted memorisation becomes a spent slot, every memorisation ready, a spell prepared twice once. A page
+	 * that was a spontaneous (sorcerer-style) book's, with every known spell once per slot (an old save of a class that
+	 * cast spontaneously then), keeps its first spells, as many as its slots, and spends as many slots as one spell had
+	 * spent. Whether anything changed.
 	 */
 	bool NormalizeFreePrepared();
 

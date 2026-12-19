@@ -52,6 +52,7 @@
 #include <gtest/gtest.h>
 #include <iostream>
 #include <map>
+#include <memory>
 #include <set>
 #include <string>
 #include <unistd.h>
@@ -294,8 +295,9 @@ TEST_F(Bg5eRealDataTest, TheModsSwitchesAreOn)
 	EXPECT_EQ(fighter->saveProficiencies, SavePoly | SaveDeath);
 	EXPECT_EQ(mage->saveProficiencies, SaveWands | SaveSpell);
 	EXPECT_EQ(cleric->saveProficiencies, SaveSpell | SaveWands);
-	EXPECT_EQ(rules.BookType(MAGE, 1), 2); // spontaneous arcane
-	EXPECT_EQ(rules.BookType(CLERIC, 1), 3); // spontaneous priest
+	// the prepared casters keep clskills.2da's memorising books (FREE_PREPARATION makes them a hotlist)
+	EXPECT_EQ(rules.BookType(MAGE, 1), 1);
+	EXPECT_EQ(rules.BookType(CLERIC, 1), 1);
 	EXPECT_EQ(rules.BookType(FIGHTER, 0), 0); // no book: the clskills.2da value stays
 	ASSERT_EQ(mage->prerequisites.size(), 1u);
 	ASSERT_EQ(mage->prerequisites[0].size(), 1u);
@@ -524,8 +526,9 @@ TEST_F(Bg5eRealDataTest, SavesAreNative5e)
 	}
 }
 
-// CLASS_BOOKTYPES: a cleric casts spontaneously, any prepared spell from any slot of its level
-TEST_F(Bg5eRealDataTest, ClericsCastSpontaneously)
+// FREE_PREPARATION: a cleric of the save prepares from its whole class list (Features5e::LearnPriestList on
+// joining the party), its saved memorisations a hotlist of no more than its slots
+TEST_F(Bg5eRealDataTest, ClericsPrepareFromTheirWholeList)
 {
 	Actor* cleric = nullptr;
 	for (int slot = 0; slot < game->GetPartySize(false) && !cleric; ++slot) {
@@ -534,15 +537,34 @@ TEST_F(Bg5eRealDataTest, ClericsCastSpontaneously)
 	}
 	if (!cleric) GTEST_SKIP() << "no single-classed cleric in the save's party";
 	Spellbook& book = cleric->spellbook;
-	book.ChargeAllSpells(); // a rest: a spontaneous book memorises every known spell once per slot
-	ASSERT_GE(book.GetKnownSpellsCount(IE_SPELL_TYPE_PRIEST, 0), 2u);
-	const ResRef first = book.GetKnownSpell(IE_SPELL_TYPE_PRIEST, 0, 0)->SpellResRef;
-	const ResRef second = book.GetKnownSpell(IE_SPELL_TYPE_PRIEST, 0, 1)->SpellResRef;
-	const int slots = book.CountSpells(second, IE_SPELL_TYPE_PRIEST, 0);
-	ASSERT_GE(slots, 1);
+	ASSERT_TRUE(book.FreePrepared(IE_SPELL_TYPE_PRIEST));
+	// every 1st-level cleric spell of the game's list it may cast (alignment included) the 5e lists kept
+	const std::vector<ResRef> list = SessionRules::PriestSpells(SessionRules::ClassFlag("MXSPLPRS"), long(cleric->GetStat(IE_ALIGNMENT)), 1);
+	ASSERT_FALSE(list.empty());
+	int kept = 0;
+	for (const ResRef& spell : list) {
+		if (Rules().SpellRemoved(spell)) continue;
+		EXPECT_TRUE(book.KnowSpell(spell)) << spell.c_str();
+		++kept;
+	}
+	EXPECT_GT(kept, 0);
+	EXPECT_EQ(Features5e::LearnPriestList(*cleric), 0) << "nothing left to learn";
+	const CRESpellMemorization* sm = book.GetSpellMemorization(IE_SPELL_TYPE_PRIEST, 0);
+	EXPECT_LE(int(sm->memorizedSpells.size()), book.SlotTotal(IE_SPELL_TYPE_PRIEST, 0));
+	for (const auto& ms : sm->memorizedSpells) {
+		EXPECT_FALSE(Rules().SpellRemoved(ms->SpellResRef)) << ms->SpellResRef.c_str();
+	}
+	// a cast spends a slot of the shared pool; the spell stays on the hotlist
+	book.ChargeAllSpells();
+	if (sm->memorizedSpells.empty()) GTEST_SKIP() << "the cleric has nothing prepared";
+	const ResRef first = sm->memorizedSpells.front()->SpellResRef;
+	const int ready = book.ReadyCharges(IE_SPELL_TYPE_PRIEST, 0);
+	ASSERT_GE(ready, 1);
 	ASSERT_TRUE(book.HaveSpell(first, HS_DEPLETE));
-	// casting the first used a slot the second shares (memorised casting: the second's copies stay)
-	EXPECT_EQ(book.CountSpells(second, IE_SPELL_TYPE_PRIEST, 0), slots - 1);
+	EXPECT_EQ(book.ReadyCharges(IE_SPELL_TYPE_PRIEST, 0), ready - 1);
+	EXPECT_EQ(book.SpentSlots(IE_SPELL_TYPE_PRIEST, 0), 1);
+	EXPECT_EQ(book.CountSpells(first, IE_SPELL_TYPE_PRIEST, 0), 1) << "it stays prepared and castable from the pool";
+	book.ChargeAllSpells();
 }
 
 // PER_CLASS_LEVELS and MULTICLASS_TOGETHER on the save's party
@@ -2150,6 +2172,65 @@ TEST_F(Bg5eRealDataTest, DispelMagicEndsTheRemovedProtections)
 	EXPECT_GT(casts, 0);
 	gamedata->FreeSpell(dispel, dispelRef, false);
 	target->fxqueue.RemoveExpiredEffects(0);
+}
+
+// DISPEL_5E (rules-spec 6.7): 5e Dispel Magic ends any spell, so every player spell has a DISPEL row, the stragglers
+// the game made undispellable included; a high enough dispel ends their timed effects
+TEST_F(Bg5eRealDataTest, DispelMagicEndsEverySpell)
+{
+	ASSERT_TRUE(Rules().dispel5e);
+	if (game->GetPartySize(false) < 2) GTEST_SKIP() << "the save needs two party members";
+	Actor* caster = game->GetPC(0, false);
+	Actor* target = game->GetPC(1, false);
+	const ResRef dispelRef("SPWI302");
+	Spell* dispel = const_cast<Spell*>(gamedata->GetSpell(dispelRef, false)); // GetEffectBlock isn't const
+	ASSERT_NE(dispel, nullptr);
+	auto timed = [target](const ResRef& ref) {
+		int count = 0;
+		auto it = target->fxqueue.GetFirstEffect();
+		while (const Effect* fx = target->fxqueue.GetNextEffect(it)) {
+			if (fx->SourceRef == ref && fx->TimingMode == FX_DURATION_ABSOLUTE) ++count;
+		}
+		return count;
+	};
+	int checked = 0;
+	for (const char* name : { "SPWI311", "SPPR403", "SPWI114", "SPWI308", "SPPR508" }) {
+		const ResRef ref(name);
+		const auto* rules = Rules().GetSpell(ref);
+		ASSERT_NE(rules, nullptr) << name;
+		EXPECT_TRUE(rules->dispel) << name;
+		// the spell's timed effects alone (no damage to the party member), as a cast leaves them
+		Spell* spell = const_cast<Spell*>(gamedata->GetSpell(ref, false));
+		ASSERT_NE(spell, nullptr) << name;
+		EffectQueue block = spell->GetEffectBlock(caster, target->Pos, 0, 10);
+		EffectQueue lasting;
+		auto it = block.GetFirstEffect();
+		while (const Effect* fx = block.GetNextEffect(it)) {
+			if (fx->TimingMode != FX_DURATION_INSTANT_LIMITED && fx->TimingMode != FX_DURATION_INSTANT_LIMITED_TICKS) continue;
+			auto copy = std::make_unique<Effect>(*fx);
+			copy->SourceRef = ref;
+			copy->Target = FX_TARGET_PRESET;
+			lasting.AddEffect(std::move(copy));
+		}
+		gamedata->FreeSpell(spell, ref, false);
+		core->ApplyEffectQueue(&lasting, target, caster);
+		if (!timed(ref)) continue; // nothing lasting on a party member
+		++checked;
+		// a 9th-level Dispel Magic: no check
+		caster->combat5e.upcastSpell = dispelRef;
+		caster->combat5e.upcastLevels = 6;
+		Projectile projectile;
+		projectile.SetEffects(dispel->GetEffectBlock(caster, caster->Pos, 0, 17));
+		Combat5e::ModifySpellProjectile(*caster, dispelRef, projectile, target->GetGlobalID());
+		caster->combat5e.upcastSpell = ResRef();
+		caster->combat5e.upcastLevels = 0;
+		EffectQueue effects = projectile.GetEffects();
+		core->ApplyEffectQueue(&effects, target, caster);
+		EXPECT_EQ(timed(ref), 0) << name << ": dispelled";
+		target->fxqueue.RemoveExpiredEffects(0);
+	}
+	EXPECT_GT(checked, 0) << "the stragglers leave timed effects";
+	gamedata->FreeSpell(dispel, dispelRef, false);
 }
 
 // FREE_PREPARATION (rules-spec 6.3): a prepared caster of the save keeps a hotlist as long as its slots, swaps it any

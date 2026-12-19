@@ -406,13 +406,14 @@ TEST_F(Rules5eSampleTablesTest, SamplesParse)
 	EXPECT_EQ(rules.fallbackSaveDC[9], 19);
 
 	ASSERT_EQ(rules.classes.size(), 21u);
-	// the spontaneous casters
-	EXPECT_EQ(rules.BookType(1, 1), 2); // mage
-	EXPECT_EQ(rules.BookType(3, 1), 3); // cleric
+	// the bard casts spontaneously; the prepared casters keep clskills.2da's memorising books, which
+	// free preparation (FREE_PREPARATION) turns into a hotlist
 	EXPECT_EQ(rules.BookType(5, 1), 2); // bard
-	EXPECT_EQ(rules.BookType(6, 1), 3); // paladin
-	EXPECT_EQ(rules.BookType(11, 1), 3); // druid
-	EXPECT_EQ(rules.BookType(12, 1), 3); // ranger
+	EXPECT_EQ(rules.BookType(1, 1), 1); // mage
+	EXPECT_EQ(rules.BookType(3, 1), 1); // cleric
+	EXPECT_EQ(rules.BookType(6, 1), 1); // paladin
+	EXPECT_EQ(rules.BookType(11, 1), 1); // druid
+	EXPECT_EQ(rules.BookType(12, 1), 1); // ranger
 	EXPECT_EQ(rules.BookType(2, 0), 0); // fighter: no book
 	EXPECT_EQ(rules.BookType(14, 1), 1); // cleric/mage: keeps clskills.2da
 	// casting abilities and save proficiencies (ClassFeatures.SaveProficiencies)

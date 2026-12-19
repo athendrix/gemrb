@@ -35,6 +35,7 @@
 #include "../../core/SessionAssets.h"
 #include "../../core/SessionCharGen.h"
 #include "../../core/SessionLevelUp.h"
+#include "../../core/SessionRules.h"
 #include "../../core/SimulationSave.h"
 #include "../../core/Spell.h"
 #include "../../core/Spellbook.h"
@@ -1530,7 +1531,7 @@ public:
 	}
 
 	/** A two-seat new game of the campaign (NewGame's number), started; the server's game. */
-	static Game* StartCampaign(Server& server, int number, Valhalla::SessionCampaign expected, const ResRef& row)
+	static Game* StartCampaign(Server& server, int number, Valhalla::SessionCampaign expected, const ResRef& row, const char* second = "FIGHTER")
 	{
 		StartLobby(server, 2);
 		Command cmd(CommandVerb::NewGame);
@@ -1543,8 +1544,8 @@ public:
 		const SessionCharGen::Roll roll0 = RollFor(server, 0, "HUMAN", "MAGE");
 		EXPECT_EQ(Send(server, 0, { Character(Describe("HUMAN", "MAGE", 0x22, roll0, false, "Gorion's Ward")) }).accepted, 1u);
 		server.SimTick();
-		const SessionCharGen::Roll roll1 = RollFor(server, 1, "DWARF", "FIGHTER");
-		EXPECT_EQ(Send(server, 1, { Character(Describe("DWARF", "FIGHTER", 0x12, roll1, false, "Kagain's Cousin")) }).accepted, 1u);
+		const SessionCharGen::Roll roll1 = RollFor(server, 1, "DWARF", second);
+		EXPECT_EQ(Send(server, 1, { Character(Describe("DWARF", second, 0x12, roll1, false, "Kagain's Cousin")) }).accepted, 1u);
 		server.SimTick();
 		EXPECT_EQ(Send(server, 0, { Command(CommandVerb::StartGame) }).accepted, 1u);
 		server.SimTick();
@@ -1880,6 +1881,50 @@ TEST_F(Eet5eRealDataTest, BaldursGateStartsAtLevelOneUnderThe5eRules)
 		hashes[replica] = server.StateHash();
 	}
 	EXPECT_EQ(hashes[0], hashes[1]);
+}
+
+// FREE_PREPARATION (rules-spec 6.3): a new wizard knows the spells it chose and a new cleric its whole class list
+// (each once), and both start with a hotlist as long as their slots, so they cast at once
+TEST_F(Eet5eRealDataTest, NewPreparedCastersStartWithAHotlist)
+{
+	Server server;
+	Game* game = StartCampaign(server, 2, Valhalla::SessionCampaign::BaldursGate, ResRef("BG1"), "CLERIC");
+	ASSERT_NE(game, nullptr);
+	const auto check = [](Actor* pc, int type, const char* who) -> size_t {
+		Spellbook& book = pc->spellbook;
+		std::set<ResRef> known;
+		EXPECT_TRUE(book.FreePrepared(type)) << who;
+		const CRESpellMemorization* sm = book.GetSpellMemorization(type, 0);
+		EXPECT_NE(sm, nullptr) << who;
+		if (!sm) return known.size();
+		for (const auto& ks : sm->knownSpells) {
+			EXPECT_TRUE(known.insert(ks->SpellResRef).second) << who << " knows " << ks->SpellResRef.c_str() << " twice";
+		}
+		EXPECT_GT(book.SlotTotal(type, 0), 0) << who;
+		EXPECT_EQ(int(sm->memorizedSpells.size()), book.SlotTotal(type, 0)) << who << ": a full hotlist";
+		EXPECT_EQ(book.ReadyCharges(type, 0), book.SlotTotal(type, 0)) << who;
+		for (const auto& ms : sm->memorizedSpells) {
+			EXPECT_TRUE(known.count(ms->SpellResRef)) << who;
+			EXPECT_FALSE(FifthEditionRules::Active().SpellRemoved(ms->SpellResRef)) << who;
+		}
+		return known.size();
+	};
+	Actor* mage = game->FindPC(1);
+	Actor* cleric = game->FindPC(2);
+	ASSERT_NE(mage, nullptr);
+	ASSERT_NE(cleric, nullptr);
+	// spl5ewiz.2da: six spells at level 1 (session chargen adds the specialist's bonus pick even for kit 0)
+	EXPECT_GE(check(mage, IE_SPELL_TYPE_WIZARD, "the wizard"), 6u);
+	const size_t listed = check(cleric, IE_SPELL_TYPE_PRIEST, "the cleric");
+	size_t kept = 0;
+	for (const ResRef& spell : SessionRules::PriestSpells(SessionRules::ClassFlag("MXSPLPRS"), long(cleric->GetStat(IE_ALIGNMENT)), 1)) {
+		if (FifthEditionRules::Active().SpellRemoved(spell)) continue;
+		EXPECT_TRUE(cleric->spellbook.KnowSpell(spell, IE_SPELL_TYPE_PRIEST, 0)) << spell.c_str();
+		++kept;
+	}
+	EXPECT_GE(listed, kept);
+	Run(server, 30);
+	EXPECT_EQ(check(cleric, IE_SPELL_TYPE_PRIEST, "the cleric, played on"), listed);
 }
 
 TEST_F(Eet5eRealDataTest, BaldursGateAndSiegeOfDragonspearContentIs5e)

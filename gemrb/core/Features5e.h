@@ -186,6 +186,14 @@ namespace Features5e {
 	GEM_EXPORT bool GrantDue(const Actor& actor, const ResRef& spell);
 	/** Applies the features the actor's class levels give and it lacks (Combat5e::ActorTick, a choice); how many. */
 	GEM_EXPORT int GrantFeatures(Actor& actor);
+	/**
+	 * 5e free preparation (rules-spec 6.3): a party member's free-prepared priest book prepares from its class's whole
+	 * list, so it learns the list's spells it lacks, up to the highest spell level it has slots of, as the engine's
+	 * memorising priests learn it at a level-up (Spellbook.LearnPriestSpells): a companion joining, an old save's
+	 * priest that chose its spells when priests cast spontaneously. Called when a character joins the party (also on
+	 * load); how many it learnt.
+	 */
+	GEM_EXPORT int LearnPriestList(Actor& actor);
 
 	// --- class features chosen on the level-up screen (5epicks.2da, 5echoice.2da) ---
 

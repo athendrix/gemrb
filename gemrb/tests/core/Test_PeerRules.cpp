@@ -186,7 +186,9 @@ public:
 		WriteText(folder, "clabtf.2da", "2DA V1.0\n****\n          1          2\nABILITY1  GA_SPIN901 ****\nABILITY2  ****       SPIN902\n");
 		// the sorcerer's spells to choose: 2 first-level spells at level 1, 3 at 2, a second-level one at 3
 		WriteText(folder, "splsrckn.2da", "2DA V1.0\n0\n   1 2\n1  2 0\n2  3 0\n3  3 1\n");
-		WriteText(folder, "splwizkn.2da", "2DA V1.0\n0\n   1 2\n1  1 0\n");
+		// the wizard's spells to learn (LUSpellSelection) and its slots: a second-level slot at 3
+		WriteText(folder, "splwizkn.2da", "2DA V1.0\n0\n   1 2\n1  1 0\n2  2 0\n3  3 1\n");
+		WriteText(folder, "mxsplwiz.2da", "2DA V1.0\n0\n   1 2\n1  1 0\n2  2 0\n3  2 1\n");
 		WriteText(folder, "spells.2da", "2DA V1.0\n0\n       1 2\nMAGE   4 1\nPRIEST 2 0\n");
 		WriteText(folder, "lutf0.2da",
 			  "2DA V1.0\n*\n   ABILITY ICON STRREF MIN_LEV MAX_LEVEL NUM_ALLOWED PREREQUISITE EXCLUDED_BY ALIGNMENT_RESTRICT\n"
@@ -577,6 +579,34 @@ TEST_F(PeerRulesTest, PeerLearnSpellIsWhatTheGUITeaches)
 	ASSERT_TRUE(ApplyCommand(*game, store));
 	EXPECT_TRUE(CheckPeerCommand(*game, Peer(Learn(mid, "SPWI420D", LS_MEMO)), &reason)) << reason;
 	EXPECT_FALSE(CheckPeerCommand(*game, Peer(Learn(mid, "SPWI420D", LS_ADDXP)), &reason)) << "flags";
+}
+
+// a memorising mage's level-up picks (LevelUp.py's LUSpellSelection, BG2 and the EEs): the known
+// table's increase at the levels its slots reach, a newly castable level's whole count
+TEST_F(PeerRulesTest, MemorisingMageLevelUpPicksFollowTheKnownTable)
+{
+	Game* game = Load();
+	ASSERT_NE(game, nullptr);
+	Actor* mage = game->GetPC(1, false);
+	MakeClass(mage, MAGE, 1);
+	const ieDword mid = mage->GetGlobalID();
+	const std::string gameType = core->config.GameType;
+	core->config.GameType = "bg2";
+	std::string reason;
+
+	EXPECT_TRUE(CheckPeerCommand(*game, Peer(Batch({ Stat(mid, IE_LEVEL, 2), Learn(mid, "SPWI101") })), &reason)) << reason;
+	EXPECT_FALSE(CheckPeerCommand(*game, Peer(Batch({ Stat(mid, IE_LEVEL, 2), Learn(mid, "SPWI101"), Learn(mid, "SPWI102") })), &reason)) << "two picks for one";
+	EXPECT_FALSE(CheckPeerCommand(*game, Peer(Batch({ Stat(mid, IE_LEVEL, 2), Learn(mid, "SPWI201") })), &reason)) << "no second-level slot yet";
+	EXPECT_TRUE(CheckPeerCommand(*game, Peer(Batch({ Stat(mid, IE_LEVEL, 3), Learn(mid, "SPWI101"), Learn(mid, "SPWI102"), Learn(mid, "SPWI201") })), &reason)) << reason;
+	EXPECT_FALSE(CheckPeerCommand(*game, Peer(Batch({ Stat(mid, IE_LEVEL, 3), Learn(mid, "SPWI101"), Learn(mid, "SPWI102"), Learn(mid, "SPWI103") })), &reason)) << "three first-level picks";
+	EXPECT_FALSE(CheckPeerCommand(*game, Peer(Learn(mid, "SPWI101")), &reason)) << "no level-up";
+	// another game's mage learns from scrolls only (LevelUp.py leaves it out)
+	core->config.GameType = "iwd";
+	EXPECT_FALSE(CheckPeerCommand(*game, Peer(Batch({ Stat(mid, IE_LEVEL, 2), Learn(mid, "SPWI101") })), &reason)) << "not BG2";
+	core->config.GameType = "bg2";
+	EXPECT_TRUE(ApplyCommand(*game, Peer(Batch({ Stat(mid, IE_LEVEL, 2), Learn(mid, "SPWI101") }))));
+	EXPECT_TRUE(mage->spellbook.KnowSpell(ResRef("SPWI101")));
+	core->config.GameType = gameType;
 }
 
 // from a client seat over the link: the same game as the same commands fed straight in

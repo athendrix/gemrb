@@ -15,6 +15,7 @@
 #include "Item.h"
 #include "Map.h"
 #include "Projectile.h"
+#include "SessionRules.h"
 #include "Spell.h"
 #include "Spellbook.h"
 #include "TableMgr.h"
@@ -1219,6 +1220,54 @@ namespace Features5e {
 			if (grant.spell == spell && GrantApplies(actor, grant)) return true;
 		}
 		return false;
+	}
+
+	int LearnPriestList(Actor& actor)
+	{
+		if (!actor.InParty || !actor.spellbook.FreePrepared(IE_SPELL_TYPE_PRIEST)) return 0;
+		// the class flag of its priest lists (Spellbook.GetClassFlag): cleric spells, druid spells, or both
+		SessionRules::Table clskills("clskills");
+		if (!clskills) return 0;
+		std::vector<std::string> rows;
+		if (!actor.classLevels5e.Empty()) {
+			for (const auto& taken : actor.CurrentClassLevels5e().Taken()) {
+				rows.push_back(SessionRules::ClassRowName(long(taken.first)));
+			}
+		} else {
+			rows.push_back(SessionRules::ClassRowName(long(actor.GetBase(IE_CLASS))));
+		}
+		bool cleric = false;
+		bool druid = false;
+		long mask = 0;
+		for (const std::string& row : rows) {
+			if (row.empty()) continue;
+			const std::string clericTable = clskills.Get(row, "CLERICSPELL");
+			const std::string druidTable = clskills.Get(row, "DRUIDSPELL");
+			if (!SessionRules::IsStar(clericTable)) {
+				cleric = true;
+				mask = SessionRules::ClassFlag(clericTable);
+			} else if (!SessionRules::IsStar(druidTable)) {
+				druid = true;
+				mask = SessionRules::ClassFlag(druidTable);
+			}
+		}
+		if (!cleric && !druid) return 0;
+		if (cleric && druid) mask = 0;
+		Spellbook& book = actor.spellbook;
+		int highest = -1;
+		for (unsigned int level = 0; level < book.GetSpellLevelCount(IE_SPELL_TYPE_PRIEST) && level < 7; ++level) {
+			if (book.GetMemorizableSpellsCount(IE_SPELL_TYPE_PRIEST, level, false) > 0) highest = int(level);
+		}
+		const long alignment = long(actor.GetStat(IE_ALIGNMENT));
+		int learnt = 0;
+		for (int level = 0; level <= highest; ++level) {
+			for (const ResRef& spell : SessionRules::PriestSpells(mask, alignment, level + 1)) {
+				// the spells the 5e lists removed stay out of the book: never prepared, never offered
+				if (book.KnowSpell(spell, IE_SPELL_TYPE_PRIEST, level) || FifthEditionRules::Active().SpellRemoved(spell)) continue;
+				if (actor.LearnSpell(spell, 0) == LSR_OK) ++learnt;
+			}
+		}
+		return learnt;
 	}
 
 	int GrantFeatures(Actor& actor)

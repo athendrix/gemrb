@@ -138,10 +138,6 @@ def InitMageWindow (window):
 		Button.SetState (IE_GUI_BUTTON_LOCKED)
 		Button.SetValue (i)
 
-	# free preparation (5e): keyboard shortcuts for the hotlist and the known spells
-	if not Sorcerer and Prepare5e.Active (GemRB.GameGetSelectedPCSingle (), IE_SPELL_TYPE_WIZARD):
-		Prepare5e.SetupKeys (MageWindow, 3, 27, GUICommon.GetGUISpellButtonCount ())
-
 	UpdateMageWindow (MageWindow)
 	return
 
@@ -239,6 +235,7 @@ def UpdateMageWindow (MageWindow):
 		i = -1
 	for i in range (i + 1, btncount):
 		Button = MageWindow.GetControl (27 + i)
+		Button.SetText ("") # a free preparation mark (Prepare5e.MarkKnown)
 		
 		Button.SetFlags (IE_GUI_BUTTON_PICTURE, OP_NAND)
 		Button.OnPress (None)

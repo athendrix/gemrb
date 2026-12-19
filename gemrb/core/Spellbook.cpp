@@ -1281,7 +1281,9 @@ bool Spellbook::FreePrepared(int type) const
 {
 	if (!owner5e || !owner5e->InParty || !IsPreparedBook(type)) return false;
 	const FifthEditionRules& rules = FifthEditionRules::Active();
-	return rules.freePreparation && rules.upcasting;
+	if (!rules.freePreparation || !rules.upcasting) return false;
+	// a caster's book: one with slots (a wizard's priest book only holds what a feat or item gave, cast as memorised)
+	return std::any_of(spells[type].begin(), spells[type].end(), [](const auto& sm) { return sm->SlotCountWithBonus > 0 || sm->SlotCount > 0; });
 }
 
 ResRef Spellbook::SpentSlotsKey(int type, unsigned int level)
@@ -1354,6 +1356,20 @@ bool Spellbook::Unprepare(int type, unsigned int level, const ResRef& spell)
 	return true;
 }
 
+int Spellbook::FillHotlist(int type)
+{
+	if (type < 0 || type >= NUM_BOOK_TYPES || !FreePrepared(type)) return 0;
+	int prepared = 0;
+	for (const auto& sm : spells[type]) {
+		// a copy: Prepare adds to the page
+		const std::vector<Holder<CREKnownSpell>> known = sm->knownSpells;
+		for (const auto& ks : known) {
+			if (ks && CanPrepare(type, sm->Level, ks->SpellResRef) && Prepare(type, sm->Level, ks->SpellResRef)) ++prepared;
+		}
+	}
+	return prepared;
+}
+
 bool Spellbook::NormalizeFreePrepared()
 {
 	bool changed = false;
@@ -1361,21 +1377,41 @@ bool Spellbook::NormalizeFreePrepared()
 		if (type >= NUM_BOOK_TYPES || !FreePrepared(type)) continue;
 		for (const auto& sm : spells[type]) {
 			int depleted = 0;
-			std::vector<Holder<CREMemorizedSpell>> kept;
+			std::vector<std::pair<Holder<CREMemorizedSpell>, int>> kept; // a spell's first memorisation, its depleted ones
+			std::vector<size_t> copies;
 			for (const auto& ms : sm->memorizedSpells) {
-				if (!ms->Flags) ++depleted;
-				const bool twice = std::any_of(kept.begin(), kept.end(), [&ms](const auto& k) { return k->SpellResRef == ms->SpellResRef; });
-				if (twice) {
-					changed = true;
-					continue;
-				}
-				if (!ms->Flags) {
-					ms->Flags = 1;
+				auto same = std::find_if(kept.begin(), kept.end(), [&ms](const auto& k) { return k.first->SpellResRef == ms->SpellResRef; });
+				if (same == kept.end()) {
+					kept.emplace_back(ms, 0);
+					copies.push_back(0);
+					same = kept.end() - 1;
+				} else {
 					changed = true;
 				}
-				kept.push_back(ms);
+				++copies[size_t(same - kept.begin())];
+				if (!ms->Flags) ++same->second;
 			}
-			if (kept.size() != sm->memorizedSpells.size()) sm->memorizedSpells = std::move(kept);
+			// a spontaneous book's page (CreateSorcererMemory): every known spell as many times as the slots, spent alike,
+			// so more memorisations than slots
+			const size_t slots = std::max(sm->SlotCount, sm->SlotCountWithBonus);
+			const bool spontaneousPage = sm->memorizedSpells.size() > slots && kept.size() > 1 && copies[0] > 1 &&
+				std::all_of(copies.begin(), copies.end(), [&copies](size_t n) { return n == copies[0]; });
+			for (const auto& k : kept) {
+				depleted = spontaneousPage ? std::max(depleted, k.second) : depleted + k.second;
+			}
+			if (spontaneousPage && kept.size() > slots) kept.resize(slots);
+			for (const auto& k : kept) {
+				if (k.first->Flags) continue;
+				k.first->Flags = 1;
+				changed = true;
+			}
+			if (kept.size() != sm->memorizedSpells.size()) {
+				std::vector<Holder<CREMemorizedSpell>> hotlist;
+				for (const auto& k : kept) {
+					hotlist.push_back(k.first);
+				}
+				sm->memorizedSpells = std::move(hotlist);
+			}
 			if (depleted) {
 				const int spent = std::min<int>(SpentSlots(type, sm->Level) + depleted, std::min<int>(sm->SlotCountWithBonus, 255));
 				if (spent > 0) owner5e->combat5e.poolsUsed[SpentSlotsKey(type, sm->Level)] = uint8_t(spent);

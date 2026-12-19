@@ -408,6 +408,9 @@ struct GEM_EXPORT FifthEditionRules {
 		int level = 0; // LEVEL: the 5e level the lists offer the spell at, when its name's level is another (wizard Hold Person SPWI306: 2)
 		bool removed = false; // REMOVED: 1, the lists don't offer it and party members can't scribe it (rules-spec 6.7)
 		bool dispel = false; // DISPEL: 1, a 5e dispel (DISPEL_5E) ends its effects although the file makes them undispellable
+		bool upcast = false; // UPCAST: 1, grows with its slot in another way (a dispel's slot level): offered an upcast
+		/** Whether casting it from a higher slot does more (UPDICE, UPREPEAT, UPCAST): the upcast window offers it. */
+		bool Upcastable() const { return (upcastDice > 0 && upcastSides > 0) || upcastRepeat > 0 || upcast; }
 	};
 	/**
 	 * The class spell lists (Spellbook.GetMageSpells, GetLearnablePriestSpells; the session checks): whether

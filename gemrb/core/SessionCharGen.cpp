@@ -1819,6 +1819,10 @@ namespace SessionCharGen {
 			if (!value.empty() && std::all_of(value.begin(), value.end(), [](char ch) { return std::isdigit(uint8_t(ch)); })) type = Num(value);
 		}
 		if ((type & 2) && campaign.tob) pc.spellbook.ChargeAllSpells();
+		// 5e free preparation (rules-spec 6.3): the hotlist starts with the first spells the book has, so the new
+		// character casts at once (bg2 CharGenEnd.py's postSetup: Prepare5e.FillHotlist)
+		pc.spellbook.FillHotlist(IE_SPELL_TYPE_WIZARD);
+		pc.spellbook.FillHotlist(IE_SPELL_TYPE_PRIEST);
 	}
 
 	// --- the client's side ------------------------------------------------------------------------

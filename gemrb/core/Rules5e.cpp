@@ -638,6 +638,7 @@ static void LoadSpellRules(FifthEditionRules& rules)
 	const auto levelColumn = column("LEVEL");
 	const auto removedColumn = column("REMOVED");
 	const auto dispelColumn = column("DISPEL");
+	const auto upcastColumn = column("UPCAST");
 	// a STATE_ row of 5erules.2da by name
 	auto namedState = [&rules](const std::string& value, const std::string& spell) {
 		if (value == "*" || value.empty()) return -1;
@@ -762,6 +763,7 @@ static void LoadSpellRules(FifthEditionRules& rules)
 		spell.level = Clamp(number(row, levelColumn), 0, 9);
 		spell.removed = number(row, removedColumn) != 0;
 		spell.dispel = number(row, dispelColumn) != 0;
+		spell.upcast = number(row, upcastColumn) != 0;
 		rules.spells[ResRef(name)] = spell;
 	}
 }

@@ -153,6 +153,9 @@ def RunGame(MyChar):
 			GemRB.ExecuteString ("EquipWeapon()", MyChar)
 			if Spellbook.HasSorcererBook (MyChar) and (GameCheck.IsTOB () or GameCheck.IsBGEE ()):
 				GemRB.ChargeSpells (MyChar)
+			# 5e free preparation: the hotlist starts with the book's first spells
+			import Prepare5e
+			Prepare5e.FillHotlist (MyChar)
 
 		GemRB.SetTimedEvent (postSetup, 1)
 	else:

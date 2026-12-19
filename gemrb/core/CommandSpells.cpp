@@ -285,6 +285,15 @@ namespace {
 		return FifthEditionRules::Active().preparedPriests && caster.bookType == 3;
 	}
 
+	// LevelUp.py's memorising mage (MXSPLWIZ, BG2 and the EEs): it chooses the spells its learning table
+	// (SPLWIZKN, or a 5e spellbook: 5eclass.2da KNOWN) gives at the spell levels it can cast
+	bool MemorisingMage(const CasterClass& caster)
+	{
+		const std::string& game = core->config.GameType;
+		const bool bg2 = game == "bg2" || game == "bg2ee" || game == "bgee" || game == "pstee"; // GameCheck.IsBG2 or IsAnyEE
+		return bg2 && !(caster.bookType & 2) && SameName(caster.table, "MXSPLWIZ");
+	}
+
 	int ClassLevel(const Actor* actor, const CasterClass& caster)
 	{
 		if (!caster.levelStat) return actor->CurrentClassLevels5e().Get(caster.classID);
@@ -381,6 +390,20 @@ namespace {
 		bool chooser = false;
 		for (const CasterClass& caster : casters) {
 			if (!wizard && (facts.priestType & PriestClassFlag(caster.table))) continue; // a druid spell for a cleric, ...
+			if (wizard && levelUp && MemorisingMage(caster)) {
+				// LUSpellSelection: only spell levels the slot table gives at the new level; a level that was
+				// castable before gives the table's increase, a newly castable one its whole count
+				AutoTable known = Table(KnownTable(caster));
+				AutoTable slots = Table(caster.table);
+				const int current = ClassLevel(actor, caster);
+				const int now = BatchClassLevel(actor, caster, *batch);
+				const std::string column = std::to_string(level);
+				const auto castable = [&slots, &column](int classLevel) { return classLevel > 0 && Value(slots, std::to_string(classLevel), column) > 0; };
+				chooser = true;
+				if (now <= current || !castable(now)) continue;
+				allowance += Value(known, std::to_string(now), column) - (castable(current) ? Value(known, std::to_string(current), column) : 0);
+				continue;
+			}
 			if (!Chooses(caster, wizard)) {
 				// memorising priests learn their whole list up to the highest level they have slots for
 				if (!wizard && Slots(actor, book, level, &before) > 0) return true;

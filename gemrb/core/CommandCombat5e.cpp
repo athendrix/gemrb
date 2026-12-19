@@ -58,7 +58,10 @@ namespace {
 		if (spellLevel < 0 || spellLevel >= slotLevel) return Refuse(reason, "an upcast spell is of a lower level than its slot");
 		if (!CommandDetail::PlainResRef(cmd.resref) || !CommandDetail::PlainResRef(cmd.text)) return Refuse(reason, "spell names");
 		const ResRef spell(cmd.text.c_str());
-		if (!FifthEditionRules::Active().GetSpell(spell)) return Refuse(reason, "not a spell of 5espells.2da");
+		// a spell that grows with its slot (Rules5e.Upcastable, the upcast window): every player spell has a 5espells.2da row
+		const auto* spellRules = FifthEditionRules::Active().GetSpell(spell);
+		if (!spellRules) return Refuse(reason, "not a spell of 5espells.2da");
+		if (!spellRules->Upcastable()) return Refuse(reason, "a spell that doesn't grow with its slot");
 		if (book.IsPreparedBook(type)) {
 			// a prepared caster casts what it prepared: the spell is memorised (ready or spent) at its level
 			int preparedType = -1;

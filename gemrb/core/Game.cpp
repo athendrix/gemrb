@@ -12,6 +12,7 @@
 
 #include "Determinism.h"
 #include "DisplayMessage.h"
+#include "Features5e.h"
 #include "GameData.h"
 #include "GlobalTimer.h"
 #include "IniSpawn.h"
@@ -629,6 +630,8 @@ int Game::JoinParty(Actor* actor, int join)
 	if (!actor->InParty) {
 		actor->InParty = (ieByte) (size + 1);
 	}
+	// 5e free preparation (rules-spec 6.3): a priest prepares from its class's whole list
+	Features5e::LearnPriestList(*actor);
 
 	if (join & (JP_INITPOS | JP_SELECT)) {
 		actor->Selected = 0; // don't confuse SelectActor!

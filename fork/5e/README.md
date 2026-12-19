@@ -109,16 +109,18 @@ Rows are SPL resrefs; a spell without a row is an ordinary action. Columns:
 | `UPREPEAT` | count | Per slot level above: its effects once more each (one more missile). |
 | `LEVEL` | 0 or 1–9 | The spell's 5e level when it isn't the one in its name (`SPWI306` Hold Person: 2): the class lists (`Spellbook.GetMageSpells`, `GetLearnablePriestSpells`, the server's `SessionRules` and `CommandSpells` list checks) offer it at that level. The installer moves the spell file's own level too. |
 | `REMOVED` | 0/1 | Left out of the class lists, character creation, level-up and scroll learning (rules-spec 6.7: Spell Turning, the breach chain); creatures that have it still cast it. |
-| `DISPEL` | 0/1 | With `DISPEL_5E`: a 5e dispel ends the spell's timed effects even where the file makes them undispellable (Spell Turning, the Globes, Spell Trap). |
-| `UPCAST` | 0/1 | The upcast window is offered without upcast dice: Dispel Magic and Remove Magic (their level counts, `DISPEL_5E`). |
+| `DISPEL` | 0/1 | With `DISPEL_5E`: a 5e dispel ends the spell's timed effects even where the file makes them undispellable (Spell Turning, the Globes, Spell Trap). The mod sets it on every player spell (5e Dispel Magic ends any spell); items and innate abilities have no row and keep the file's flags. |
+| `UPCAST` | 0/1 | The upcast window is offered without upcast dice: Dispel Magic and Remove Magic (their level counts, `DISPEL_5E`). `Upcast5e` refuses a spell whose row neither grows (`UPDICE`, `UPREPEAT`) nor has `UPCAST`. |
 
 ### Known spells tables
 
-`spl5eclr.2da` (Cleric, Druid: 7 priest levels), `spl5ewiz.2da` (Wizard, Bard: 9 levels),
-`spl5epal.2da` (Paladin, Ranger: half casters) give the 2024 prepared-spell counts, spread over
-the spell levels like the 5e slot table. The totals never go down from one level to the next
-(the level-up window can only add spells). Swapping a known spell at level up is not supported
-yet.
+`spl5ewiz.2da` is the Wizard's spellbook: six 1st-level spells at level 1 and two more each
+level after, of levels it has slots for (the totals the level-up window, `LUSpellSelection`,
+adds to the book; the wizard prepares from the book). `spl5ebrd.2da` (Bard: 9 levels) gives the
+2024 spells known, spread over the spell levels like the 5e slot table. The totals never go down
+from one level to the next (the level-up window can only add spells). Clerics, Druids, Paladins
+and Rangers have no table: they prepare from their whole class list (`KNOWN` `*`). Swapping a
+known spell at level up is not supported yet.
 
 ## The rules
 
@@ -308,10 +310,20 @@ rules-spec 7a.6. `core/TurnBased5e.{h,cpp}`, the state `Game::turnBased5e`; the 
   level and that isn't removed, while the level has fewer entries than slots, or unprepares one; it is checked on
   the peer (`CheckPeerCombat5e`) and again where it applies, and costs nothing. `NormalizeFreePrepared` (every
   tick, party members) turns an old save's memorisations into a hotlist: depleted ones become spent slots, a
-  spell memorised twice one entry. GUI (`Prepare5e.py`, used by `GUIMG.py` and `GUIPR.py`): the level's line reads
-  "Level N: r/t slots ready, p/t prepared"; the memorisation buttons are the hotlist (click or keys `1`..`0`, `-`,
-  `=` to unprepare); the known spells show the prepared ones with a gold border (click or keys `a`..`x` to toggle);
-  the controller moves between buttons and presses them as everywhere (CONTROLLER.md). `GemRB.Prepare5e(pc, type,
+  spell memorised twice one entry; a page laid out as a spontaneous book (every known spell memorised the same
+  number of times, more than the slots: a save from when the mod made these classes spontaneous) keeps its first
+  spells up to the slots and one spell's spent copies as the spent slots. `Spellbook::FillHotlist` prepares the
+  first known spells up to the slots (`SessionCharGen::FinishCharacter`; `Prepare5e.FillHotlist` from
+  `CharGenEnd.py` in single player), so a new character can cast at once; slots a level-up adds start empty.
+  A free-prepared priest book knows its whole class list up to the highest level it has slots for, less the
+  spells the 5e lists removed (`Features5e::LearnPriestList` from `Game::JoinParty`: on load and on joining). A
+  book without slots (a wizard's priest book holding a feat's Bless) isn't free-prepared and memorises as before.
+  GUI (`Prepare5e.py`, used by `GUIMG.py` and `GUIPR.py`): the level's label reads "Slots ready: r/t" and
+  "Prepared: p/t"; the memorisation buttons are the hotlist (click to unprepare); the known spells show the prepared
+  ones with their place on the hotlist at the corner (a gold border where the buttons draw one; the EEs' spell
+  buttons draw none) and a click toggles them; the controller moves between buttons and presses them as everywhere
+  (CONTROLLER.md). No keyboard shortcuts: the digits and most letters are the game's own (portraits, Toggle AI,
+  Quick Save and Load, the keymap), which take the key first. `GemRB.Prepare5e(pc, type,
   level, spell, prepare)`, `GemRB.GetSlotPool5e(pc, type, level)` → `(ready, total, prepared)` or None.
 - **5e Dispel Magic** (`DISPEL_5E`, `Combat5e::Dispel`): a dispel by level (opcode 58, `Parameter2` 1 or 2) carried
   by a spell (not an item's) works at its slot level: `ModifySpellProjectile` sets its `SpellLevel` to the spell's
@@ -698,6 +710,11 @@ of its own):
   client leaves at 0, instead of its `sessionSeat`) and the status line was cut short; both fixed.
 - Free preparation applies to memorising books only: with `CLASS_BOOKTYPES` a class whose `5eclass.2da` `BOOKTYPE`
   is 2 or 3 has a spontaneous book (its known spells are its prepared ones, chosen at level up) and is left alone.
+  The mod's table keeps the Wizard, Cleric, Druid, Paladin and Ranger memorising (`*`) and only the Bard (and the
+  Sorcerer, Warlock through clskills.2da) spontaneous. A new spell level's slots after a level-up start with
+  nothing prepared (the level window shows the known spells to prepare).
+- `DISPEL` marks a spell's own resource: its subspells and copies (a shapechange form's spell, a sequencer's
+  stored spell) keep the file's flags.
 - Per-class levels: the action bar follows the first class (a fighter who takes wizard levels
   has no cast button unless the bar is customised); 5e's limited multiclass armour and weapon
   proficiencies aren't modelled (usability is that of any class taken);

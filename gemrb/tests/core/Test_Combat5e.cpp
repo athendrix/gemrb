@@ -543,6 +543,14 @@ TEST_F(Combat5eTest, UpcastCommandCastsAPreparedSpellFromAHigherSlot)
 	cmd.text = "sneak";
 	EXPECT_FALSE(CheckPeerCommand(*game, cmd, &reason));
 	EXPECT_EQ(reason, "the spell is not prepared at that level");
+	// a spell with a row that doesn't grow with its slot (every player spell has a row: DISPEL)
+	rules.spells[ResRef("dull")].dispel = true;
+	cmd.text = "dull";
+	EXPECT_FALSE(CheckPeerCommand(*game, cmd, &reason));
+	EXPECT_EQ(reason, "a spell that doesn't grow with its slot");
+	cmd.text = "nothing";
+	EXPECT_FALSE(CheckPeerCommand(*game, cmd, &reason));
+	EXPECT_EQ(reason, "not a spell of 5espells.2da");
 	cmd.text = "detect";
 	cmd.ints[1] = 9;
 	EXPECT_FALSE(CheckPeerCommand(*game, cmd, &reason)) << "a slot level the caster doesn't have";
@@ -1271,6 +1279,20 @@ TEST_F(Combat5eTest, FreePreparationHotlistAndSlotPool)
 	pc->InParty = 1;
 	ASSERT_TRUE(book.FreePrepared(wizard));
 	EXPECT_FALSE(book.FreePrepared(IE_SPELL_TYPE_INNATE));
+	// a book without slots isn't a caster's (a wizard's priest book holding a feat's Bless): it memorises as before
+	std::vector<std::pair<ieWord, ieWord>> priestSlots;
+	for (unsigned int level = 0; level < book.GetSpellLevelCount(IE_SPELL_TYPE_PRIEST); ++level) {
+		CRESpellMemorization* sm = book.GetSpellMemorization(IE_SPELL_TYPE_PRIEST, level);
+		priestSlots.emplace_back(sm->SlotCount, sm->SlotCountWithBonus);
+		sm->SlotCount = 0;
+		sm->SlotCountWithBonus = 0;
+	}
+	EXPECT_FALSE(book.FreePrepared(IE_SPELL_TYPE_PRIEST)) << "no slots";
+	for (unsigned int level = 0; level < priestSlots.size(); ++level) {
+		CRESpellMemorization* sm = book.GetSpellMemorization(IE_SPELL_TYPE_PRIEST, level);
+		sm->SlotCount = priestSlots[level].first;
+		sm->SlotCountWithBonus = priestSlots[level].second;
+	}
 	EXPECT_EQ(book.ReadyCharges(wizard, 0), 2) << "the slots are a pool: nothing prepared, all ready";
 	EXPECT_EQ(book.SlotTotal(wizard, 0), 2);
 
@@ -1339,6 +1361,74 @@ TEST_F(Combat5eTest, FreePreparationHotlistAndSlotPool)
 	EXPECT_FALSE(book.FreePrepared(wizard));
 	EXPECT_FALSE(book.CanPrepare(wizard, 0, sneak, &why));
 	pc->InParty = 0;
+	pc->combat5e = ActorCombat5e();
+}
+
+// an old save of a caster that was spontaneous then (the mod's 5eclass.2da made wizards and priests spontaneous before
+// free preparation): its pages hold every known spell once per slot, spent alike (CreateSorcererMemory)
+TEST_F(Combat5eTest, FreePreparationTakesOverASpontaneousPageAndFillsANewHotlist)
+{
+	FifthEditionRules& rules = SwitchOn();
+	rules.upcasting = true;
+	rules.freePreparation = true;
+	rules.spells[ResRef("gone")].removed = true;
+	Spellbook& book = pc->spellbook;
+	constexpr int priest = IE_SPELL_TYPE_PRIEST;
+	book.SetMemorizableSpellsCount(2, priest, 0, false);
+	const std::vector<ResRef> names = { ResRef("detect"), ResRef("sneak"), ResRef("dummy") };
+	CRESpellMemorization* sm = book.GetSpellMemorization(priest, 0);
+	for (const ResRef& name : names) {
+		auto known = MakeHolder<CREKnownSpell>();
+		known->SpellResRef = name;
+		known->Level = 0;
+		known->Type = priest;
+		sm->knownSpells.push_back(known);
+		// twice each, one of the two spent: one slot of the two
+		for (int i = 0; i < 2; ++i) {
+			auto memorized = MakeHolder<CREMemorizedSpell>();
+			memorized->SpellResRef = name;
+			memorized->Flags = i == 0 ? 0 : 1;
+			sm->memorizedSpells.push_back(memorized);
+		}
+	}
+	pc->InParty = 1;
+	ASSERT_TRUE(book.FreePrepared(priest));
+	EXPECT_TRUE(book.NormalizeFreePrepared());
+	ASSERT_EQ(book.GetMemorizedSpellsCount(priest, 0, false), 2u) << "the first spells, as many as the slots";
+	EXPECT_EQ(sm->memorizedSpells[0]->SpellResRef, names[0]);
+	EXPECT_EQ(sm->memorizedSpells[1]->SpellResRef, names[1]);
+	EXPECT_EQ(book.SpentSlots(priest, 0), 1) << "one slot was spent, not one per spell";
+	EXPECT_EQ(book.ReadyCharges(priest, 0), 1);
+	EXPECT_EQ(book.GetKnownSpellsCount(priest, 0), 3u) << "every known spell stays in the book";
+	EXPECT_FALSE(book.NormalizeFreePrepared()) << "once";
+
+	// a book memorising past its slots without that layout (a slot bonus gone) is left as it is
+	book.ChargeAllSpells();
+	sm->memorizedSpells.clear();
+	for (const ResRef& name : names) {
+		auto memorized = MakeHolder<CREMemorizedSpell>();
+		memorized->SpellResRef = name;
+		memorized->Flags = 1;
+		sm->memorizedSpells.push_back(memorized);
+	}
+	EXPECT_FALSE(book.NormalizeFreePrepared());
+	EXPECT_EQ(book.GetMemorizedSpellsCount(priest, 0, false), 3u);
+
+	// a new character's hotlist: the free places take the book's first spells, removed ones left out
+	sm->memorizedSpells.clear();
+	sm->knownSpells.erase(sm->knownSpells.begin());
+	auto gone = MakeHolder<CREKnownSpell>();
+	gone->SpellResRef = ResRef("gone");
+	gone->Level = 0;
+	gone->Type = priest;
+	sm->knownSpells.insert(sm->knownSpells.begin(), gone);
+	ASSERT_TRUE(book.Prepare(priest, 0, names[2]));
+	EXPECT_EQ(book.FillHotlist(priest), 1);
+	ASSERT_EQ(book.GetMemorizedSpellsCount(priest, 0, false), 2u);
+	EXPECT_EQ(sm->memorizedSpells[1]->SpellResRef, names[1]) << "the first preparable spell not on the list";
+	EXPECT_EQ(book.FillHotlist(priest), 0) << "full";
+	pc->InParty = 0;
+	EXPECT_EQ(book.FillHotlist(priest), 0) << "not a party member: no free preparation";
 	pc->combat5e = ActorCombat5e();
 }
 
