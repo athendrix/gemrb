@@ -25,6 +25,7 @@
 #include "Scriptable/Container.h"
 
 #include <algorithm>
+#include <cctype>
 
 namespace GemRB {
 
@@ -200,7 +201,11 @@ namespace Features5e {
 			}
 		};
 		const auto& name = actor.GetScriptName();
-		if (name.length()) {
+		// "None" is the games' placeholder for no scripting name (created characters can carry it), so two
+		// such wizards would share a tag: treat it like an empty name
+		const bool placeholder = name.length() == 4 && std::tolower(uint8_t(name.c_str()[0])) == 'n' && std::tolower(uint8_t(name.c_str()[1])) == 'o' &&
+			std::tolower(uint8_t(name.c_str()[2])) == 'n' && std::tolower(uint8_t(name.c_str()[3])) == 'e';
+		if (name.length() && !placeholder) {
 			for (size_t i = 0; i < name.length(); ++i) add(uint32_t(uint8_t(name.c_str()[i])));
 		} else {
 			for (char16_t unit : actor.GetShortName()) add(uint32_t(unit));
