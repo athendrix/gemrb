@@ -412,6 +412,8 @@ struct GEM_EXPORT FifthEditionRules {
 	const ChoiceOption* GetChoice(const ResRef& option) const;
 	const ChoiceGroup* GetChoiceGroup(const std::string& group) const;
 	std::vector<Stone> stones;
+	/** Whether item is the item of a stone row (5estone.2da): its charge counters hold its maker's tag, so they are kept as they are. */
+	bool IsStoneItem(const ResRef& item) const;
 	std::map<std::string, int> namedStates; // the STATE_ rows of 5erules.2da (names without the prefix)
 	/** Whether the actor is in the spell state of a STATE_ row (false without the row). */
 	bool HasNamedState(const Actor& actor, const std::string& name) const;

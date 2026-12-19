@@ -41,7 +41,7 @@ namespace CommandDetail {
 
 	// CommandItems.cpp; each returns the verb's result value, applied is set when it did something
 	int ApplyPickUpItem(Game& game, const Command& cmd, bool& applied);
-	int ApplyDropItem(Game& game, const Command& cmd, bool& applied);
+	GEM_EXPORT int ApplyDropItem(Game& game, const Command& cmd, bool& applied);
 	int ApplyContainerItem(Game& game, const Command& cmd, bool& applied);
 	int ApplyStoreItem(Game& game, const Command& cmd, bool& applied);
 	int PredictItemCommand(const Game& game, const Command& cmd);
@@ -88,9 +88,15 @@ namespace CommandDetail {
 	 * Whether cmd.seat commands every actor cmd names (CommandQueue::seatOwnership): party members
 	 * assigned to it (Game::SeatOf), charmed creatures and summons; a DropItem's giver, both of
 	 * SwapPCs' slots, a batch's parts alike. AssignSeat names other seats' party members: exempt; with
-	 * SeatPermission::OthersInventory the item verbs (PickUpItem, DropItem, ContainerItem) may name any party member.
+	 * SeatPermission::OthersInventory the item verbs (PickUpItem, DropItem, ContainerItem) may name any party member. Without it a DropItem may still name
+	 * another seat's member as the receiver (giving), if it displaces nothing there.
 	 */
 	GEM_EXPORT bool CheckSeatOwnership(const Game& game, const Command& cmd, std::string* reason);
+	/**
+	 * Whether DropItem cmd would displace an item of another seat's party member id (an occupied explicit slot that
+	 * does not stack): a swap pulls the item out of their inventory, which a mere giver may not do.
+	 */
+	GEM_EXPORT bool DropWouldDisplace(const Game& game, const Command& cmd, ieDword id);
 	/** SetPermissions' arguments: a player seat in range (not the host's) and known SeatPermission bits. */
 	GEM_EXPORT bool CheckSetPermissions(const Game& game, const Command& cmd, std::string* reason);
 	bool ApplySetPermissions(Game& game, const Command& cmd);

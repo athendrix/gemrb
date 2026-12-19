@@ -38,6 +38,7 @@
 #include "ProjectileServer.h"
 #include "RNG.h"
 #include "ResourceSource.h"
+#include "Rules5e.h"
 #include "SaveGameIterator.h"
 #include "SaveGameMgr.h"
 #include "ScriptedAnimation.h"
@@ -3599,7 +3600,8 @@ void Interface::SanitizeItem(CREItem* item) const
 		if (item->Usages[0] == 0) {
 			item->Usages[0] = 1;
 		}
-	} else {
+	} else if (!FifthEditionRules::Active().IsStoneItem(item->ItemResRef)) {
+		// (a Transmuter's Stone keeps its maker's tag in its charge counters)
 		SanitizeCharges(item, itm);
 	}
 

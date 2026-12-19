@@ -606,7 +606,7 @@ The host is an ordinary player in play; its extra powers are session management:
 | 3 `ViewSheets` | view other players' character sheets | on | the client only (below) |
 | 4 `Pause` | pause and unpause | on | `Pause` |
 | 5 `LevelUp` | level up and change its own characters | on | `LevelUp`, `TakeClassLevel`, `ChooseFeature5e`, `SetStat`, `PlayerSetting` (the level-up, class feature, record and customisation screens) |
-| 6 `OthersInventory` | manage other players' inventories | off | lets `PickUpItem`, `DropItem` and `ContainerItem` name the party members of other seats (§10a's ownership check otherwise refuses them) |
+| 6 `OthersInventory` | manage other players' inventories | off | lets `PickUpItem`, `DropItem` and `ContainerItem` name the party members of other seats (§10a's ownership check otherwise refuses them); without it a seat may still *give*: a `DropItem` of what it holds into another seat's party member is allowed, as long as it displaces nothing there (an occupied slot that does not stack is refused at the intake and again when it applies), while taking items out, or rearranging, stays refused |
 
 - `SetPermissions` (verb 62): seat `ints[0]` (1–15) gets the bits `ints[1]` (0–127); no actors, target, text,
   resref, flags, point or further numbers. Only the host seat sends it (`CheckPeerCommand()` refuses it from any

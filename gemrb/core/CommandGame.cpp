@@ -205,19 +205,42 @@ namespace CommandDetail {
 		}
 	}
 
+	bool DropWouldDisplace(const Game& game, const Command& cmd, ieDword id)
+	{
+		const Actor* actor = game.GetActorByGlobalID(id);
+		if (!actor || !actor->InParty || game.SeatOf(actor) == cmd.seat) return false;
+		const int slot = cmd.ints[0];
+		if (slot < 0 || size_t(slot) > core->GetInventorySize()) return false;
+		const CREItem* there = actor->inventory.GetSlotItem(core->QuerySlot(unsigned(slot)));
+		if (!there) return false;
+		// the same item stacks on it; anything else would be swapped out
+		const CREItem* held = game.GetHeldItem(cmd.seat);
+		return !held || held->ItemResRef != there->ItemResRef;
+	}
+
 	bool CheckSeatOwnership(const Game& game, const Command& cmd, std::string* reason)
 	{
 		// the host hands party members over; whom it names are not commanded by it
 		if (cmd.verb == CommandVerb::AssignSeat) return true;
 		// with SeatPermission::OthersInventory a seat moves the items of every party member
 		const bool others = InventoryVerb(cmd.verb) && game.SeatMay(cmd.seat, SeatPermission::OthersInventory);
+		// without it a seat may still GIVE: put what it holds into another seat's party member (nothing is taken
+		// out of it, or displaced: ApplyDropItem refuses a swap too)
+		const bool give = cmd.verb == CommandVerb::DropItem && !others;
 		for (ieDword id : cmd.actors) {
-			if (!SeatCommands(game, id, cmd.seat, reason, others)) return false;
+			if (!SeatCommands(game, id, cmd.seat, reason, others || give)) return false;
+			if (give && DropWouldDisplace(game, cmd, id)) {
+				if (reason) *reason = fmt::format("actor {} belongs to another seat: the item would swap with theirs", id);
+				return false;
+			}
 		}
 		switch (cmd.verb) {
 			case CommandVerb::DropItem:
-				// the party member handing the item over
-				if (cmd.target && !SeatCommands(game, cmd.target, cmd.seat, reason, others)) return false;
+				// the party member handing the item over (the receiver itself, for the inventory window of another seat's member)
+				if (cmd.target && !(give && !cmd.actors.empty() && cmd.target == cmd.actors[0]) &&
+				    !SeatCommands(game, cmd.target, cmd.seat, reason, others)) {
+					return false;
+				}
 				break;
 			case CommandVerb::SwapPCs:
 				for (size_t i = 0; i < 2; ++i) {

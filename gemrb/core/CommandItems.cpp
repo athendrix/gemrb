@@ -513,6 +513,12 @@ namespace CommandDetail {
 			actor->ReinitQuickSlots();
 		} else if (slot >= 0) {
 			//couldn't place item there, try swapping (only if slot is explicit)
+			//a seat without the inventory permission only gives: it does not pull the other seat's item out
+			if (game.GetCommandQueue().seatOwnership && actor->InParty && game.SeatOf(actor) != cmd.seat &&
+			    !game.SeatMay(cmd.seat, SeatPermission::OthersInventory)) {
+				Feedback(game, cmd, HCStrings::InventoryFull);
+				return ASI_FAILED;
+			}
 			//swapping won't cure this
 			HCStrings msg = actor->inventory.WhyCantEquip(slot, held->Flags & IE_INV_ITEM_TWOHANDED, ranged);
 			if (msg != HCStrings::count) {

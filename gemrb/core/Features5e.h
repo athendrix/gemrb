@@ -22,6 +22,7 @@
 namespace GemRB {
 
 class Actor;
+class CREItem;
 class EffectQueue;
 class Projectile;
 struct WeaponInfo;
@@ -106,15 +107,21 @@ namespace Features5e {
 
 	// --- the Transmuter's Stone (5estone.2da; 5espells.2da STONE) ---
 
+	/** The tag a stone carries for its maker: a hash of the actor's scripting name (short name without one), never 0. */
+	GEM_EXPORT uint32_t StoneMaker(const Actor& actor);
+	/** The maker tag in a stone item's charge counters (Usages[1], Usages[2]); 0 for a stone made before the tags. */
+	GEM_EXPORT uint32_t StoneTag(const CREItem& item);
+	/** Whether the stone is the maker's: its tag is, or it has none. */
+	GEM_EXPORT bool StoneIsMakers(const CREItem& item, uint32_t maker);
 	/** The stone the actor's chosen form and benefit make, or nullptr. */
 	GEM_EXPORT const FifthEditionRules::Stone* StoneOf(const Actor& actor);
 	/** Whether the actor's stone exists in the party (an inventory, a seat's hand). */
 	GEM_EXPORT bool StoneCarried(const Actor& actor);
-	/** Creates the actor's stone in its inventory (or at its feet) unless the party has it already; whether it did. */
+	/** Creates the actor's stone (tagged with StoneMaker) in its inventory (or at its feet) unless the party has the actor's already; whether it did. */
 	GEM_EXPORT bool MakeStone(Actor& actor);
-	/** Destroys the actor's stone wherever it is and takes its form and benefit back, to be chosen again. */
+	/** Destroys the actor's own stone wherever it is (another wizard's of the same form and benefit stays) and takes its form and benefit back, to be chosen again. */
 	GEM_EXPORT void ForgetStone(Actor& actor);
-	/** Destroys every copy of item: party inventories, the seats' hands, the loaded areas' creatures and containers. */
+	/** Destroys every copy of item made by owner (StoneIsMakers): party inventories, the seats' hands, the loaded areas' creatures and containers. */
 	GEM_EXPORT int DestroyItems(const Actor& owner, const ResRef& item);
 
 	// --- feats and weapon mastery (5efeats.2da, 5emastry.2da, 5emprops.2da; STATE_ rows of 5erules.2da) ---

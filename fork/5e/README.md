@@ -463,7 +463,15 @@ are unchanged.
   is (`DestroyItems`: party inventories, the seats' hands, creatures and containers of the loaded
   areas) and removes the form and benefit options' effects, so they are chosen again; `STONE USE`: the
   spell can be cast only while the party carries the stone (`CanPay`) and destroys it. The stone is
-  told apart by its resref: two transmuters with the same form and benefit share one.
+  told apart by its resref and its maker: each stone is tagged in its charge counters (`Usages[1]`,
+  `Usages[2]`: a 32-bit FNV-1a hash of the wizard's scripting name, of its short name without one:
+  `Features5e::StoneMaker`, never 0) when it is made, so two transmuters with the same form and benefit
+  each have their own and remaking, using up or looking for the stone only touches the wizard's own
+  (`StoneIsMakers`; an untagged stone of an older save is anyone's). Anyone may wear or carry any stone.
+  The tag is a function of the character alone, so it is the same on every machine; the counters are
+  saved with the creature, kept by equipping and by giving (the same `CREItem`), hashed and in the
+  sidecar's `HAND` chunk, and `Interface::SanitizeItem` leaves the counters of a stone row's item alone
+  (`FifthEditionRules::IsStoneItem`).
 - State: pending metamagic and pools used are simulation state (hashed only when set; saved in the
   `C5EF` chunk; sent in the client's actor details). A long rest (8 hours) refills every pool.
 

@@ -18,6 +18,7 @@
 
 #include "Store.h"
 
+#include <functional>
 #include <vector>
 
 namespace GemRB {
@@ -251,7 +252,10 @@ public:
 	/** flags: see ieCREItemFlagBits */
 	/** count == ~0 means to destroy all */
 	/** returns the number of destroyed items */
-	unsigned int DestroyItem(const ResRef& resref, ieDword flags, ieDword count);
+	/** only: if given, just the items it accepts (a Transmuter's Stone of one maker) */
+	unsigned int DestroyItem(const ResRef& resref, ieDword flags, ieDword count, const std::function<bool(const CREItem&)>& only = nullptr);
+	/** Whether an item of resref that accepts holds in a slot. */
+	bool HasItemWhere(const ResRef& resref, const std::function<bool(const CREItem&)>& accepts) const;
 	void SetSlotItem(CREItem* item, unsigned int slot);
 	int GetWeight() const { return Weight; }
 

@@ -23,6 +23,8 @@
 #include "Scriptable/Actor.h"
 #include "fmt/ranges.h"
 
+#include <algorithm>
+
 namespace GemRB {
 
 static int SLOT_HEAD = -1;
@@ -293,6 +295,13 @@ int Inventory::CountItems(const ResRef& resRef, bool stacks, bool checkBags) con
 /** this function can look for stolen, equipped, identified, destructible
 		etc, items. You just have to specify the flags in the bitmask
 		specifying 1 in a bit signifies a requirement */
+bool Inventory::HasItemWhere(const ResRef& resref, const std::function<bool(const CREItem&)>& accepts) const
+{
+	return std::any_of(Slots.begin(), Slots.end(), [&](const CREItem* item) {
+		return item && item->ItemResRef == resref && accepts(*item);
+	});
+}
+
 bool Inventory::HasItem(const ResRef& resref, ieDword creFlags, ieDword flags, int negate) const
 {
 	size_t slot = Slots.size();
@@ -474,7 +483,7 @@ void Inventory::KillSlot(size_t index)
 this function can look for stolen, equipped, identified, destructible
 etc, items. You just have to specify the flags in the bitmask
 specifying 1 in a bit signifies a requirement */
-unsigned int Inventory::DestroyItem(const ResRef& resref, ieDword flags, ieDword count)
+unsigned int Inventory::DestroyItem(const ResRef& resref, ieDword flags, ieDword count, const std::function<bool(const CREItem&)>& only)
 {
 	unsigned int destructed = 0;
 	size_t slot = Slots.size();
@@ -494,6 +503,9 @@ unsigned int Inventory::DestroyItem(const ResRef& resref, ieDword flags, ieDword
 			continue;
 		}
 		if (!resref.IsEmpty() && item->ItemResRef != resref) {
+			continue;
+		}
+		if (only && !only(*item)) {
 			continue;
 		}
 		//we need to acknowledge that the item was destroyed

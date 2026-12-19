@@ -939,6 +939,11 @@ const FifthEditionRules* FifthEditionRules::GetRegisteredActive()
 	return activeRules;
 }
 
+bool FifthEditionRules::IsStoneItem(const ResRef& item) const
+{
+	return std::any_of(stones.begin(), stones.end(), [&item](const Stone& stone) { return stone.item == item; });
+}
+
 const FifthEditionRules::ClassRules* FifthEditionRules::GetClass(ieDword classID) const
 {
 	auto it = classes.find(classID);

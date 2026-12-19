@@ -24,6 +24,7 @@
 #include "../../core/Features5e.h"
 #include "../../core/Game.h"
 #include "../../core/GameData.h"
+#include "../../core/GameScript/GSUtils.h"
 #include "../../core/Interface.h"
 #include "../../core/InterfaceConfig.h"
 #include "../../core/Inventory.h"
@@ -1921,6 +1922,111 @@ TEST_F(Bg5eRealDataTest, TransmutersStoneIsMadeChosenAndUsedUp)
 	EXPECT_FALSE(pc->inventory.HasItem(ResRef("B5TSACN"), 0));
 	EXPECT_FALSE(Features5e::CanPay(*pc, ResRef("B5ATRLF")));
 	ForgetInnates(*pc, { "B5ATMKS", "B5ATSHP", "B5ATPAN", "B5ATRLF", "B5ATMTR" });
+}
+
+// each Transmuter's Stone belongs to its maker (a tag in its charge counters): two wizards of the same form and benefit
+// keep one each, a wizard remaking its own destroys only that one, anyone may carry it, and saves keep the tag
+TEST_F(Bg5eRealDataTest, TransmutersStonesBelongToTheirWizards)
+{
+	ASSERT_GE(game->GetPartySize(false), 2);
+	Actor* first = game->GetPC(0, false);
+	Actor* second = game->GetPC(1, false);
+	const ieVariable firstName = first->GetScriptName();
+	const ieVariable secondName = second->GetScriptName();
+	first->SetScriptName("TSTONE1");
+	second->SetScriptName("TSTONE2");
+	EXPECT_NE(Features5e::StoneMaker(*first), Features5e::StoneMaker(*second));
+	EXPECT_NE(Features5e::StoneMaker(*first), 0u);
+	{
+		const Remake one(first, MAGE, "TRANSMUTER", 14);
+		const Remake two(second, MAGE, "TRANSMUTER", 14);
+		Features5e::GrantFeatures(*first);
+		Features5e::GrantFeatures(*second);
+		std::string reason;
+		// the same ring of fire resistance for both
+		for (Actor* wizard : { first, second }) {
+			ASSERT_TRUE(Choose(*game, *wizard, "B5ATFRG", &reason)) << reason;
+			ASSERT_TRUE(Choose(*game, *wizard, "B5ATBFI", &reason)) << reason;
+		}
+		const ResRef ring("B5TSRFI");
+		auto tagOf = [&ring](const Actor& pc) {
+			for (int i = 0; i < pc.inventory.GetSlotCount(); ++i) {
+				const CREItem* item = pc.inventory.GetSlotItem(unsigned(i));
+				if (item && item->ItemResRef == ring) return Features5e::StoneTag(*item);
+			}
+			return 0u;
+		};
+		EXPECT_EQ(first->inventory.CountItems(ring, false), 1);
+		EXPECT_EQ(second->inventory.CountItems(ring, false), 1) << "the second wizard's own, though the first's exists";
+		EXPECT_EQ(tagOf(*first), Features5e::StoneMaker(*first));
+		EXPECT_EQ(tagOf(*second), Features5e::StoneMaker(*second));
+		EXPECT_TRUE(Features5e::StoneCarried(*first));
+		EXPECT_TRUE(Features5e::StoneCarried(*second));
+
+		// the tag is kept by a save and a load (the creature file) and by sanitising an item as it is loaded
+		{
+			auto writer = GetImporter<ActorMgr>(IE_CRE_CLASS_ID);
+			ASSERT_NE(writer, nullptr);
+			const char* tmp = getenv("TMPDIR");
+			const path_t dir = PathJoin(tmp && *tmp ? tmp : "/tmp", fmt::format("bg5e-stone-{}", getpid()));
+			ASSERT_TRUE(MakeDirectories(dir));
+			const path_t file = PathJoin(dir, "B5STONE.chr");
+			{
+				FileStream out;
+				ASSERT_TRUE(out.Create(dir, "B5STONE", IE_CHR_CLASS_ID));
+				ASSERT_GE(writer->PutActor(&out, first, true), 0);
+			}
+			auto reader = GetImporter<ActorMgr>(IE_CRE_CLASS_ID, FileStream::OpenFile(file));
+			ASSERT_NE(reader, nullptr);
+			Actor* loaded = reader->GetActor(0);
+			ASSERT_NE(loaded, nullptr);
+			EXPECT_EQ(tagOf(*loaded), Features5e::StoneMaker(*first)) << "a saved game keeps the tag";
+			delete loaded;
+			std::remove(file.c_str());
+			rmdir(dir.c_str());
+		}
+		CREItem sanitised;
+		ASSERT_TRUE(CreateItemCore(&sanitised, ring, 0, 0, 0));
+		sanitised.Usages[1] = 0x1234;
+		sanitised.Usages[2] = 0x5678;
+		core->SanitizeItem(&sanitised);
+		EXPECT_EQ(Features5e::StoneTag(sanitised), 0x56781234u);
+
+		// the first wizard makes its stone anew: only its own goes
+		Features5e::SpellReleased(*first, ResRef("B5ATMKS"));
+		EXPECT_EQ(first->inventory.CountItems(ring, false), 0);
+		EXPECT_EQ(second->inventory.CountItems(ring, false), 1) << "the other wizard's stone stays";
+		EXPECT_TRUE(Features5e::StoneCarried(*second));
+		EXPECT_FALSE(Features5e::StoneCarried(*first));
+		// and chosen again, it is the first's own again, whatever the second's carries
+		ASSERT_TRUE(Choose(*game, *first, "B5ATFRG", &reason)) << reason;
+		ASSERT_TRUE(Choose(*game, *first, "B5ATBFI", &reason)) << reason;
+		EXPECT_EQ(first->inventory.CountItems(ring, false), 1);
+		EXPECT_EQ(second->inventory.CountItems(ring, false), 1);
+
+		// a stone is its maker's wherever it is carried (anyone may wear it): the second wizard's, handed to the first,
+		// is the one the second's remaking destroys
+		for (int i = 0; i < second->inventory.GetSlotCount(); ++i) {
+			const CREItem* item = second->inventory.GetSlotItem(unsigned(i));
+			if (!item || item->ItemResRef != ring) continue;
+			CREItem* moved = second->inventory.RemoveItem(unsigned(i));
+			ASSERT_NE(moved, nullptr);
+			ASSERT_EQ(first->inventory.AddSlotItem(moved, SLOT_ONLYINVENTORY), ASI_SUCCESS);
+			break;
+		}
+		EXPECT_EQ(first->inventory.CountItems(ring, false), 2);
+		EXPECT_TRUE(Features5e::StoneCarried(*second)) << "carried by the other wizard";
+		Features5e::SpellReleased(*second, ResRef("B5ATMKS"));
+		EXPECT_EQ(second->inventory.CountItems(ring, false), 0);
+		EXPECT_EQ(first->inventory.CountItems(ring, false), 1) << "the first's own stays";
+		EXPECT_EQ(tagOf(*first), Features5e::StoneMaker(*first));
+		ForgetInnates(*first, { "B5ATMKS", "B5ATSHP", "B5ATPAN", "B5ATRLF", "B5ATMTR" });
+		ForgetInnates(*second, { "B5ATMKS", "B5ATSHP", "B5ATPAN", "B5ATRLF", "B5ATMTR" });
+		Features5e::ForgetStone(*first);
+		Features5e::ForgetStone(*second);
+	}
+	first->SetScriptName(firstName);
+	second->SetScriptName(secondName);
 }
 
 TEST_F(Bg5eRealDataTest, FighterIndomitableAndArchetype)

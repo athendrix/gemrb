@@ -15,6 +15,8 @@
 #include "../../core/CommandVerbs.h"
 #include "../../core/Determinism.h"
 #include "../../core/Game.h"
+#include "../../core/GameScript/GSUtils.h"
+#include "../../core/Inventory.h"
 #include "../../core/Map.h"
 #include "../../core/SaveGameIterator.h"
 #include "../../core/Scriptable/Actor.h"
@@ -643,6 +645,87 @@ TEST_F(ValhallaServerTest, OthersInventoriesNeedThePermission)
 	EXPECT_EQ(Refusal(server, 1, Command::Action(PC(server, 0), "MoveToPoint([700.800])")), int(RejectReason::NotOwner));
 	EXPECT_EQ(Refusal(server, 0, SetPermissions(1, SeatPermission::Default)), Accepted);
 	EXPECT_EQ(Refusal(server, 1, take), int(RejectReason::NotOwner));
+}
+
+// a seat without the inventory permission may give: put what it holds into another seat's character, nothing more
+TEST_F(ValhallaServerTest, ItemsMayBeGivenWithoutTheInventoryPermission)
+{
+	Server server;
+	Start(server, TwoSeats());
+	Game* game = server.GetGame();
+	Actor* pc0 = game->GetPC(0, false);
+	Actor* pc1 = game->GetPC(1, false);
+	pc1->SetPosition(pc0->Pos + Point(40, 0), true); // close enough to hand over
+	ASSERT_FALSE(game->SeatMay(1, SeatPermission::OthersInventory));
+
+	auto make = [](const char* name) {
+		auto* item = new CREItem();
+		EXPECT_TRUE(CreateItemCore(item, ResRef(name), 1, 0, 0));
+		return item;
+	};
+	auto slotOf = [](const Actor* pc, const char* name) {
+		for (size_t i = 0; i <= core->GetInventorySize(); ++i) {
+			const CREItem* item = pc->inventory.GetSlotItem(core->QuerySlot(unsigned(i)));
+			if (item && item->ItemResRef == ResRef(name) && (core->QuerySlotType(core->QuerySlot(unsigned(i))) & SLOT_INVENTORY)) return int(i);
+		}
+		return -1;
+	};
+	auto drop = [&](const Actor* receiver, int slot) {
+		Command cmd(CommandVerb::DropItem);
+		cmd.actors.push_back(receiver->GetGlobalID());
+		cmd.ints[0] = slot;
+		cmd.target = pc1->GetGlobalID();
+		return cmd;
+	};
+
+	// seat 1 holds a ruby: giving it to the host's character (the any-backpack-slot form) is allowed and arrives
+	game->SetHeldItem(1, make("ruby"));
+	Command give = drop(pc0, -3);
+	give.seat = 1;
+	EXPECT_TRUE(CommandDetail::CheckSeatOwnership(*game, give, nullptr));
+	EXPECT_EQ(Refusal(server, 1, give), Accepted);
+	EXPECT_GE(slotOf(pc0, "ruby"), 0);
+	EXPECT_EQ(game->GetHeldItem(1), nullptr);
+
+	// taking it back out, or from the ground of the other character, stays refused
+	Command take(CommandVerb::PickUpItem);
+	take.actors.push_back(pc0->GetGlobalID());
+	take.ints[0] = slotOf(pc0, "ruby");
+	EXPECT_EQ(Refusal(server, 1, take), int(RejectReason::NotOwner));
+	EXPECT_GE(slotOf(pc0, "ruby"), 0);
+	Command container(CommandVerb::ContainerItem);
+	container.actors.push_back(pc0->GetGlobalID());
+	EXPECT_EQ(Refusal(server, 1, container), int(RejectReason::NotOwner));
+
+	// a swap into an occupied slot would pull their ruby out: refused at the intake ...
+	const int rubySlot = slotOf(pc0, "ruby");
+	game->SetHeldItem(1, make("tstbag"));
+	Command swap = drop(pc0, rubySlot);
+	swap.seat = 1;
+	std::string why;
+	EXPECT_FALSE(CommandDetail::CheckSeatOwnership(*game, swap, &why));
+	EXPECT_EQ(Refusal(server, 1, swap), int(RejectReason::NotOwner));
+	// ... and, were it let through, when it applies
+	game->SetHeldItem(1, make("tstbag"));
+	bool applied = false;
+	EXPECT_EQ(CommandDetail::ApplyDropItem(*game, [&] { Command c = swap; c.seat = 1; return c; }(), applied), ASI_FAILED);
+	EXPECT_FALSE(applied);
+	EXPECT_EQ(slotOf(pc0, "tstbag"), -1);
+	EXPECT_EQ(slotOf(pc0, "ruby"), rubySlot);
+	ASSERT_NE(game->GetHeldItem(1), nullptr);
+	EXPECT_EQ(game->GetHeldItem(1)->ItemResRef, ResRef("tstbag"));
+
+	// with the permission the swap is the old behaviour
+	EXPECT_EQ(Refusal(server, 0, SetPermissions(1, SeatPermission::Default | SeatPermission::OthersInventory)), Accepted);
+	EXPECT_TRUE(CommandDetail::CheckSeatOwnership(*game, swap, nullptr));
+	EXPECT_EQ(Refusal(server, 1, take), Accepted);
+
+	// the host is not restricted by any of it: it may swap into a seat's character at once
+	EXPECT_EQ(Refusal(server, 0, SetPermissions(1, SeatPermission::Default)), Accepted);
+	Command hostSwap = drop(pc1, 0);
+	hostSwap.seat = 0;
+	hostSwap.target = pc0->GetGlobalID();
+	EXPECT_TRUE(CommandDetail::CheckSeatOwnership(*game, hostSwap, nullptr));
 }
 
 TEST_F(ValhallaServerTest, ARevokedPermissionAppliesBeforeTheSeatsCommands)

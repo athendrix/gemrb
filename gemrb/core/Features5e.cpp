@@ -188,19 +188,53 @@ namespace Features5e {
 		return nullptr;
 	}
 
+	uint32_t StoneMaker(const Actor& actor)
+	{
+		// FNV-1a over the scripting name (the key the simulation sidecar names actors by), for a character without
+		// one (a created player character) over its short name: a function of the character alone, the same on every
+		// machine and after a save and a load
+		uint32_t hash = 2166136261u;
+		auto add = [&hash](uint32_t unit) {
+			for (int i = 0; i < 4; ++i) {
+				hash = (hash ^ ((unit >> (8 * i)) & 0xff)) * 16777619u;
+			}
+		};
+		const auto& name = actor.GetScriptName();
+		if (name.length()) {
+			for (size_t i = 0; i < name.length(); ++i) add(uint32_t(uint8_t(name.c_str()[i])));
+		} else {
+			for (char16_t unit : actor.GetShortName()) add(uint32_t(unit));
+		}
+		return hash ? hash : 1;
+	}
+
+	uint32_t StoneTag(const CREItem& item)
+	{
+		return uint32_t(item.Usages[1]) | (uint32_t(item.Usages[2]) << 16);
+	}
+
+	bool StoneIsMakers(const CREItem& item, uint32_t maker)
+	{
+		const uint32_t tag = StoneTag(item);
+		// a stone from before the tags (a saved game's) is anyone's
+		return tag == 0 || tag == maker;
+	}
+
 	namespace {
-		// the inventories that can hold an item the party has: party members (and the actor itself), the seats' hands
+		// the inventories that can hold the actor's stone: party members (and the actor itself), the seats' hands
 		bool PartyCarries(const Actor& actor, const ResRef& item)
 		{
-			if (actor.inventory.HasItem(item, 0)) return true;
+			const uint32_t maker = StoneMaker(actor);
+			auto mine = [maker](const CREItem& stone) { return StoneIsMakers(stone, maker); };
+			if (actor.inventory.HasItemWhere(item, mine)) return true;
 			const Game* game = core->GetGame();
 			if (!game) return false;
 			for (int i = 0; i < game->GetPartySize(false); ++i) {
 				const Actor* pc = game->GetPC(size_t(i), false);
-				if (pc && pc->inventory.HasItem(item, 0)) return true;
+				if (pc && pc->inventory.HasItemWhere(item, mine)) return true;
 			}
 			for (const auto& held : game->GetHeldItems()) {
-				if (held.second && held.second->ItemResRef == item) return true;
+				if (held.second && held.second->ItemResRef == item && mine(*held.second)) return true;
 			}
 			return false;
 		}
@@ -216,8 +250,11 @@ namespace Features5e {
 	{
 		int destroyed = 0;
 		Game* game = core->GetGame();
-		auto fromInventory = [&destroyed, &item](Inventory& inventory) {
-			destroyed += int(inventory.DestroyItem(item, 0, ieDword(~0u)));
+		// only the owner's stones: another wizard's of the same form and benefit stays
+		const uint32_t maker = StoneMaker(owner);
+		const auto mine = [maker](const CREItem& stone) { return StoneIsMakers(stone, maker); };
+		auto fromInventory = [&destroyed, &item, &mine](Inventory& inventory) {
+			destroyed += int(inventory.DestroyItem(item, 0, ieDword(~0u), mine));
 		};
 		if (game) {
 			for (int i = 0; i < game->GetPartySize(false); ++i) {
@@ -227,7 +264,7 @@ namespace Features5e {
 			// whatever a seat holds in its hand
 			std::vector<uint8_t> hands;
 			for (const auto& held : game->GetHeldItems()) {
-				if (held.second && held.second->ItemResRef == item) hands.push_back(held.first);
+				if (held.second && held.second->ItemResRef == item && mine(*held.second)) hands.push_back(held.first);
 			}
 			for (uint8_t seat : hands) {
 				delete game->GetHeldItem(seat);
@@ -271,7 +308,9 @@ namespace Features5e {
 	{
 		const auto* stone = StoneOf(actor);
 		if (!stone || PartyCarries(actor, stone->item)) return false;
-		actor.inventory.AddSlotItemRes(stone->item, SLOT_ONLYINVENTORY, 0, 0, 0);
+		// the maker's tag in the charge counters (kept through saves, equipping and giving)
+		const uint32_t maker = StoneMaker(actor);
+		actor.inventory.AddSlotItemRes(stone->item, SLOT_ONLYINVENTORY, 0, int(maker & 0xffff), int(maker >> 16));
 		return true;
 	}
 
