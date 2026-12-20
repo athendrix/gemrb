@@ -61,6 +61,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdlib>
+#include <dirent.h>
 #include <gtest/gtest.h>
 #include <random>
 #include <set>
@@ -600,6 +601,26 @@ public:
 		return exporter->PutActor(&stream, &actor, true) >= 0;
 	}
 
+	/** A folder of symbolic links to the game folder's entries: the engine writes beside the game (GemRB.log, and
+	 * gemrb_path.txt for WeiDU), so given this folder it writes into the test's own and the install stays untouched.
+	 * Those two files of an earlier run are not linked (the engine would write through the link). */
+	static bool LinkGame(const path_t& game, const path_t& to)
+	{
+		if (!MakeDirectories(to)) return false;
+		DIR* dir = opendir(game.c_str());
+		if (!dir) return false;
+		bool ok = true;
+		while (const dirent* entry = readdir(dir)) {
+			std::string name = entry->d_name;
+			std::string lower = name;
+			std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) { return char(tolower(c)); });
+			if (name == "." || name == ".." || lower == "gemrb.log" || lower == "gemrb_path.txt") continue;
+			if (symlink(PathJoin(game, name).c_str(), PathJoin(to, name).c_str()) != 0) ok = false;
+		}
+		closedir(dir);
+		return ok;
+	}
+
 	/** GemRB keeps values from the game's data in statics (one game per process), so a real game's
 	 * engine changes the demo tests after it: these tests run only when the filter picks them. */
 	/** to, as a path relative to from (both absolute; no symbolic links resolved). */
@@ -646,15 +667,18 @@ public:
 		setlocale(LC_ALL, "C.utf8");
 		InterfaceConfig settings = LoadFromCFG("../../tester.cfg");
 		settings.Set("GameType", gameType);
-		settings.Set("GamePath", game);
 		settings.Set("GameLanguagePath", "lang/en_US");
 		SaveRoot() = PathJoin(path_t(testing::TempDir()), fmt::format("gemrb-session-newgame-{}", getpid()));
 		if (!MakeDirectories(PathJoin(SaveRoot(), "cache"))) return;
+		// the game through links in the test's folder: the engine's own files land there, not in the install
+		const path_t linked = PathJoin(SaveRoot(), "game");
+		if (!LinkGame(path_t(game), linked)) return;
+		settings.Set("GamePath", linked);
 		settings.Set("CachePath", PathJoin(SaveRoot(), "cache"));
 		settings.Set("SavePath", SaveRoot());
 		// the characters folder to import from: a folder of the test's, as the game folder sees it
 		if (!MakeDirectories(CharactersDir())) return;
-		const std::string relative = RelativePath(CharactersDir(), game);
+		const std::string relative = RelativePath(CharactersDir(), linked);
 		if (relative.empty()) return;
 		settings.Set("GameCharactersPath", relative);
 		if (const char* mod = std::getenv("GEMRB_TEST_MODPATH")) settings.Set("ModPath", mod); // the 5e rules' tables
@@ -2249,30 +2273,27 @@ TEST_F(Eet5eRealDataTest, CampaignsFollowOneAnotherUnderTheMod)
 	}
 	EXPECT_EQ(hashes[0], hashes[1]);
 }
-// The Moonblade (component 110, docs/xan-moonblade.md) with Kulyok's Xan installed: a created "Xander" begins BG1
-// holding the one blade; Kulyok's Xan (O#Xan09, his own Moonblade O#XANMB) joins without one while a party Xan holds
-// it; handed to someone who is not a Xan, the party keeps it (a new creation goes); handed to Kulyok's Xan, the bond
-// moves to him, and when he leaves Xander takes it up; Kulyok's line @1600 tells of the bond; it stays through the
-// move to SoA (Irenicus's dungeon takes the party's gear). Kulyok's creature files are converted as companions are.
-// Two replicas end alike.
+// The Moonblade (component 110, docs/xan-moonblade.md) with the mod's own Xan of SoA and ToB (component 130): a created
+// "Xander" begins BG1 holding the one blade; companion Xan (B5XSOA, a copy of BG1's XAN6 holding his own Moonblade)
+// comes without one while a party Xan holds it; handed to someone who is not a Xan, the party keeps it (a new creation
+// goes); handed to companion Xan, the bond moves to him, and when he leaves Xander takes it up; it stays through the
+// move to SoA (Irenicus's dungeon takes the party's gear). His creature file is converted as companions are (its
+// bond line is XanInShadowsOfAmn's). Two replicas end alike.
 TEST_F(Eet5eRealDataTest, XanBeginsWithTheMoonblade)
 {
-	if (!gamedata->Exists("O#XAN09", IE_CRE_CLASS_ID, true)) {
-		GTEST_SKIP() << "Kulyok's Xan NPC mod is not installed (reinstall-eet.sh with XAN=1)";
+	if (!gamedata->Exists("B5XSOA", IE_CRE_CLASS_ID, true)) {
+		GTEST_SKIP() << "the mod's component 130 (Xan in SoA and ToB) is not installed";
 	}
-	// Xan's creature files: 5e companions (component 30): BG1's at level 2 and Kulyok's at 9 (now 8), THAC0 from the
-	// proficiency bonus, the flat saves; the files' HP are the d6's (the engine takes CON 7's -2 a level off: Kulyok's
-	// shows 18, his ToB self 34; CompanionsHaveTheir5eHitPoints plays them)
+	// Xan's creature files: 5e companions (component 30): BG1's at level 2 and the SoA Xan (BG1's XAN6) at 6 (his XP
+	// rises when he joins), THAC0 from the proficiency bonus, the flat saves; the files' HP are the d6's (the engine
+	// takes CON 7's -2 a level off: 14 in play; CompanionsHaveTheir5eHitPoints plays them)
 	const Numbers bg1 = Creature("XAN_");
 	EXPECT_EQ(bg1[2], 18);
 	EXPECT_EQ(bg1[7], 14);
-	const Numbers soa = Creature("O#XAN09");
-	EXPECT_EQ(soa[0], 34);
+	const Numbers soa = Creature("B5XSOA");
+	EXPECT_EQ(soa[0], 26);
 	EXPECT_EQ(soa[2], 17);
 	EXPECT_EQ(soa[7], 14);
-	const Numbers tob = Creature("O#XAN25");
-	EXPECT_EQ(tob[0], 66);
-	EXPECT_EQ(tob[7], 14);
 
 	const ResRef blade("SW1H13");
 	auto genuine = [&blade](const Actor* actor) {
@@ -2292,7 +2313,6 @@ TEST_F(Eet5eRealDataTest, XanBeginsWithTheMoonblade)
 		ASSERT_NE(game, nullptr);
 		const auto* row = FifthEditionRules::Active().GetUnique(blade);
 		ASSERT_NE(row, nullptr) << "5eunique.2da (component 110)";
-		EXPECT_TRUE(row->Matches(ResRef("O#XANMB")));
 		Run(server, 30);
 		Actor* xander = game->FindPC(1);
 		Actor* cousin = game->FindPC(2);
@@ -2308,22 +2328,26 @@ TEST_F(Eet5eRealDataTest, XanBeginsWithTheMoonblade)
 		// the rune of level 1
 		EXPECT_TRUE(xander->spellbook.KnowSpell(ResRef("B5MBLITE"), IE_SPELL_TYPE_INNATE));
 
-		// Kulyok's Xan comes with his own: it goes, a party Xan holds the one
+		// companion Xan comes with his own: it goes, a party Xan holds the one (his SoA scripts and dialogue left
+		// out: he is only the blade's here)
 		Map* map = game->GetCurrentArea();
 		ASSERT_NE(map, nullptr);
-		Actor* xan = gamedata->GetCreature(ResRef("O#XAN09"));
+		Actor* xan = gamedata->GetCreature(ResRef("B5XSOA"));
 		ASSERT_NE(xan, nullptr);
+		for (int i = 0; i < MAX_SCRIPTS; ++i) {
+			xan->SetScript(ResRef(), i);
+		}
+		xan->SetDialog(ResRef());
 		map->AddActor(xan, true);
 		xan->SetPosition(xander->Pos + Point(30, 0), true);
-		ASSERT_EQ(copies(xan, ResRef("O#XANMB")), 1);
+		ASSERT_EQ(copies(xan, blade), 1);
 		Run(server, 2);
-		EXPECT_EQ(copies(xan, ResRef("O#XANMB")), 0) << "companion Xan joins without one";
-		EXPECT_EQ(copies(xan, blade), 0);
+		EXPECT_EQ(copies(xan, blade), 0) << "companion Xan joins without one";
 		EXPECT_EQ(genuine(xander), 1);
 		EXPECT_EQ(Unique5e::Generation(*game, *row), 1);
 
 		// handed to someone who is not a Xan, the party still carries it (a Xan is in the party): a new copy on
-		// Kulyok's Xan (a script, a mod) goes
+		// companion Xan (a script, a cheat) goes
 		auto hand = [&blade](Actor* from, Actor* to) {
 			for (int i = 0; i < from->inventory.GetSlotCount(); ++i) {
 				const CREItem* item = from->inventory.GetSlotItem(unsigned(i));
@@ -2336,13 +2360,13 @@ TEST_F(Eet5eRealDataTest, XanBeginsWithTheMoonblade)
 		ASSERT_TRUE(hand(xander, cousin));
 		ASSERT_EQ(genuine(cousin), 1);
 		auto* created = new CREItem();
-		ASSERT_TRUE(CreateItemCore(created, ResRef("O#XANMB"), 0, 0, 0));
+		ASSERT_TRUE(CreateItemCore(created, blade, 0, 0, 0));
 		ASSERT_EQ(xan->inventory.AddSlotItem(created, SLOT_ONLYINVENTORY), ASI_SUCCESS);
 		Run(server, 2);
 		EXPECT_EQ(genuine(cousin), 1) << "kept";
-		EXPECT_EQ(copies(xan, ResRef("O#XANMB")), 0);
+		EXPECT_EQ(copies(xan, blade), 0);
 		EXPECT_EQ(Unique5e::Generation(*game, *row), 1);
-		// Kulyok's Xan joins and is handed it (the bond moves to him); he leaves: Xander takes up the bond
+		// companion Xan joins and is handed it (the bond moves to him); he leaves: Xander takes up the bond
 		ASSERT_GE(game->JoinParty(xan, JP_JOIN), 0);
 		ASSERT_TRUE(hand(cousin, xan));
 		Run(server, 2);
@@ -2357,24 +2381,6 @@ TEST_F(Eet5eRealDataTest, XanBeginsWithTheMoonblade)
 		map->RemoveActor(xan);
 		const int npc = game->InStore(xan);
 		if (npc >= 0) game->DelNPC(unsigned(npc), true);
-
-		// Kulyok's line @1600 (O#XANJ): the bond, not the separation-death (component 110)
-		DataStream* dlg = gamedata->GetResourceStream("O#XANJ", IE_DLG_CLASS_ID);
-		ASSERT_NE(dlg, nullptr);
-		std::vector<uint8_t> bytes(dlg->Size());
-		dlg->Read(bytes.data(), bytes.size());
-		delete dlg;
-		ASSERT_GT(bytes.size(), 0x10u);
-		auto u32 = [&bytes](size_t at) { return at + 4 <= bytes.size() ? uint32_t(bytes[at]) | uint32_t(bytes[at + 1]) << 8 | uint32_t(bytes[at + 2]) << 16 | uint32_t(bytes[at + 3]) << 24 : 0u; };
-		int bond = 0;
-		int death = 0;
-		for (uint32_t state = 0; state < u32(0x08); ++state) {
-			const std::string text = MBStringFromString(core->GetString(ieStrRef(u32(u32(0x0c) + state * 16))));
-			if (text.rfind("And another thing I should tell you. A moonblade does not merely choose its wielder; it binds itself to them.", 0) == 0) ++bond;
-			if (text.find("the wielder will die") != std::string::npos) ++death;
-		}
-		EXPECT_EQ(bond, 1) << "the new line";
-		EXPECT_EQ(death, 0) << "the old one is gone";
 
 		// to SoA: it stays with its holder (Irenicus's dungeon takes the party's gear)
 		MoveTo(server, "SoA");
@@ -2603,8 +2609,8 @@ TEST_F(Eet5eRealDataTest, XanInSiegeOfDragonspear)
 	}
 }
 
-// Xan in Shadows of Amn and Throne of Bhaal (the mod's component 130, its docs/xan-soa-tob-script.md; installed only once
-// the user approves the text, so this skips until then): his files and the game's are whole (each state's text is
+// Xan in Shadows of Amn and Throne of Bhaal (the mod's component 130, its docs/xan-soa-tob-script.md; approved by the
+// user 2026-12-20 and in every EET install): his files and the game's are whole (each state's text is
 // there, every transition to another dialogue lands on a state it has; the interjections hang on Irenicus, Elhan,
 // Saemon, Yoshimo, Bodhi, Gromnir and Balthazar); his rows are in SoA's tables (PDIALOG, INTERDIA) and ToB's (25DIALOG,
 // 25BANTER); after the abduction on Waukeen's Promenade (AR0700's CutScene01 5) he waits by the Mithrest Inn, comes to
@@ -2614,7 +2620,7 @@ TEST_F(Eet5eRealDataTest, XanInSiegeOfDragonspear)
 TEST_F(Eet5eRealDataTest, XanInShadowsOfAmn)
 {
 	if (!gamedata->Exists("B5XSOA", IE_CRE_CLASS_ID, true)) {
-		GTEST_SKIP() << "the mod's component 130 (Xan in SoA and ToB) is not installed (it waits for the user's approval)";
+		GTEST_SKIP() << "the mod's component 130 (Xan in SoA and ToB) is not installed";
 	}
 	auto load = [](const char* name) {
 		PluginHolder<DialogMgr> dm = GetImporter<DialogMgr>(IE_DLG_CLASS_ID);
@@ -3015,7 +3021,7 @@ TEST_F(Eet5eRealDataTest, TurnBasedFightWithTwoSeats)
 
 // Hit points (the mod's rules-spec 3.4, fork/5e/README.md "Hit points"): a creature file's maximum leaves out the CON
 // bonus, which the engine adds for each level (5erules.2da CON_BONUS_LEVEL 20; a 5e multiclass's every class level).
-// Every companion's join file on EET (BG1, SoD with the mod's Xan, SoA, ToB, Kulyok's Xan, and the copies that join
+// Every companion's join file on EET (BG1, SoD with the mod's Xan, SoA, ToB, the mod's SoA and ToB Xan, and the copies that join
 // under other names: SoD's prologue BG1 companions, Hexxat as Clara, the tutorial's party), as the game shows it:
 // in the area and in the party, at once, in the game's first 1000 ticks (where the engine once gave the bonus a
 // second time: BG1's Xan, CON 7, died of it), after 1000 ticks, after a save and load in the first 1000 ticks and
@@ -3114,7 +3120,7 @@ namespace {
 		{ "OHHFAK8", 52, 0, { 7, 0, 0 }, "" }, // Thief 7, XP 90000, CON 14 (a monster before)
 		{ "OHHEX8", 52, 0, { 7, 0, 0 }, "" }, // Thief 7, XP 90000, CON 14
 		{ "RASAAD8", 59, 0, { 8, 0, 0 }, "" }, // Monk 8, XP 161000, CON 14
-		{ "O#XAN09", 18, 0, { 8, 0, 0 }, "W4332" }, // Mage 8, XP 161000, CON 7
+		{ "B5XSOA", 14, 0, { 6, 0, 0 }, "W433" }, // Mage 6, XP 41549, CON 7: the mod's SoA Xan (component 130), BG1's XAN6
 		{ "TTIMOEN", 55, 0, { 4, 3, 0 }, "W43" }, // M/T dual 4/3, XP 90000, CON 16, was 1/6 (2026-12-19; a monster before)
 		{ "TTJAHIER", 55, 0, { 3, 3, 0 }, "P42" }, // F/D 3/3, XP 61000, CON 17 (a monster before)
 		{ "TTMINSC", 52, 0, { 6, 0, 0 }, "P42" }, // Ranger 6, XP 36293, CON 15 (a monster before)
@@ -3142,7 +3148,6 @@ namespace {
 		{ "NEERA15", 98, 0, { 16, 0, 0 }, "W43332111" }, // Mage 16, XP 2500000, CON 14
 		{ "OHHEX25", 115, 0, { 16, 0, 0 }, "" }, // Thief 16, XP 2500000, CON 14
 		{ "RASAAD13", 94, 0, { 13, 0, 0 }, "" }, // Monk 13, XP 1200000, CON 14
-		{ "O#XAN25", 34, 0, { 16, 0, 0 }, "W43332111" }, // Mage 16, XP 2500000, CON 7
 	};
 	// clang-format on
 
@@ -3179,7 +3184,7 @@ TEST_F(Eet5eRealDataTest, CompanionsHaveTheir5eHitPoints)
 	const Point origin = game->FindPC(1)->Pos;
 	for (const CompanionHp& entry : EetCompanionHitPoints) {
 		if (!gamedata->Exists(ResRef(entry.resref), IE_CRE_CLASS_ID, true)) {
-			// Kulyok's Xan is staged on EET by reinstall-eet.sh, the mod's Xan by its component 120
+			// the mod's Xan is in every EET install (its components 120 and 130)
 			ADD_FAILURE() << entry.resref << " is not in the game";
 			continue;
 		}
@@ -3197,10 +3202,10 @@ TEST_F(Eet5eRealDataTest, CompanionsHaveTheir5eHitPoints)
 		actor->SetPosition(origin + Point(int(i % 10) * 48 - 240, int(i / 10) * 40 + 80), true);
 		placed.push_back({ &entry, actor->Pos });
 	}
-	// four of them join: BG1's Xan and Kulyok's (CON 7), SoD's Jaheira (a multiclass) and Imoen (a dual-class)
+	// four of them join: BG1's Xan and the mod's SoA Xan (CON 7), SoD's Jaheira (a multiclass) and Imoen (a dual-class)
 	for (Placed& p : placed) {
 		const std::string name = p.entry->resref;
-		if (name != "XAN_" && name != "O#XAN09" && name != "JAHEIR7_" && name != "BDIMOEN") continue;
+		if (name != "XAN_" && name != "B5XSOA" && name != "JAHEIR7_" && name != "BDIMOEN") continue;
 		Actor* actor = nullptr;
 		for (Actor* other : area->GetAllActors()) {
 			if (other->Pos == p.pos && !other->InParty) actor = other;

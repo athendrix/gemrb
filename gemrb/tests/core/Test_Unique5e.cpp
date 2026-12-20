@@ -323,10 +323,10 @@ TEST_F(Unique5eTest, WieldersByNamePrefixAnyCaseOrScriptName)
 
 TEST_F(Unique5eTest, TheTableParsesAndRejectsBadCells)
 {
-	// the mod's row (Bg5e.Core Moonblade.UniqueTable), and bad rows that are skipped or trimmed
+	// a row like the mod's (Bg5e.Core Moonblade.UniqueTable) with two aliases, and bad rows that are skipped or trimmed
 	const std::string table = "2DA V1.0\n*\n"
 				  "         ALIASES          NAMES SCRIPTS        TIERS        RUNES                        PROFICIENT START\n"
-				  "SW1H13   O#XANMB|O#XANMS  XAN   XAN|O#XAN|TTXAN 1,5,9,13,17  B5MBLITE:1|B5MBHAST:9|B5MBFLY:13:3 1  1\n"
+				  "SW1H13   B5MBCPY1|B5MBCPY2 XAN  XAN|TTXAN|B5XANSOD 1,5,9,13,17 B5MBLITE:1|B5MBHAST:9|B5MBFLY:13:3 1 1\n"
 				  "TOOLONGNAME *             XAN   *              1            *                            0          0\n"
 				  "XBAD     SW1H13           XAN   *              5,1          NOTANUMBER:x                 0          0\n";
 	// (read as 5eunique.2da is, under a name of its own: the table cache keeps what it loads, and the
@@ -337,7 +337,7 @@ TEST_F(Unique5eTest, TheTableParsesAndRejectsBadCells)
 	ASSERT_NE(loaded, nullptr);
 	FifthEditionRules rules;
 	rules.ReadUniques(*loaded);
-	const auto* blade = rules.GetUnique(ResRef("o#xanms"));
+	const auto* blade = rules.GetUnique(ResRef("b5mbcpy2"));
 	ASSERT_NE(blade, nullptr) << "an alias finds its row";
 	EXPECT_EQ(blade->item, ResRef("SW1H13"));
 	EXPECT_EQ(blade->names, std::vector<std::string>({ "XAN" }));
@@ -425,7 +425,7 @@ TEST_F(Unique5eTest, AnotherCopyStaysWithAPartyXan)
 	MakeXan(pc0);
 	Unique5e::Tick(*game);
 	ASSERT_TRUE(HoldsGenuine(pc0));
-	// Kulyok's mod (or a script, a cheat) gives companion Xan his own: a party Xan holds it, so it stays
+	// a mod (or a script, a cheat) gives companion Xan his own: a party Xan holds it, so it stays
 	pc1->SetName(u"Xan", 0);
 	ASSERT_EQ(pc1->inventory.AddSlotItem(Copy(Alias), SLOT_ONLYINVENTORY), ASI_SUCCESS);
 	ASSERT_EQ(pc1->inventory.AddSlotItem(Copy(Blade), SLOT_ONLYINVENTORY), ASI_SUCCESS);
@@ -437,7 +437,7 @@ TEST_F(Unique5eTest, AnotherCopyStaysWithAPartyXan)
 
 TEST_F(Unique5eTest, AnotherCopyOnAWielderAwayTakesTheBond)
 {
-	// away with companion Xan (no wielder in the party); Kulyok's Xan appears with his own: the one moves to him
+	// away with companion Xan (no wielder in the party); another companion Xan appears with his own: the one moves to him
 	Map* map = game->GetCurrentArea();
 	ASSERT_NE(map, nullptr);
 	Actor* bg1Xan = Creature(map, pc0->Pos + Point(40, 0), u"Xan", "xanscript");
