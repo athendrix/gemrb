@@ -8,7 +8,10 @@
 # (gemrb-valhalla-client-host --live), in lockstep. The host (seat 0) starts a Shadows of Amn
 # game and creates the protagonist and a second character, seat 1 creates its own, the host
 # starts the game, both play it, the host hands its second character to seat 1, seat 1 leaves
-# (its client quits) and rejoins (a new client). The players' presses are the GUI's own calls
+# (its client quits) and rejoins (a new client). Seat 1 makes its character with a portrait and a
+# voice set of its own (picked at the host's file prompt, --pick-file: they go to the server as one
+# large message), types its name on the system keyboard (--type into the host's text box) and in
+# the game exports the character to its device (the host's save prompt, --save-to). The players' presses are the GUI's own calls
 # (ValhallaStart.NewGame, CreateCharacter, StartGame; the characters are made by chargen's steps,
 # session-chargen-check.py's Make, and finished by CharGenEnd.py; GemRB.AssignPlayerSeat as the
 # portrait menu does). Shots of every step go to WORKDIR/shots (PPM; PNG when Pillow is there).
@@ -38,7 +41,9 @@ EOF
 }
 rom 0
 rom 1
-lib="CHECKS_DIR='$here'; exec(open('$here/session-two-seats.py').read())"
+python3 "$here/session-own-files.py" "$work"
+mkdir -p "$work/export-seat1"
+lib="CHECKS_DIR='$here'; WORK='$work'; exec(open('$here/session-two-seats.py').read())"
 # character N (session-two-seats.py): its ability roll, then the character with it
 roll() {
 	echo "$lib; Roll ($1)"
@@ -79,11 +84,15 @@ client 0 host --updates 1650 --report-party \
 	$(shot 1000 12-host-seat1-left) --python "1400:$(give 'Seat Two')" $(shot 1640 15-host-seat1-back) &
 host0=$!
 sleep 1
-client 1 seat1 --updates 760 --report-party \
+client 1 seat1 --updates 760 --report-party --save-to "$work/export-seat1" \
+	--pick-file "portrait:$work/my-portrait.bmp" --pick-file "voice:$work/my-voice.zip" \
 	$(shot 10 01-seat1-lobby) $(shot 100 05-seat1-new-game) \
 	--python "105:import ValhallaStart; ValhallaStart.CreateCharacter ()" $(shot 130 05-seat1-chargen) \
-	--python "135:$(roll 2)" --python "155:$(make 2)" $(shot 200 06-seat1-made) \
-	$(shot 600 09-seat1-in-game) $(shot 750 11-seat1-given) || true
+	--python "131:$lib; PickOwn ('portrait')" --python "133:$(roll 2)" --python "136:$lib; PickOwn ('voice')" \
+	--python "150:$lib; Prepare (2)" --python "152:$lib; OpenName ()" --type "154:Seat Twoo^|" \
+	$(shot 165 05b-seat1-typing-name) --python "180:$lib; End (2)" $(shot 230 06-seat1-made) \
+	$(shot 600 09-seat1-in-game) --python "670:$lib; Select ('Seat Two')" --python "690:$lib; OpenExport ()" --type "692:SeatTwo|" \
+	$(shot 722 10b-seat1-export-name) --python "725:$lib; Export ()" $(shot 750 11-seat1-given) || true
 # seat 1 left (its client quit); a new one joins the running game
 client 1 seat1-again --updates 700 --report-party $(shot 250 13-seat1-rejoined) \
 	--python "260:import ValhallaStart; ValhallaStart.Join ()" $(shot 680 14-seat1-back-in-game) || true
@@ -95,6 +104,16 @@ if python3 -c "import PIL" 2> /dev/null; then
 	done
 fi
 status=0
+# seat 1's portrait and voice set went as one large message, its name was typed, its export is on its device
+grep -q "seat 1's upload: [0-9]* bytes, [0-9]* parts$" "$work/server.log" || { echo "seat 1's upload did not come as one message"; status=1; }
+grep -q "typed name 'Seat Two'" "$work/notes.txt" || { echo "seat 1's name was not typed"; status=1; }
+grep -q "keyboard done: 'SeatTwo'" "$work/seat1.log" || { echo "seat 1's export name was not typed on the keyboard"; status=1; }
+chr="$work/export-seat1/SeatTwo.chr"
+if [ "$(head -c 4 "$chr" 2> /dev/null)" != "CHR " ] || [ "$(find "$work/export-seat1" -name '*.bmp' | wc -l)" -ne 2 ]; then
+	echo "seat 1's export is not on its device:"
+	find "$work/export-seat1" -type f
+	status=1
+fi
 for log in host seat1 seat1-again; do
 	if grep -q Traceback "$work/$log.log"; then
 		echo "$log: a script failed"
@@ -102,5 +121,7 @@ for log in host seat1 seat1-again; do
 		status=1
 	fi
 done
-grep "^live:\|^play:\|FAILED\|^ok" "$work/server.log" || true
+grep "^live:\|^play:\|FAILED\|^ok\|upload" "$work/server.log" || true
+cat "$work/notes.txt" 2> /dev/null || true
+grep "keyboard\|message of\|host features\|saved\|exported" "$work/seat1.log" || true
 exit $status

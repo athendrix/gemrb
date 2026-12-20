@@ -36,6 +36,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstring>
 #include <fmt/format.h>
 #include <memory>
 #include <set>
@@ -421,6 +422,7 @@ namespace Valhalla {
 		simTicks = 0;
 		hostTicks = 0;
 		accepted.clear();
+		uploadParts.clear();
 		active.assign(config.seats, true); // until the host says otherwise (SetSeatActive)
 		pendingEvents.clear();
 		events.clear();
@@ -621,6 +623,63 @@ namespace Valhalla {
 		return result;
 	}
 
+	bool DecodeUploadMessage(const uint8_t* data, size_t length, size_t commandMax, std::vector<Command>& parts, std::string* why)
+	{
+		parts.clear();
+		const auto refuse = [why](const char* text) {
+			if (why) *why = text;
+			return false;
+		};
+		if (!data || length < 5 || length > MaxUploadMessage || std::memcmp(data, "GRBU", 4) != 0) return refuse("not an upload");
+		if (data[4] != 1) return refuse("an upload of another version");
+		size_t at = 5;
+		while (at < length) {
+			if (length - at < 2) return refuse("a part cut short");
+			const size_t size = size_t(data[at]) | size_t(data[at + 1]) << 8;
+			at += 2;
+			if (size == 0 || size > commandMax || size > length - at) return refuse("a part of a wrong size");
+			if (parts.size() >= MaxUploadMessageParts) return refuse("too many parts");
+			std::vector<Command> cmds;
+			if (!DeserializeCommands(std::vector<uint8_t>(data + at, data + at + size), cmds) || cmds.size() != 1 || cmds[0].verb != CommandVerb::CharacterAsset) {
+				return refuse("a part that is not a portrait's, voice set's or character's");
+			}
+			parts.push_back(std::move(cmds[0]));
+			at += size;
+		}
+		if (parts.empty()) return refuse("an empty upload");
+		return true;
+	}
+
+	SubmitResult Server::SubmitUpload(uint8_t seat, const uint8_t* data, size_t length)
+	{
+		SubmitResult result;
+		if (!started || seat >= config.seats || !active[seat]) {
+			result.rejected = 1;
+			return result;
+		}
+		std::vector<Command> parts;
+		std::string why;
+		if (!DecodeUploadMessage(data, length, config.commandMax, parts, &why)) {
+			Reject(seat, 0, RejectReason::Malformed, "your upload was refused: " + why);
+			result.rejected = 1;
+			return result;
+		}
+		for (Command& cmd : parts) {
+			// as Submit: the seat's own, for the coming tick, and the session's checks
+			cmd.seat = seat;
+			cmd.tick = game ? game->RealTime : 0;
+			cmd.sequence = 0;
+			if (!CheckSessionCommand(cmd, &why)) {
+				Reject(seat, 0, RejectReason::Refused, "your upload was refused: " + why);
+				result.rejected = parts.size();
+				return result;
+			}
+		}
+		result.accepted = parts.size();
+		uploadParts.insert(uploadParts.end(), std::make_move_iterator(parts.begin()), std::make_move_iterator(parts.end()));
+		return result;
+	}
+
 	void Server::Reject(uint8_t seat, size_t index, RejectReason reason, const std::string& why)
 	{
 		if (seat >= config.seats) return;
@@ -669,8 +728,10 @@ namespace Valhalla {
 		}
 		applied.clear();
 		// in arrival order; the queue applies them by (tick, seat, sequence); saves, loads and
-		// character creation are the session's, run once the tick is done
-		std::vector<Command> requests;
+		// character creation are the session's, run once the tick is done (an upload message's
+		// parts first: they came whole, before the commands that use them)
+		std::vector<Command> requests = std::move(uploadParts);
+		uploadParts.clear();
 		RequestCounts counts;
 		for (Command& cmd : accepted) {
 			if (IsSessionVerb(cmd.verb)) {
@@ -1371,7 +1432,8 @@ namespace Valhalla {
 	void Server::SessionTick()
 	{
 		applied.clear();
-		std::vector<Command> requests;
+		std::vector<Command> requests = std::move(uploadParts);
+		uploadParts.clear();
 		RequestCounts counts;
 		for (Command& cmd : accepted) {
 			TakeSessionRequest(cmd, requests, counts);

@@ -16,6 +16,7 @@
 #include "GUI/GUIFactory.h"
 #include "GUI/GUIScriptInterface.h"
 #include "GUI/GameControl.h"
+#include "Video/FramebufferHost.h"
 
 #define WIN_IT(w) \
 	std::find(windows.begin(), windows.end(), w)
@@ -359,7 +360,8 @@ Window* WindowManager::GetFocusWindow() const
 	return gameWin;
 }
 
-static inline Point ScreenPosFromEvent(const Event& e) {
+static inline Point ScreenPosFromEvent(const Event& e)
+{
 	if (Event::EventMaskFromType(e.type) & Event::AllControllerMask) {
 		// controller events use ControllerEvent in the union, not MouseEvent
 		// the cursor position is tracked separately via EventMgr::MousePos()
@@ -488,8 +490,13 @@ bool WindowManager::DispatchEvent(const Event& event)
 
 void WindowManager::DrawMouse() const
 {
-	if (cursorFeedback == MOUSE_NONE)
+	// a host that draws the cursor itself (fork/CLIENT.md, Valhalla's host cursor) hides it
+	// whenever the frame would show none
+	FramebufferHost* host = FramebufferHost::Get();
+	if (cursorFeedback == MOUSE_NONE) {
+		if (host) host->HostCursor(nullptr, false);
 		return;
+	}
 
 	Point cursorPos = EventMgr::MousePos();
 	Point tooltipPos = cursorPos;
@@ -503,13 +510,17 @@ void WindowManager::DrawMouse() const
 
 	if (tooltip.tt.TextSize().IsZero() || core->HasFeature(GFFlags::ONSCREEN_TEXT)) {
 		DrawCursor(cursorPos);
+	} else if (host) {
+		host->HostCursor(nullptr, false);
 	}
 	DrawTooltip(tooltipPos);
 }
 
 void WindowManager::DrawCursor(const Point& pos) const
 {
+	FramebufferHost* host = FramebufferHost::Get();
 	if (cursorFeedback & MOUSE_NO_CURSOR) {
+		if (host) host->HostCursor(nullptr, false);
 		return;
 	}
 	// Cursor draw priority:
@@ -530,7 +541,9 @@ void WindowManager::DrawCursor(const Point& pos) const
 	}
 	assert(cur); // must have a cursor
 
-	if (hoverWin && hoverWin->IsDisabledCursor()) {
+	const bool grey = hoverWin && hoverWin->IsDisabledCursor();
+	if (host && host->HostCursor(cur, grey)) return;
+	if (grey) {
 		// draw greyed cursor
 		video->BlitGameSprite(cur, pos, BlitFlags::GREY | BlitFlags::BLENDED, ColorGray);
 	} else {

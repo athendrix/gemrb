@@ -112,6 +112,14 @@ public:
 	virtual bool RequestPlayerFile(const std::string& /*kind*/) { return false; }
 	/** The last request's state; once Picked, Cancelled or Failed it is reported once, then None. */
 	virtual PickedFile TakePlayerFile() { return PickedFile(); }
+
+	/**
+	 * Exports party member globalID as a .chr file named name (and its portraits) to the player's
+	 * own device (Valhalla's file_save, SPEC §6.5): the server's copy of the character (its
+	 * details), never the mirror's. Only this seat's own characters. False, with why set, where it
+	 * cannot (then the GUI writes the character locally as in single player, if why is empty).
+	 */
+	virtual bool ExportCharacter(ieDword /*globalID*/, const std::string& /*name*/, std::string* /*why*/) { return false; }
 };
 
 }

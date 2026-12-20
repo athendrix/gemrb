@@ -6,7 +6,9 @@
 # Roll (n) sets up character n in the scratch game's slot 1 and asks the server for an ability
 # roll (GUICG4.SessionRoll); Finish (n) takes the roll, makes the character with it and ends
 # chargen (CharGenEnd.py: the description goes to the server, which checks it like any other).
-# Expects CHECKS_DIR (session-chargen-check.py's folder).
+# Seat 1 instead picks its own portrait and voice set (PickOwn), types its name on the system
+# keyboard (OpenName, End) and in the game exports its character (Select, OpenExport, Export).
+# Expects CHECKS_DIR (session-chargen-check.py's folder) and WORK (the run's folder).
 import GemRB
 import GUICommon
 from GUIDefines import *
@@ -55,3 +57,79 @@ def Finish (n):
 	Make (1, Spec (n, Info["Roll"], Info["RollStrExtra"]))
 	import CharGenEnd
 	CharGenEnd.OnLoad ()
+
+def Note (Text):
+	"""A line in WORK/notes.txt (the harness checks them)."""
+	with open (WORK + "/notes.txt", "a") as f:
+		f.write (Text + "\n")
+
+# Seat 1's own files and typed name: the host's file prompt (the harness's --pick-file answers it,
+# ValhallaStart.PollPick hands the answer over) and its system keyboard (--type types into it).
+# (kept on a module: the harness runs this file afresh for every call, the answer comes in between)
+import ValhallaStart
+Picks = ValhallaStart.__dict__.setdefault ("TwoSeatsPicks", {})
+
+def PickOwn (Kind):
+	"""Asks for a file of the player's own, as chargen's Custom portrait and voice buttons do."""
+	def Picked (Answer):
+		Picks[Kind] = Answer
+	if not ValhallaStart.PickFile (Kind, Picked):
+		raise RuntimeError ("the host takes no %s files" % Kind)
+
+def Prepare (n):
+	"""Character n with the roll and the picked portrait and voice set, up to its name."""
+	for Kind in ("portrait", "voice"):
+		Answer = Picks.get (Kind)
+		if not Answer or Answer["State"] != "picked":
+			raise RuntimeError ("no %s picked: %s" % (Kind, Answer))
+	Note ("picked: portraits %s %s, voice set %s" % (Picks["portrait"]["Large"], Picks["portrait"]["Small"], Picks["voice"]["Sound"]))
+	Info = GemRB.GetSessionInfo ()
+	if Info["RollSerial"] <= GemRB.GetVar ("TwoSeatsRoll"):
+		raise RuntimeError ("no roll yet")
+	s = list (Spec (n, Info["Roll"], Info["RollStrExtra"]))
+	s[13] = (Picks["portrait"]["Large"], Picks["portrait"]["Small"])
+	s[14] = Picks["voice"]["Sound"]
+	Make (1, tuple (s))
+
+def OpenName ():
+	"""Chargen's name window, empty, its field focused: the system keyboard opens on it."""
+	GemRB.SetToken ("CHARNAME", "")
+	import GUICG5
+	GUICG5.OnLoad ()
+
+def End (n):
+	"""The typed name, then the end of chargen: the uploads go first (one large message), then the character."""
+	import GUICG5
+	Name = GUICG5.NameField.QueryText ()
+	Note ("typed name '%s'" % Name)
+	if Name != SEATS[n][0]:
+		raise RuntimeError ("typed '%s', not '%s'" % (Name, SEATS[n][0]))
+	GemRB.SetToken ("CHARNAME", Name)
+	GUICG5.NameWindow.Close ()
+	import CharGenEnd
+	CharGenEnd.OnLoad ()
+
+def Select (Name):
+	"""Selects the party member named Name, as a click on its portrait does."""
+	for Slot in range (1, GemRB.GetPartySize () + 1):
+		if GemRB.GetPlayerName (Slot, 0) == Name:
+			GemRB.GameSelectPC (Slot, True, SELECT_REPLACE)
+			GemRB.GameSelectPCSingle (Slot) # the one the record screen shows
+			Note ("selected %s: %s" % (Name, Selected ()))
+			return
+	raise RuntimeError ("no %s in the party" % Name)
+
+def Selected ():
+	return [GemRB.GetPlayerName (Slot, 0) for Slot in range (1, GemRB.GetPartySize () + 1) if GemRB.GameIsPCSelected (Slot)]
+
+def OpenExport ():
+	"""The record screen's Export for the selected party member: its name field focused."""
+	Note ("export window with %s selected" % Selected ())
+	import GUIRECCommon
+	GUIRECCommon.OpenExportWindow ()
+
+def Export ():
+	import GUIRECCommon
+	pc = GemRB.GameGetSelectedPCSingle ()
+	Note ("export name '%s' for %s" % (GUIRECCommon.NameField.QueryText (), GemRB.GetPlayerName (pc, 0)))
+	GUIRECCommon.ExportDonePress ()

@@ -137,13 +137,39 @@ Consequences:
   declare `requirements.inputs = ["gamepad", "pointer", "keyboard", "touch"]` (SPEC §7.3): without `"keyboard"`
   the launcher turns the keys into pad input and `keys` reports no keyboard; `"touch"` hides a touch front end's
   on-screen pad. The pad keeps driving controller mode either way.
-- **Typing** (character and save names). Valhalla has no text input yet (request 11): the client makes the
-  text itself from `keys` while a text field has the focus (`FBVideo::InTextInput`): letters (Shift for
-  capitals), digits, punctuation of a US layout, space, Backspace and Enter, with key repeat
-  (`HostInputMapper::CharacterForUsage`). Other layouts type as a US keyboard would. A player without a keyboard
-  (pad, touch) gets **Random name** in chargen's name window (bg2 `GUICG5.py`) and the controller's letter
-  picker where the SDL front end has it. `gemrb-valhalla-client-host --type U:TEXT` types on the scripted
-  keyboard ('^' Backspace, '|' Enter), so a headless run proves it (session-two-seats.sh types a name).
+- **Typing** (character and save names, the export name, any editable field). When a text field takes the focus
+  (`FBVideo::StartTextInput`, also on a tap into the focused field) the client opens Valhalla's system keyboard
+  (SPEC §7.8, `text_request`, inline mode: the box shows the field's text, its length limit, numbers only for a
+  numeric field) and takes `text_event` each update (`ValhallaClientExports.cpp`, `TextEntry`): a change replaces
+  the field's text (control characters dropped, the field's own limit applies), Done is the field's Enter, Cancel
+  puts back the text it had. Another field taking the focus closes the box (`text_cancel`); so does the field
+  being gone for 15 updates (a window that takes the focus from a modal one, as the game's does on an area change,
+  leaves the field focused in its own window, and the box stays). GemRB stops text input whenever any field loses
+  the focus, also in a window that merely hides, so only starts count. The text then reaches the
+  server only as before, inside the command that uses it (a character's description, a save's name, both validated
+  there). Pads and touch screens type this way; the launcher records the typing as the seat's input, so replays
+  repeat it. Without the feature (`feature_available(7)` false), or for text the box cannot take (a biography over
+  256 characters or with line breaks), the client makes the text from `keys` as before: letters (Shift for
+  capitals), digits, US-layout punctuation, space, Backspace and Enter with key repeat
+  (`HostInputMapper::CharacterForUsage`); chargen's **Random name** stays. `gemrb-valhalla-client-host --type U:TEXT`
+  types on the scripted keyboard or, while its text box is open, into the box ('^' Backspace, '|' Done, '~'
+  Cancel; `--no-text-entry` has no box), so a headless run proves both (session-two-seats.sh types seat 1's name
+  and an export's name into the box; `--no-text-entry` types on keys).
+- **Cursor** (SPEC host cursor, `cursor_set`): with `feature_available(25)` the window manager hands the cursor
+  sprite and its hotspot to the host (`FramebufferHost::HostCursor`; greyed when the window under it says so;
+  1 to 128 pixels a side) and does not draw it in the frame, so it moves at the display's rate, not the game's;
+  without the feature, or for a larger cursor, GemRB draws it in the frame as before.
+- **Exporting a character** (`file_save`, SPEC §6.5): the record screen's Export (`GUIRECCommon.ExportDonePress`,
+  `GemRB.SessionExportCharacter`) saves the character's `.chr` (the server's own, from the actor details it sends
+  every seat: `detail.chr`) and its two portraits to the player's device through the host's save prompt, one
+  file at a time; the message window says how it went. Only the seat's own characters (`Game::SeatOf`), whatever
+  the permissions panel says about viewing others' sheets. Without the feature the button works as natively (a
+  `.chr` in the ROM's characters folder, which a client's save folder holds). `--save-to DIR` answers the prompt
+  in a headless run.
+- **Sound per seat** (SPEC §20.9 roles): the manifest's one role, `player`, has `audio = "own"`, so a host with
+  one output per seat (split-screen with headsets, `--seat-audio SEAT=DEVICE`) plays each client's stream on its
+  seat's device. Every client mixes its own stream already: positional sound against its own viewport, its own
+  selection and command voices; dialogue and area sounds are the world's and reach every seat.
 - **GUI scripts: CPython 3.13 for WASI**, built by `platforms/wasm/build-cpython.sh` as a static `libpython3.13.a`
   (upstream's wasm32-wasip1 configuration: no threads, no dynamic loading, its C modules built in) and linked into `client.wasm`. The
   scripts and a trimmed stdlib (`platforms/wasm/valhalla/stdlib.txt`, 66 modules as `.py`, 3.4 MB) are read from

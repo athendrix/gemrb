@@ -73,6 +73,34 @@ extensions = ["zip"]
 max_kb = 4096
 max_per_session = 1
 
+# a character's portraits and voice set go to the server as one large message (Valhalla SPEC
+# §20.11a: message_send) instead of a part a tick, when the host has them; the server reads it from
+# its inbox at one tick and checks every part as a CharacterAsset command (fork/VALHALLA.md,
+# "Portraits and voice sets"). At most 3 MiB (two portraits, a voice set and a .chr at their
+# largest); three may wait at once (the server drops each at the tick it arrives).
+[[session.player_files]]
+kind = "upload"
+message = true
+max_kb = 3072
+max_per_session = 3
+
+# one kind of seat, as without roles, except that a seat with an output device of its own plays its
+# sound there (SPEC §20.9: a headset picked for that seat); others share the speakers
+[[session.roles]]
+name = "player"
+label = "Player"
+audio = "own"
+
+# typed text (character and save names, a biography) comes from Valhalla's system keyboard (SPEC
+# §7.8) on every device: pad, touch, phone or a physical keyboard (fork/CLIENT.md, "Typing")
+[input]
+text = true
+
+# what the client uses where the host has it, and does without where it does not (SPEC §5.2a):
+# saving an exported character to the player's device, the host-drawn cursor, large messages
+[host]
+wants = ["file_save", "host_cursor", "client_messages"]
+
 # client.wasm streams GemRB's mixer onto these, in this order (ValhallaClientExports.cpp)
 [[audio.tracks]]
 id = "sfx"

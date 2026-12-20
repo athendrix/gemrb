@@ -459,7 +459,18 @@ def OpenExportWindow ():
 def ExportDonePress():
 	#save file under name from EditControl
 	pc = GemRB.GameGetSelectedPCSingle ()
-	GemRB.SaveCharacter (pc, NameField.QueryText ())
+	# a session client keeps the file on the player's own device (the host asks where); the
+	# message window says how it went
+	Result = GemRB.SessionExportCharacter (pc, NameField.QueryText ())
+	if Result is False:
+		GemRB.SaveCharacter (pc, NameField.QueryText ())
+	elif Result is not None:
+		try:
+			Messages = GemRB.GetView ("MsgSys", 0)
+			if Messages:
+				Messages.Append ("[color=ffff00]%s[/color]\n" % Result)
+		except Exception:
+			pass
 	if ExportWindow:
 		ExportWindow.Close ()
 	return

@@ -827,6 +827,9 @@ void TextContainer::DidUnFocus()
 
 bool TextContainer::OnMouseDown(const MouseEvent& me, unsigned short /*Mod*/)
 {
+	// a tap on a field that already has the focus brings the keyboard back (a touch screen's,
+	// Valhalla's system keyboard): the mouse down itself closed it (EventMgr)
+	if (Editable()) VideoDriver->StartTextInput();
 	Point p = ConvertPointFromScreen(me.Pos());
 	MoveCursorToPoint(p);
 	return true;

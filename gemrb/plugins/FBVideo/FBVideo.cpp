@@ -296,8 +296,16 @@ public:
 		return host ? host->RefreshRate() : 60;
 	}
 	int GetVirtualRefreshCap() const override { return 0; }
-	void StartTextInput() override { textInput = true; }
-	void StopTextInput() override { textInput = false; }
+	void StartTextInput() override
+	{
+		textInput = true;
+		if (FramebufferHost* host = FramebufferHost::Get()) host->TextInput(true);
+	}
+	void StopTextInput() override
+	{
+		textInput = false;
+		if (FramebufferHost* host = FramebufferHost::Get()) host->TextInput(false);
+	}
 	bool InTextInput() override { return textInput; }
 	bool TouchInputEnabled() override { return false; }
 	void ConfigurePointer(int, int, int, int) override { /* controller mode has its own settings */ }

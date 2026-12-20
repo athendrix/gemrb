@@ -13,6 +13,7 @@
 #include "exports.h"
 #include "globals.h"
 
+#include "Holder.h"
 #include "Region.h"
 
 #include <functional>
@@ -20,6 +21,7 @@
 namespace GemRB {
 
 struct Event;
+class Sprite2D;
 
 class GEM_EXPORT FramebufferHost {
 public:
@@ -38,6 +40,13 @@ public:
 	virtual void PollInput(const Dispatch& dispatch) = 0;
 	/** The display's refresh rate, for scroll speeds (0: unknown). */
 	virtual int RefreshRate() const { return 60; }
+	/** Video::StartTextInput (on) or StopTextInput (off) was called, every time: a host with a text
+	 * entry of its own (Valhalla's system keyboard, SPEC §7.8) raises or closes it. */
+	virtual void TextInput(bool /*on*/) {}
+	/** The cursor the window manager would blit at the pointer this frame (nullptr: none now;
+	 * grey: over a disabled window). True if the host draws it itself (Valhalla's host cursor,
+	 * SPEC §7.3c), then the driver does not; false keeps the in-frame cursor. */
+	virtual bool HostCursor(const Holder<Sprite2D>& /*cursor*/, bool /*grey*/) { return false; }
 
 	static void Set(FramebufferHost* host) noexcept;
 	static FramebufferHost* Get() noexcept;

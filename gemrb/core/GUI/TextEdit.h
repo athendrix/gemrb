@@ -78,6 +78,8 @@ public:
 	String QueryText() const override;
 	/** Sets the buffer length */
 	void SetBufferLength(size_t buflen);
+	/** The most characters it takes */
+	size_t MaxLength() const noexcept { return max; }
 	/** Sets the alignment */
 	void SetAlignment(unsigned char Alignment);
 	/** Sets one of the background images */

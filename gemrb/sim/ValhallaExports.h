@@ -50,6 +50,18 @@ extern "C"
 	int32_t vh_asset_size(const char* path, size_t length);
 	VALHALLA_IMPORT(asset_read)
 	int32_t vh_asset_read(const char* path, size_t length, void* dst, size_t cap);
+	// players' own files and large client messages arrive in one inbox (SPEC §20.11, §20.11a): at
+	// the start of a server tick, the same tick on every peer; untrusted bytes
+	VALHALLA_IMPORT(offered_file_count)
+	int32_t vh_offered_file_count(void);
+	VALHALLA_IMPORT(offered_file_info)
+	int32_t vh_offered_file_info(int32_t index, void* dst, size_t cap);
+	VALHALLA_IMPORT(offered_file_read)
+	int32_t vh_offered_file_read(int32_t id, int64_t offset, void* dst, size_t cap);
+	VALHALLA_IMPORT(offered_file_drop)
+	int32_t vh_offered_file_drop(int32_t id);
+	VALHALLA_IMPORT(offered_file_kind)
+	int32_t vh_offered_file_kind_n(const char* kind, size_t length);
 
 	// server → host
 	VALHALLA_EXPORT(valhalla_server_init)

@@ -552,7 +552,12 @@ choices, the characters and the start are session commands that the server runs 
   each host tick as Valhalla sends them. The host starts a Shadows of Amn game and makes the protagonist and a
   second character, seat 1 makes its own (both with the server's ability rolls, `session-two-seats.py`), the host
   starts, hands its second character to seat 1, seat 1's client quits and a new one joins the running game,
-  presses JOIN THE GAME and gets its character back from the host; shots of every step in `WORKDIR/shots`.
+  presses JOIN THE GAME and gets its character back from the host; shots of every step in `WORKDIR/shots`. Seat 1
+  picks its own portrait (a 420x660 picture) and voice set (a .zip of 12 clips) at the host's file prompt
+  (`--pick-file`), which go to the server as one large message (the server's log says so), types its name into the
+  host's text box (`--type` while the box is open) and in the game exports its character to its device
+  (`--save-to`: the run checks the `.chr` and both portraits are there). The fake host carries a message as a
+  frame before the tick's command (length with bit 31 set).
 - **Not yet.** Importing a character's history (its XP, items, spells: an import is a new character with the file's
   identity; trusting a peer's history would let it bring anything); the native `GemRBServer`/`ClientPlay` link still starts from
   a save; 5e chargen beyond the switches above (point buy, free race/class choice, feats, backgrounds) is a TODO for
@@ -572,10 +577,21 @@ travels through the session, as BG's own saves keep the portraits of imported ch
   files** come from their machine (Valhalla's players' own files, §20.11, below) and take the same path.
 - **The command.** `CharacterAsset` (verb 54): `ints[0]` the kind (0 the large portrait, 1 the small one, 2 a voice
   clip, 3 a character file), `ints[1]` the offset, `ints[2]` the file's size, `ints[3]` a clip's suffix index and its set's clip count;
-  `text` at most 896 bytes (Valhalla's `command_max` is 1024). The client sends one a tick before its other session
+  `text` at most 896 bytes (Valhalla's `command_max` is 1024). The client queues them before its other session
   commands (`PresentationClient::SendSessionUpload`), so the `CreateCharacter` after them finds them; the start screen
-  shows the progress ("Sending your character's portrait and voice set to the server: N%"). BG2:EE-sized portraits
-  (210x330 24-bit, 54x84) take about 15 s, a voice set of 450 KiB about 35 s.
+  shows the progress ("Sending your character's portrait and voice set to the server: N%").
+- **One large message** (SPEC §20.11a, `message_send`, kind `upload` in the manifest: at most 3 MiB, three held at
+  once). Where the host has it (`feature_available(24)`) the client sends all of a character's parts as one
+  message: `GRBU`, version 1, then each part as a u16 length and the part's serialized command. The host chunks it
+  and the server finds it whole in its inbox (`offered_file_*`, `ValhallaExports.cpp` `TakeInbox`), before the
+  tick's commands: `Server::SubmitUpload` decodes it strictly (`DecodeUploadMessage`: the magic, the version,
+  1 to 4096 parts each exactly one `CharacterAsset` of at most `command_max` bytes, nothing left over) and puts every
+  part through `CheckSessionCommand` as a command of that seat; one bad part refuses the whole message ("your
+  upload was refused"). The parts then take the usual path in that tick, all of them at once (the per-tick
+  limit below is for commands). A BG2:EE portrait pair and a full voice set go in a second or two instead of
+  15 to 35 s. The client waits for the message to be delivered before its other session commands; a message the
+  host cancels or fails falls back to the per-tick parts, and so does a host without the feature (BG2:EE-sized
+  portraits about 15 s, a voice set of 450 KiB about 35 s).
 - **Untrusted bytes.** `CheckSessionCommand` bounds the fields; the server (`SessionAssets::TakeChunk`) takes the parts
   of one file at a time, in order, and refuses anything else (the file arriving is dropped); at most four parts a
   seat a tick. A complete file is checked before anything reads it: a portrait is an uncompressed 4/8/24/32-bit BMP
@@ -614,12 +630,11 @@ dialog, the client reads the bytes (`file_read`) and turns them into what the se
 - a voice set is a `.zip` of `<set><suffix>.wav|.ogg` files (stored or deflated; `SessionAssets::ReadVoiceSetZip`
   takes the set with the most clips, each checked as `CheckClip` does), then goes as kind 2.
 
-The server is unchanged in what it trusts: it never reads a player's file system, only `CharacterAsset` bytes, and
-checks every file as before. A client does not use `file_offer` (the server's `offered_file_*`): one path for the
-native link and Valhalla, and the server needs no second upload route. The cost is the speed of `command_max`
-(896 bytes a tick; see request 30 in the mod's valhalla-requests.md). Cancelling a pick falls back to the ROM's
-lists (the custom portrait list, the characters folder). A headless run picks with
-`gemrb-valhalla-client-host --pick-file KIND:PATH` (`-` cancels).
+The server is unchanged in what it trusts: it never reads a player's file system, only `CharacterAsset` bytes
+(per tick or in one large message, above), and checks every file as before. Cancelling a pick falls back to the
+ROM's lists (the custom portrait list, the characters folder). A headless run picks with
+`gemrb-valhalla-client-host --pick-file KIND:PATH` (`-` cancels); `valhalla run --offer-file SEAT:upload:PATH@FRAME`
+puts a message in the server's inbox, as a client's would arrive.
 
 ### Level-ups
 

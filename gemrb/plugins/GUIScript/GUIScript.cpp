@@ -1315,6 +1315,39 @@ static PyObject* GemRB_SessionOfferVoiceSet(PyObject* /*self*/, PyObject* args)
 	return SessionText(name);
 }
 
+PyDoc_STRVAR(GemRB_SessionExportCharacter__doc,
+	     "===== SessionExportCharacter =====\n\
+\n\
+**Prototype:** GemRB.SessionExportCharacter (globalID, Name)\n\
+\n\
+**Description:** In a Valhalla session, exports one of this seat's own party \n\
+members as Name.chr and its portraits to the player's own device: the host asks \n\
+where to keep each file (file_save). The character is the server's copy. The \n\
+outcome shows in the message window.\n\
+\n\
+**Parameters:**\n\
+  * globalID - the party member's global ID (or party slot)\n\
+  * Name - the file's name (letters, digits, spaces, '-' and '_' are kept)\n\
+\n\
+**Return value:** None if the export started; a text saying why not; False \n\
+outside a session (export with SaveCharacter then)");
+
+static PyObject* GemRB_SessionExportCharacter(PyObject* /*self*/, PyObject* args)
+{
+	int globalID = 0;
+	PyObject* name = nullptr;
+	PARSE_ARGS(args, "iO", &globalID, &name);
+	PresentationClient* client = core->GetPresentationClient();
+	if (!client || !client->GetSessionInfo()) Py_RETURN_FALSE;
+	GET_GAME();
+	GET_ACTOR_GLOBAL();
+	globalID = int(actor->GetGlobalID());
+	std::string why;
+	const StringView view = PyString_AsStringView(name);
+	if (client->ExportCharacter(ieDword(globalID), std::string(view.c_str(), view.length()), &why)) Py_RETURN_NONE;
+	return PyString_FromStringObj(why.empty() ? std::string("this game cannot export characters here") : why);
+}
+
 PyDoc_STRVAR(GemRB_SessionRequestFile__doc,
 	     "===== SessionRequestFile =====\n\
 \n\
@@ -1348,10 +1381,16 @@ static bool PickedPortrait(const std::vector<uint8_t>& bytes, std::string& large
 	if (bytes.size() < 8) return (*why = "not a picture"), false;
 	const bool png = std::memcmp(bytes.data(), "\x89PNG", 4) == 0;
 	if (!png && (bytes[0] != 'B' || bytes[1] != 'M')) return (*why = "not a .bmp or .png picture"), false;
-	void* copy = malloc(bytes.size());
-	if (!copy) return (*why = "out of memory"), false;
-	std::memcpy(copy, bytes.data(), bytes.size());
-	auto image = GetImporter<ImageMgr>(png ? IE_PNG_CLASS_ID : IE_BMP_CLASS_ID, new MemoryStream("picked", copy, strpos_t(bytes.size())));
+	// images are resources, not importer plugins: the image importer registered for the extension
+	ResourceHolder<ImageMgr> image;
+	for (const ResourceDesc& desc : PluginMgr::Get()->GetResourceDesc(&ImageMgr::ID)) {
+		if (desc.GetExt() != (png ? "png" : "bmp")) continue;
+		void* copy = malloc(bytes.size());
+		if (!copy) return (*why = "out of memory"), false;
+		std::memcpy(copy, bytes.data(), bytes.size());
+		image = std::static_pointer_cast<ImageMgr>(desc.Create(new MemoryStream("picked", copy, strpos_t(bytes.size()))));
+		break;
+	}
 	if (!image) return (*why = "the picture cannot be read"), false;
 	const Size size = image->GetSize();
 	if (size.w <= 0 || size.h <= 0 || size.w > 4096 || size.h > 4096) return (*why = "the picture is larger than 4096x4096"), false;
@@ -14622,6 +14661,7 @@ static PyMethodDef GemRBMethods[] = {
 	METHOD(SessionImportCharacter, METH_VARARGS),
 	METHOD(SessionConvertImport, METH_VARARGS),
 	METHOD(IsConverted5e, METH_VARARGS),
+	METHOD(SessionExportCharacter, METH_VARARGS),
 	METHOD(SessionRequestFile, METH_VARARGS),
 	METHOD(SessionPickedFile, METH_NOARGS),
 	METHOD(SessionLevelUp, METH_VARARGS),

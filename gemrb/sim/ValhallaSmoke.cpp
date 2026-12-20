@@ -63,6 +63,15 @@ struct FakeHost {
 	uint64_t hostTick = 0;
 	uint64_t digest = StateHasher::OffsetBasis;
 	std::vector<std::string> traps; // what Valhalla would have trapped on
+	// the inbox of players' files and large messages (SPEC §20.11a): --live clients' uploads,
+	// offered at the start of the host tick after they arrive; ids never reused
+	struct Offered {
+		uint32_t id = 0;
+		uint32_t seat = 0;
+		std::vector<uint8_t> bytes;
+	};
+	std::vector<Offered> inbox;
+	uint32_t nextOffered = 1;
 	bool trace = false; // print every view and event digest
 
 	void Digest(int32_t player, const void* data, size_t length)
@@ -156,6 +165,59 @@ extern "C"
 		const auto* bytes = static_cast<const uint8_t*>(data);
 		host.events.emplace_back(player, std::vector<uint8_t>(bytes, bytes + length));
 		host.Digest(player, data, length);
+	}
+
+	// the inbox: only the manifest's message kind "upload" (index 3, after character, portrait, voice)
+	int32_t vh_offered_file_count(void)
+	{
+		return int32_t(host.inbox.size());
+	}
+
+	int32_t vh_offered_file_info(int32_t index, void* dst, size_t cap)
+	{
+		if (index < 0 || size_t(index) >= host.inbox.size()) return -1;
+		if (cap < 56) return -2;
+		const FakeHost::Offered& file = host.inbox[size_t(index)];
+		uint8_t* out = static_cast<uint8_t*>(dst);
+		std::memset(out, 0, 56);
+		const uint32_t fields[4] = { file.id, file.seat, 3, uint32_t(file.bytes.size()) };
+		for (size_t f = 0; f < 4; ++f) {
+			for (size_t b = 0; b < 4; ++b) {
+				out[f * 4 + b] = uint8_t(fields[f] >> (8 * b));
+			}
+		}
+		for (size_t b = 0; b < 8; ++b) {
+			out[16 + b] = uint8_t(host.hostTick >> (8 * b));
+		}
+		return 56;
+	}
+
+	int32_t vh_offered_file_read(int32_t id, int64_t offset, void* dst, size_t cap)
+	{
+		for (const FakeHost::Offered& file : host.inbox) {
+			if (int32_t(file.id) != id) continue;
+			if (offset < 0) return -1;
+			const size_t at = std::min(size_t(offset), file.bytes.size());
+			const size_t n = std::min(cap, file.bytes.size() - at);
+			if (n) std::memcpy(dst, file.bytes.data() + at, n);
+			return int32_t(n);
+		}
+		return -1;
+	}
+
+	int32_t vh_offered_file_drop(int32_t id)
+	{
+		for (auto it = host.inbox.begin(); it != host.inbox.end(); ++it) {
+			if (int32_t(it->id) != id) continue;
+			host.inbox.erase(it);
+			return 0;
+		}
+		return -1;
+	}
+
+	int32_t vh_offered_file_kind_n(const char* kind, size_t length)
+	{
+		return std::string(kind, length) == "upload" ? 3 : -1;
 	}
 
 	int32_t vh_asset_size(const char* path, size_t length)
@@ -299,7 +361,9 @@ namespace {
 
 // --live: clients of the session over a Unix socket, in lockstep with the host ticks. A client
 // sends its seat (u32), then for every record it gets (gemrb-server's GVD1 record: tick, view,
-// that seat's events) exactly one command frame (u32 length, the bytes; empty: nothing).
+// that seat's events) exactly one command frame (u32 length, the bytes; empty: nothing). Before
+// it may come a large message (Valhalla's message_send, SPEC §20.11a: an upload): u32 length with
+// bit 31 set, the bytes; it is put in the server's inbox for this host tick.
 struct LivePeer {
 	int fd = -1;
 	bool primed = false; // got a record, so a command is due
@@ -412,7 +476,18 @@ struct Live {
 				Drop(int(seat));
 				continue;
 			}
-			const uint32_t n = LE32(b);
+			uint32_t n = LE32(b);
+			if (n & 0x80000000u) { // a large message first (at most Valhalla's 4 MiB)
+				const uint32_t size = n & 0x7FFFFFFFu;
+				std::vector<uint8_t> message(std::min<uint32_t>(size, 4u << 20));
+				if (size == 0 || size > (4u << 20) || !LiveRead(peer.fd, message.data(), message.size()) || !LiveRead(peer.fd, b, 4)) {
+					Drop(int(seat));
+					continue;
+				}
+				fmt::print("live: seat {} sent a message of {} bytes at host tick {}\n", seat, size, host.hostTick);
+				host.inbox.push_back({ host.nextOffered++, uint32_t(seat), std::move(message) });
+				n = LE32(b);
+			}
 			std::vector<uint8_t> cmd(std::min<uint32_t>(n, 1u << 16));
 			if (n > (1u << 16) || !LiveRead(peer.fd, cmd.data(), cmd.size())) {
 				Drop(int(seat));

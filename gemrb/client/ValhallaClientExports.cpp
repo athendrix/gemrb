@@ -19,7 +19,9 @@
 #include "ClientPresenter.h"
 #include "ClientWorld.h"
 #include "Command.h"
+#include "DisplayMessage.h"
 #include "Game.h"
+#include "GameData.h"
 #include "Interface.h"
 #include "InterfaceConfig.h"
 #include "PresentationClient.h"
@@ -30,15 +32,20 @@
 #include "ValhallaServer.h"
 
 #include "Audio/MixerOutput.h"
+#include "GUI/TextArea.h"
+#include "GUI/TextEdit.h"
+#include "GUI/Window.h"
 #include "GUI/WindowManager.h"
 #include "Input/HostInput.h"
 #include "Logging/Logging.h"
+#include "Scriptable/Actor.h"
 #include "Strings/StringConversion.h"
 #include "Video/FramebufferHost.h"
 #include "Video/Video.h"
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cstdlib>
 #include <deque>
 #include <functional>
@@ -98,6 +105,32 @@ extern "C"
 	int32_t vh_file_read(int32_t handle, int64_t offset, void* dst, size_t cap);
 	VALHALLA_IMPORT(file_close)
 	int32_t vh_file_close(int32_t handle);
+	// optional host features (SPEC §5.2a): each answers -4 where the host lacks it (the manifest's
+	// [host] wants and [input] text), and feature_available says which this host has
+	VALHALLA_IMPORT(feature_available)
+	int32_t vh_feature_available(int32_t id);
+	// the system keyboard (SPEC §7.8): GemRB's text fields ask it, the typed text is recorded input
+	VALHALLA_IMPORT(text_request)
+	int32_t vh_text_request(int32_t player, const void* req, size_t len);
+	VALHALLA_IMPORT(text_event)
+	int32_t vh_text_event(int32_t player, void* out, size_t cap);
+	VALHALLA_IMPORT(text_cancel)
+	int32_t vh_text_cancel(int32_t player);
+	// the host draws GemRB's cursor at the pointer (SPEC §7.3c)
+	VALHALLA_IMPORT(cursor_set)
+	int32_t vh_cursor_set(const void* rgba, int32_t w, int32_t h, int32_t hotX, int32_t hotY);
+	// a file the player keeps (SPEC §6.5): an exported character
+	VALHALLA_IMPORT(file_save)
+	int32_t vh_file_save_n(const char* name, size_t nameLength, const char* type, size_t typeLength, const void* data, size_t length);
+	VALHALLA_IMPORT(file_save_status)
+	int32_t vh_file_save_status(int32_t handle);
+	// one large message to the server (SPEC §20.11a): a character's portraits and voice set
+	VALHALLA_IMPORT(message_send)
+	int32_t vh_message_send_n(const char* kind, size_t kindLength, const void* data, size_t length);
+	VALHALLA_IMPORT(message_status)
+	int32_t vh_message_status(int32_t handle);
+	VALHALLA_IMPORT(message_progress)
+	int32_t vh_message_progress(int32_t handle);
 }
 
 namespace {
@@ -129,6 +162,202 @@ void HostLog(const std::string& line)
 {
 	vh_log(line.data(), line.size());
 }
+
+// Valhalla's optional features this module uses (SPEC §5.2a)
+constexpr int32_t FeatureTextEntry = 7;
+constexpr int32_t FeatureFileSave = 9;
+constexpr int32_t FeatureClientMessages = 24;
+constexpr int32_t FeatureHostCursor = 25;
+// the manifest's message kind for a character's portraits and voice set ([[session.player_files]] upload)
+constexpr char UploadKind[] = "upload";
+
+void Put16(std::vector<uint8_t>& out, size_t v)
+{
+	out.push_back(uint8_t(v));
+	out.push_back(uint8_t(v >> 8));
+}
+
+// GemRB's text fields on Valhalla's system keyboard (SPEC §7.8): a field that wants text (the video
+// driver's StartTextInput: a field got the focus, was tapped, or the pad's text key) opens a request
+// with the field's text; the live edits (recorded per-seat input, one event a tick) replace the
+// field's text as they come, done keeps it (and is the field's Enter), cancel puts the text back.
+// The field's own rules still apply (its length, digits only); what it holds goes to the server
+// only through the commands that use it (a character's name, a save's), which check it there.
+class TextEntry {
+public:
+	bool available = false; // the host has text entry (feature_available)
+
+	// Only starts count: GemRB stops text input for any field that loses the focus, also one in a
+	// window that merely hides while another window's field has it, so a stop says nothing about
+	// the field the box is for. The box goes when that field is no longer the focused one.
+	void Started(bool on)
+	{
+		if (on) ++starts;
+	}
+
+	/** In valhalla_update, before input: the tick's event, then a request for a field that wants one. */
+	void Update()
+	{
+		if (!available || !core || !core->GetWindowManager()) return;
+		// nothing to look at before a field asked (the window manager may have no windows yet)
+		if (!open && starts == handled) return;
+		View* field = FocusedField();
+		if (open) {
+			// the box's field: the focused one, or still focused in its own window when another window
+			// took the focus from it (as the game's does on an area change, even from a modal one)
+			View* own = field == target || (!field && StillFocused(target)) ? target : nullptr;
+			std::array<uint8_t, 12 + 1024> event {};
+			const int32_t n = vh_text_event(0, event.data(), event.size());
+			if (n >= 12 && size_t(n) <= event.size() && own) Take(event.data(), size_t(n), own);
+			// another field took the focus, or the field went away: its box goes too. A field that is
+			// gone for a moment only (the GUI rebuilding its windows) keeps it: every change carries the
+			// whole text, so the next one after it is back puts everything in
+			lost = own || field ? (own ? 0 : LostUpdates) : lost + 1;
+			if (open && lost >= LostUpdates) {
+				vh_text_cancel(0);
+				open = false;
+				target = nullptr;
+			}
+		}
+		if (!open && field && starts != handled) {
+			handled = starts;
+			Open(field);
+		}
+	}
+
+private:
+	static uint16_t U16(const uint8_t* b) { return uint16_t(b[0] | (b[1] << 8)); }
+
+	/** The focused text field that takes typing: a TextEdit, or an editable TextArea (or a part of one). */
+	static View* FocusedField()
+	{
+		const WindowManager* manager = core->GetWindowManager();
+		if (manager->OpenWindows().empty()) return nullptr;
+		const Window* win = manager->GetFocusWindow();
+		View* view = win ? win->FocusedView() : nullptr;
+		for (int up = 0; view && up < 4; ++up, view = view->GetSuperView()) {
+			if (dynamic_cast<TextEdit*>(view)) return view;
+			const TextArea* area = dynamic_cast<TextArea*>(view);
+			if (area) return (area->Flags() & TextArea::Editable) ? view : nullptr;
+		}
+		return nullptr;
+	}
+
+	/** Whether field (only compared, never used) is still the focused view of an open, visible window. */
+	static bool StillFocused(const View* field)
+	{
+		for (const Window* win : core->GetWindowManager()->OpenWindows()) {
+			if (!win || !win->IsVisible()) continue;
+			const View* view = win->FocusedView();
+			for (int up = 0; view && up < 4; ++up, view = view->GetSuperView()) {
+				if (view == field) return true;
+			}
+		}
+		return false;
+	}
+
+	static String FieldText(View* field)
+	{
+		if (const TextEdit* edit = dynamic_cast<TextEdit*>(field)) return edit->QueryText();
+		if (const TextArea* area = dynamic_cast<TextArea*>(field)) return area->QueryText();
+		return String();
+	}
+
+	void Open(View* field)
+	{
+		const TextEdit* edit = dynamic_cast<TextEdit*>(field);
+		size_t maxChars = 256; // Valhalla's limit (a biography: as much as fits)
+		uint8_t mode = 0; // text
+		if (edit) {
+			maxChars = std::min<size_t>(std::max<size_t>(edit->MaxLength(), 1), 256);
+			if ((edit->Flags() & TextEdit::Numeric) && !(edit->Flags() & TextEdit::Alpha)) mode = 1; // digits
+		}
+		initial = FieldText(field);
+		std::string text = Valhalla::ToUTF8(initial);
+		// a text the keyboard cannot hold (too long, a line break) is not offered as the start:
+		// the field keeps it and the pad or a physical keyboard edit it as before
+		const bool typable = std::none_of(text.begin(), text.end(), [](char c) { return uint8_t(c) < 0x20 || uint8_t(c) == 0x7F; });
+		if (initial.size() > maxChars || text.size() > 1024 || !typable) {
+			HostLog("this text is too long for the keyboard: edit it with the keys");
+			return;
+		}
+		std::vector<uint8_t> request;
+		Put16(request, 0); // version
+		Put16(request, 0); // size, below
+		request.push_back(mode);
+		request.push_back(2); // inline: the field shows the text as it is typed
+		Put16(request, maxChars);
+		Put16(request, text.size());
+		Put16(request, 0); // no prompt: the window says what the field is for
+		request.insert(request.end(), text.begin(), text.end());
+		request[2] = uint8_t(request.size());
+		request[3] = uint8_t(request.size() >> 8);
+		const int32_t granted = vh_text_request(0, request.data(), request.size());
+		if (granted == -4) {
+			available = false; // the keys stay the way to type
+			return;
+		}
+		if (granted < 0) {
+			HostLog(fmt::format("the keyboard refused the field ({})", granted));
+			return;
+		}
+		open = true;
+		lost = 0;
+		target = field;
+	}
+
+	/** One text_event record: version, size, kind, mode, text_len, chars, caret, the text. */
+	void Take(const uint8_t* event, size_t n, View* field)
+	{
+		const uint8_t kind = event[4];
+		const size_t textLength = U16(event + 6);
+		if (U16(event) != 0 || U16(event + 2) != n || textLength + 12 > n || kind < 1 || kind > 3) return;
+		if (kind == 3) { // cancelled: the text as it was
+			Apply(field, initial);
+			Close();
+			return;
+		}
+		// the host checked it against the request (characters, length); checked again here
+		std::string text(reinterpret_cast<const char*>(event + 12), textLength);
+		text.erase(std::remove_if(text.begin(), text.end(), [](char c) { return uint8_t(c) < 0x20 || uint8_t(c) == 0x7F; }), text.end());
+		Apply(field, StringFromUtf8(text.c_str()));
+		if (kind == 2) { // done: as the field's Enter
+			TextEdit* edit = dynamic_cast<TextEdit*>(field);
+			if (edit && field == target) edit->PerformAction(TextEdit::Action::Done);
+			Close();
+		}
+	}
+
+	void Apply(View* field, String text) const
+	{
+		if (!field || field != target) return;
+		if (TextEdit* edit = dynamic_cast<TextEdit*>(field)) {
+			if (edit->QueryText() == text) return;
+			edit->SetText(std::move(text));
+			edit->PerformAction(TextEdit::Action::Change);
+		} else if (TextArea* area = dynamic_cast<TextArea*>(field)) {
+			if (area->QueryText() == text) return;
+			area->SetText(std::move(text));
+			area->PerformAction(TextArea::Action::Change);
+		}
+	}
+
+	void Close()
+	{
+		open = false;
+		target = nullptr;
+		// the field keeps the focus; a tap on it (or the pad's text key) asks again
+		if (VideoDriver) VideoDriver->StopTextInput();
+	}
+
+	static constexpr int LostUpdates = 15; // updates the box waits for its field to come back
+	int lost = 0;
+	uint64_t starts = 0;
+	uint64_t handled = 0;
+	bool open = false;
+	View* target = nullptr; // the field the open request is for (compared, never used once it lost the focus)
+	String initial;
+};
 
 // The mirror of the server's game, as ClientPlay keeps it, fed by valhalla_update.
 class ValhallaPlay : public PresentationClient {
@@ -162,7 +391,16 @@ public:
 	bool SendSessionUpload(const std::vector<Command>& chunks) override
 	{
 		// at most a few portraits and voice sets at once (each at most 2 MiB)
-		if (uploads.size() + chunks.size() > 4 * (SessionAssets::MaxVoiceSet / SessionAssets::ChunkSize)) return false;
+		const size_t waiting = uploads.size() + messageParts.size() + messageSent.size();
+		if (waiting + chunks.size() > 4 * (SessionAssets::MaxVoiceSet / SessionAssets::ChunkSize)) return false;
+		if (messages) {
+			// one large message (SPEC §20.11a) at the next update instead of a part a tick
+			if (session.uploadLeft == 0) session.uploadTotal = 0;
+			messageParts.insert(messageParts.end(), chunks.begin(), chunks.end());
+			session.uploadTotal += uint32_t(chunks.size());
+			session.uploadLeft = uint32_t(waiting + chunks.size());
+			return true;
+		}
 		uploads.insert(uploads.end(), chunks.begin(), chunks.end());
 		if (session.uploadLeft == 0) session.uploadTotal = 0;
 		session.uploadTotal += uint32_t(chunks.size());
@@ -304,8 +542,132 @@ public:
 		picked.name = name;
 	}
 
+	/**
+	 * The uploads waiting as one large message: sent at once, a message at a time; the session's
+	 * commands wait until it arrived (the character they make needs it). A message the host
+	 * cannot send, or that fails, goes a part a tick instead (the server checks both alike).
+	 */
+	void PumpMessage()
+	{
+		if (messageHandle > 0) {
+			const int32_t status = vh_message_status(messageHandle);
+			if (status == 0) { // sending: the parts the server has, for the start screen's progress
+				const int32_t got = vh_message_progress(messageHandle);
+				const size_t share = got > 0 && messageBytes ? std::min<size_t>(size_t(got), messageBytes) : 0;
+				const size_t left = messageSent.size() - messageSent.size() * share / messageBytes;
+				session.uploadLeft = uint32_t(left + messageParts.size() + uploads.size());
+				return;
+			}
+			messageHandle = 0;
+			if (status == 1) {
+				HostLog(fmt::format("the server has this seat's upload ({} bytes)", messageBytes));
+			} else {
+				HostLog(fmt::format("the upload as one message {}: sending it a part a tick", status == 2 ? "was cancelled" : "failed"));
+				uploads.insert(uploads.end(), messageSent.begin(), messageSent.end());
+			}
+			messageSent.clear();
+			session.uploadLeft = uint32_t(messageParts.size() + uploads.size());
+		}
+		if (messageParts.empty()) return;
+		// "GRBU", version 1, then each part: u16 length, a SerializeCommands() list of one CharacterAsset
+		std::vector<uint8_t> payload { 'G', 'R', 'B', 'U', 1 };
+		size_t parts = 0;
+		for (const Command& part : messageParts) {
+			const std::vector<uint8_t> bytes = SerializeCommands({ part });
+			if (bytes.size() > CommandMax || payload.size() + 2 + bytes.size() > Valhalla::MaxUploadMessage) break;
+			Put16(payload, bytes.size());
+			payload.insert(payload.end(), bytes.begin(), bytes.end());
+			++parts;
+		}
+		const int32_t handle = parts ? vh_message_send_n(UploadKind, sizeof(UploadKind) - 1, payload.data(), payload.size()) : -3;
+		if (handle > 0) {
+			messageHandle = handle;
+			messageBytes = payload.size();
+			messageSent.assign(messageParts.begin(), messageParts.begin() + std::ptrdiff_t(parts));
+			messageParts.erase(messageParts.begin(), messageParts.begin() + std::ptrdiff_t(parts));
+			return;
+		}
+		if (handle == -4) messages = false; // this host has no large messages
+		if (handle != -2) {
+			HostLog(fmt::format("the upload cannot go as one message ({}): sending it a part a tick", handle));
+			uploads.insert(uploads.end(), messageParts.begin(), messageParts.end());
+			messageParts.clear();
+		}
+	}
+
+	/** Exports a party member (PresentationClient::ExportCharacter): the files go to file_save one by one. */
+	bool ExportCharacter(ieDword globalID, const std::string& name, std::string* why) override
+	{
+		const auto fail = [why](const char* text) {
+			HostLog(fmt::format("no export: {}", text));
+			if (why) *why = text;
+			return false;
+		};
+		if (!fileSave) return fail("this device cannot keep files from the game");
+		Game* game = core ? core->GetGame() : nullptr;
+		const Actor* actor = game ? game->GetActorByGlobalID(globalID) : nullptr;
+		if (!actor || game->InParty(actor) < 0) return fail("no such party member");
+		if (session.seat < 0 || game->SeatOf(globalID) != uint8_t(session.seat)) return fail("you can export only your own characters");
+		if (saveHandle > 0 || !deviceFiles.empty()) return fail("the last export is still waiting for you");
+		const Valhalla::DetailBlob* blob = world.Detail(globalID);
+		Valhalla::ActorDetail detail;
+		if (!blob || !Valhalla::DecodeActorDetail(blob->bytes, detail) || detail.chr.size() < 8 || std::string(detail.chr.begin(), detail.chr.begin() + 4) != "CHR ") {
+			return fail("the server has not sent this character yet");
+		}
+		// the player's name for it: a plain base name (the host makes it one again)
+		std::string file;
+		for (char c : name) {
+			if (file.size() >= 32) break;
+			if (std::isalnum(uint8_t(c)) || c == ' ' || c == '-' || c == '_') file += c;
+		}
+		if (file.empty()) file = "character";
+		deviceFiles.push_back({ file, "chr", std::move(detail.chr) });
+		// its portraits under their own names, as the game's portraits folder wants them
+		for (const ResRef& portrait : { actor->LargePortrait, actor->SmallPortrait }) {
+			std::vector<uint8_t> bytes = PortraitBytes(portrait);
+			if (!bytes.empty()) deviceFiles.push_back({ portrait.c_str(), "bmp", std::move(bytes) });
+		}
+		exportName = file;
+		exportSaved = 0;
+		return true;
+	}
+
+	/** One export's files, one file_save prompt at a time; the outcome in the message window. */
+	void PumpSaves()
+	{
+		if (saveHandle > 0) {
+			const int32_t status = vh_file_save_status(saveHandle);
+			if (status == 0) return; // the player is choosing
+			saveHandle = 0;
+			if (status == 1) {
+				++exportSaved;
+			} else {
+				deviceFiles.clear(); // cancelled or failed: the rest is not asked for
+				Tell(fmt::format("{} was not exported{}", exportName, status == 2 ? "" : ": the device could not keep it"));
+				return;
+			}
+			if (deviceFiles.empty()) {
+				Tell(fmt::format("{} exported ({} file{})", exportName, exportSaved, exportSaved == 1 ? "" : "s"));
+				return;
+			}
+		}
+		if (deviceFiles.empty()) return;
+		const DeviceFile next = std::move(deviceFiles.front());
+		deviceFiles.pop_front();
+		const int32_t handle = vh_file_save_n(next.name.data(), next.name.size(), next.type.data(), next.type.size(), next.bytes.data(), next.bytes.size());
+		if (handle > 0) {
+			saveHandle = handle;
+			return;
+		}
+		if (handle == -4) fileSave = false;
+		deviceFiles.clear();
+		Tell(fmt::format("{} was not exported: this device cannot keep files from the game ({})", exportName, handle));
+	}
+
 	SessionInfo session;
 	int32_t fileRequest = 0;
+	bool messages = false; // the host takes large messages (client_messages)
+	bool fileSave = false; // the host saves files for the player (file_save)
 	PickedFile picked;
 	bool holdJoin = false;
 	std::function<void()> releaseJoin;
@@ -331,6 +693,8 @@ public:
 	std::vector<uint8_t> TakeCommands(size_t maxBytes)
 	{
 		std::vector<uint8_t> list;
+		PumpMessage();
+		PumpSaves();
 		// an upload's parts first, one a tick (Valhalla's command_max), then the session's own
 		// (saving, loading, a character that may use the upload), alone: they need no game here
 		if (!uploads.empty()) {
@@ -340,7 +704,8 @@ public:
 			if (list.size() <= maxBytes) return list;
 			list.clear();
 		}
-		if (!sessionCommands.empty()) {
+		// the session's commands wait for an upload going as a message (a character needs it there)
+		if (!sessionCommands.empty() && messageHandle <= 0 && messageParts.empty()) {
 			list = SerializeCommands({ sessionCommands.front() });
 			sessionCommands.erase(sessionCommands.begin());
 			if (list.size() <= maxBytes) return list;
@@ -372,11 +737,49 @@ public:
 	unsigned int tickMs = 1000 / 15;
 
 private:
+	/** A message window line for this player (an export's outcome). */
+	static void Tell(const std::string& text)
+	{
+		HostLog(text);
+		if (displaymsg) displaymsg->DisplayString(StringFromUtf8(text.c_str()));
+	}
+
+	/** A portrait's BMP as this machine has it: one the server sent (a player's own) or the game's. */
+	std::vector<uint8_t> PortraitBytes(const ResRef& portrait) const
+	{
+		std::vector<uint8_t> bytes;
+		if (portrait.IsEmpty()) return bytes;
+		std::string file = portrait.c_str();
+		std::transform(file.begin(), file.end(), file.begin(), [](char c) { return char(std::tolower(uint8_t(c))); });
+		const auto own = assets.find(file + ".bmp");
+		if (own != assets.end()) return own->second;
+		std::unique_ptr<DataStream> in { gamedata->GetResourceStream(portrait, IE_BMP_CLASS_ID, true) };
+		if (!in || in->Size() <= 0 || size_t(in->Size()) > SessionAssets::MaxPortrait * 4) return bytes;
+		bytes.resize(size_t(in->Size()));
+		if (in->Read(bytes.data(), bytes.size()) != static_cast<strret_t>(bytes.size())) bytes.clear();
+		return bytes;
+	}
+
 	std::unique_ptr<ClientPresenter> presenter = std::make_unique<ClientPresenter>();
 	Game* entered = nullptr;
 	uint64_t applied = 0;
 	std::vector<Command> sessionCommands;
 	std::deque<Command> uploads;
+	// an upload as one large message: parts waiting, parts on their way, its handle and size
+	std::vector<Command> messageParts;
+	std::vector<Command> messageSent;
+	int32_t messageHandle = 0;
+	size_t messageBytes = 0;
+	// an export: the files the player is offered one by one (file_save)
+	struct DeviceFile {
+		std::string name;
+		std::string type;
+		std::vector<uint8_t> bytes;
+	};
+	std::deque<DeviceFile> deviceFiles;
+	int32_t saveHandle = 0;
+	std::string exportName;
+	int exportSaved = 0;
 
 public:
 	/** The players' portraits and voice sets the server sent (SaveAction::Assets), by file name. */
@@ -508,8 +911,67 @@ public:
 		mapper.Dispatch(GetMilliseconds(), VideoDriver->GetScreenSize(), VideoDriver->InTextInput(), dispatch);
 	}
 
+	void TextInput(bool on) override { text.Started(on); }
+
+	// the host draws the cursor (SPEC §7.3c) at the pointer as often as it presents; GemRB's picture
+	// as straight RGBA, its hotspot the sprite's origin. Without the feature (or a picture the host
+	// does not take) the frame keeps its own cursor.
+	bool HostCursor(const Holder<Sprite2D>& cursor, bool grey) override
+	{
+		if (!hostCursor) return false;
+		if (!cursor) {
+			if (cursorShown || !cursorHidden) {
+				// a transparent pixel: no cursor over the game (cursor_clear would show the system's)
+				const uint32_t none = 0;
+				if (vh_cursor_set(&none, 1, 1, 0, 0) == -4) hostCursor = false;
+				cursorShown = nullptr;
+				cursorHidden = true;
+			}
+			return hostCursor;
+		}
+		if (cursor.get() == cursorShown && grey == cursorGrey && !cursorHidden) return true;
+		const Region& f = cursor->Frame;
+		if (f.w < 1 || f.h < 1 || f.w > 128 || f.h > 128 || f.x < 0 || f.y < 0 || f.x >= f.w || f.y >= f.h) {
+			HostCursor(nullptr, false); // the frame draws this one
+			return false;
+		}
+		std::vector<uint8_t> rgba(size_t(f.w) * size_t(f.h) * 4);
+		for (int y = 0; y < f.h; ++y) {
+			for (int x = 0; x < f.w; ++x) {
+				Color c = cursor->GetPixel(Point(x, y));
+				if (grey) { // as the frame's grey blit over a disabled window
+					const uint8_t v = uint8_t((int(c.r) + int(c.g) + int(c.b)) / 3 / 2);
+					c = Color(v, v, v, c.a);
+				}
+				uint8_t* px = &rgba[(size_t(y) * size_t(f.w) + size_t(x)) * 4];
+				px[0] = c.r;
+				px[1] = c.g;
+				px[2] = c.b;
+				px[3] = c.a;
+			}
+		}
+		const int32_t result = vh_cursor_set(rgba.data(), f.w, f.h, f.x, f.y);
+		if (result == -4) {
+			hostCursor = false;
+			return false;
+		}
+		if (result != 0) {
+			HostCursor(nullptr, false);
+			return false;
+		}
+		cursorShown = cursor.get();
+		cursorGrey = grey;
+		cursorHidden = false;
+		return true;
+	}
+
 	std::vector<uint32_t> pixels;
 	HostInputMapper mapper;
+	TextEntry text; // Valhalla's system keyboard for GemRB's text fields
+	bool hostCursor = false; // the host draws the cursor (feature host_cursor)
+	const Sprite2D* cursorShown = nullptr; // the picture the host has (compared only)
+	bool cursorGrey = false;
+	bool cursorHidden = false;
 	Size max { 1920, 1080 }; // the scratch frame (the manifest's max_size)
 	Size ready;
 	Size shown; // the last frame presented: the host measures pointers on it
@@ -946,6 +1408,13 @@ extern "C"
 		}
 		auto play = std::make_unique<ValhallaPlay>();
 		play->session.seat = vh_session_player();
+		// the optional features this host has (SPEC §5.2a)
+		play->messages = vh_feature_available(FeatureClientMessages) == 1;
+		play->fileSave = vh_feature_available(FeatureFileSave) == 1;
+		state.frame.text.available = vh_feature_available(FeatureTextEntry) == 1;
+		state.frame.hostCursor = vh_feature_available(FeatureHostCursor) == 1;
+		HostLog(fmt::format("host features: text entry {}, host cursor {}, file save {}, large messages {}", state.frame.text.available ? "yes" : "no",
+				    state.frame.hostCursor ? "yes" : "no", play->fileSave ? "yes" : "no", play->messages ? "yes" : "no"));
 		if (!joinSave.empty()) {
 			JoinSavedGame(joinSave, joinMaster);
 			state.joinedLocal = joinSave;
@@ -1013,6 +1482,8 @@ extern "C"
 			}
 		}
 
+		// the keyboard's text for this tick (recorded input), then the seat's other input
+		state.frame.text.Update();
 		// input now, so the render that follows shows what it did
 		ReadInput(state);
 		if (VideoDriver) VideoDriver->PumpEvents();

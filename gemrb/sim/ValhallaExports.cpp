@@ -5,7 +5,8 @@
 // The Valhalla session server ABI (Valhalla docs/SPEC.md §20.1, fork/VALHALLA.md): the exports
 // valhalla_server_init() and valhalla_server_tick() over the native Valhalla::Server, talking to
 // the host through Valhalla's real server imports (module "valhalla": log, seed, player_count,
-// player_active, command, view_publish, event_send, asset_size, asset_read).
+// player_active, command, view_publish, event_send, asset_size, asset_read, and the inbox's
+// offered_file_*).
 //
 // In server.wasm the imports are undefined symbols that wasm-ld turns into wasm imports. A
 // driver that links this file together with definitions of them (ValhallaSmoke.cpp, natively or
@@ -90,6 +91,46 @@ std::string Trim(const std::string& s)
 	if (begin == std::string::npos) return {};
 	const size_t end = s.find_last_not_of(" \t\r");
 	return s.substr(begin, end - begin + 1);
+}
+
+// The inbox (SPEC §20.11a): a client's upload (a character's portraits and voice set) arrives as one
+// message of the manifest's kind "upload" and goes to the server whole; anything else there (no
+// client of ours offers a file) is dropped unread. Every peer sees the same inbox at the same tick.
+void TakeInbox(Valhalla::Server& server)
+{
+	static const int32_t uploadKind = vh_offered_file_kind_n("upload", 6);
+	const int32_t count = vh_offered_file_count();
+	if (count <= 0) return;
+	const auto u32 = [](const uint8_t* b) {
+		return uint32_t(b[0]) | uint32_t(b[1]) << 8 | uint32_t(b[2]) << 16 | uint32_t(b[3]) << 24;
+	};
+	std::vector<int32_t> done;
+	for (int32_t i = 0; i < count; ++i) {
+		uint8_t info[56] {};
+		if (vh_offered_file_info(i, info, sizeof(info)) != int32_t(sizeof(info))) continue;
+		const uint32_t id = u32(info);
+		const uint32_t seat = u32(info + 4);
+		const uint32_t kind = u32(info + 8);
+		const uint32_t size = u32(info + 12);
+		done.push_back(int32_t(id));
+		if (uploadKind < 0 || kind != uint32_t(uploadKind) || seat >= Valhalla::MaxSeats || size == 0 || size > Valhalla::MaxUploadMessage) {
+			HostLog(fmt::format("seat {}'s file of kind {} ({} bytes) is not an upload: dropped", seat, kind, size));
+			continue;
+		}
+		std::vector<uint8_t> bytes(size);
+		size_t at = 0;
+		while (at < bytes.size()) {
+			const int32_t n = vh_offered_file_read(int32_t(id), int64_t(at), bytes.data() + at, bytes.size() - at);
+			if (n <= 0) break;
+			at += size_t(n);
+		}
+		if (at != bytes.size()) continue;
+		const Valhalla::SubmitResult result = server.SubmitUpload(uint8_t(seat), bytes.data(), bytes.size());
+		HostLog(fmt::format("seat {}'s upload: {} bytes, {} parts{}", seat, size, result.accepted, result.rejected ? ", refused" : ""));
+	}
+	for (int32_t id : done) {
+		vh_offered_file_drop(id);
+	}
 }
 
 // the command buffer for one seat's input (Valhalla's command_max is at most 1024 bytes)
@@ -374,6 +415,8 @@ extern "C"
 		for (uint8_t p : joined) {
 			server.SendSessionSave(p);
 		}
+		// a client's upload that arrived whole this tick, before the commands that use it
+		TakeInbox(server);
 		const uint8_t seats = server.Config().seats;
 		for (uint8_t p = 0; p < seats; ++p) {
 			const int32_t n = vh_command(p, buffer.data(), buffer.size());

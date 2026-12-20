@@ -20,7 +20,14 @@
 //   open windows' frames against the screen, the game's viewport over time;
 // - --type U:TEXT: the seat's keyboard (SPEC §7.3, the 32-byte key set) types TEXT from update U on,
 //   one key down for an update and up for the next (Shift held for capitals, '^' is Backspace,
-//   '|' is Enter), as a keyboard player does: the client must turn the keys into text itself.
+//   '|' is Enter, '~' Escape), as a keyboard player does: the client must turn the keys into text
+//   itself. While the client has the system keyboard open (text_request, SPEC §7.8) the keys type
+//   into it instead, as Valhalla's front ends do: every key is a live change of the whole text,
+//   Enter is done, Escape cancels (--no-text-entry: a host without it);
+// - the other optional features (SPEC §5.2a): large messages (message_send: over --live, the
+//   server gets them in its inbox; --no-messages: a host without them), file_save (--save-to DIR
+//   keeps the files there, never over one; otherwise the player cancels), the host cursor
+//   (--host-cursor: cursor_set is taken and logged, the frame then has no cursor).
 
 #include "ie_stats.h"
 
@@ -109,8 +116,29 @@ struct PickAnswer {
 	std::string path;
 };
 
+// the system keyboard's box (SPEC §7.8), open while the client's request is
+struct TextBox {
+	bool open = false;
+	uint8_t mode = 0;
+	size_t maxChars = 0;
+	std::string text; // UTF-8 (the script types ASCII)
+	std::vector<uint8_t> event; // this update's event (one a tick), text_event's record
+	unsigned long requests = 0;
+};
+
 struct Host {
 	std::string rom;
+	bool textEntry = true; // the optional features this host has (SPEC §5.2a)
+	bool messages = true;
+	bool hostCursor = false;
+	std::string saveTo; // --save-to: file_save writes here (otherwise the player cancels)
+	TextBox box;
+	int32_t saveHandle = 0;
+	int32_t saveStatus = -1;
+	std::vector<uint8_t> message; // a large message waiting for the next --live frame
+	int32_t messageHandle = 0;
+	int32_t messageStatus = -1; // 0 sending, 1 delivered (once sent), 3 failed
+	size_t messageSize = 0;
 	int32_t tickHz = 15; // the manifest's requirements.tick_hz
 	Size lastRenderDisplay; // display_changed: the display at the previous render
 	std::deque<PickAnswer> picks;
@@ -469,6 +497,167 @@ extern "C"
 		host.fileBytes.clear();
 		return 0;
 	}
+	// the optional features (SPEC §5.2a): 7 text_entry, 9 file_save, 23 text_live, 24 client_messages, 25 host_cursor
+	int32_t vh_feature_available(int32_t id)
+	{
+		switch (id) {
+			case 7:
+			case 23:
+				return host.textEntry ? 1 : 0;
+			case 9:
+				return 1;
+			case 24:
+				return host.messages ? 1 : 0;
+			case 25:
+				return host.hostCursor ? 1 : 0;
+			default:
+				return 0;
+		}
+	}
+	// the system keyboard (SPEC §7.8), checked as Valhalla checks it
+	int32_t vh_text_request(int32_t player, const void* req, size_t len)
+	{
+		if (!host.textEntry) return -4;
+		if (player != 0) return -2;
+		const uint8_t* r = static_cast<const uint8_t*>(req);
+		if (len < 12 || len > 1164) return -3;
+		const auto u16 = [r](size_t at) { return size_t(r[at] | (r[at + 1] << 8)); };
+		const uint8_t flags = r[5];
+		if (u16(0) != 0 || u16(2) != len || r[4] > 3 || flags > 2 || u16(6) < 1 || u16(6) > 256) return -1;
+		if (u16(8) > 1024 || u16(10) > 128 || 12 + u16(8) + u16(10) != len) return -3;
+		host.box.open = true;
+		host.box.mode = r[4];
+		host.box.maxChars = u16(6);
+		host.box.text.assign(reinterpret_cast<const char*>(r + 12), u16(8));
+		if (host.box.text.size() > host.box.maxChars) return -1;
+		host.box.event.clear();
+		++host.box.requests;
+		fprintf(stderr, "[host] keyboard open (mode %d, at most %zu characters): '%s'\n", int(host.box.mode), host.box.maxChars, host.box.text.c_str());
+		return flags; // live edits, inline as asked
+	}
+	int32_t vh_text_event(int32_t player, void* out, size_t cap)
+	{
+		if (!host.textEntry) return -4;
+		if (player != 0) return -2;
+		if (host.box.event.empty()) return 0;
+		const std::vector<uint8_t> event = std::move(host.box.event);
+		host.box.event.clear();
+		memcpy(out, event.data(), std::min(cap, event.size()));
+		return int32_t(event.size());
+	}
+	int32_t vh_text_cancel(int32_t player)
+	{
+		if (!host.textEntry) return -4;
+		if (player != 0) return -2;
+		if (host.box.open) fprintf(stderr, "[host] keyboard closed by the game\n");
+		host.box.open = false;
+		host.box.event.clear();
+		return 0;
+	}
+	// the host cursor (SPEC §7.3c): taken and logged; the frame then shows none
+	int32_t vh_cursor_set(const void*, int32_t w, int32_t h, int32_t hotX, int32_t hotY)
+	{
+		if (!host.hostCursor) return -4;
+		if (w < 1 || h < 1 || w > 128 || h > 128 || hotX < 0 || hotY < 0 || hotX >= w || hotY >= h) return -1;
+		fprintf(stderr, "[host] cursor %dx%d, hotspot %d,%d\n", w, h, hotX, hotY);
+		return 0;
+	}
+	// a file the player keeps (SPEC §6.5): into --save-to as Valhalla's headless run does, else cancelled
+	int32_t vh_file_save_n(const char* name, size_t nameLength, const char* type, size_t typeLength, const void* data, size_t length)
+	{
+		if (host.saveHandle > 0 && host.saveStatus == 0) return -2;
+		if (!nameLength || !typeLength || !length || typeLength > 8) return -1;
+		if (length > (32u << 20)) return -3;
+		std::string base(name, nameLength);
+		for (char& c : base) {
+			if (uint8_t(c) < 0x20 || strchr("<>:\"|?*\\/`$;&", c)) c = '_';
+		}
+		if (base.find("..") != std::string::npos || base.size() > 64) return -1;
+		const std::string ext(type, typeLength);
+		if (!std::all_of(ext.begin(), ext.end(), [](char c) { return std::islower(uint8_t(c)) || std::isdigit(uint8_t(c)); })) return -1;
+		++host.saveHandle;
+		host.saveStatus = 2;
+		if (!host.saveTo.empty()) {
+			std::string file = host.saveTo + "/" + base + "." + ext;
+			for (int n = 1; access(file.c_str(), F_OK) == 0 && n < 100; ++n) {
+				file = host.saveTo + "/" + base + " (" + std::to_string(n) + ")." + ext;
+			}
+			FILE* f = fopen(file.c_str(), "wbx");
+			host.saveStatus = f && fwrite(data, 1, length, f) == length ? 1 : 3;
+			if (f) fclose(f);
+			fprintf(stderr, "[host] file_save %s.%s, %zu bytes: %s\n", base.c_str(), ext.c_str(), length, host.saveStatus == 1 ? file.c_str() : "failed");
+		} else {
+			fprintf(stderr, "[host] file_save %s.%s, %zu bytes: cancelled\n", base.c_str(), ext.c_str(), length);
+		}
+		return host.saveHandle;
+	}
+	int32_t vh_file_save_status(int32_t handle)
+	{
+		if (handle != host.saveHandle || host.saveStatus < 0) return -1;
+		const int32_t status = host.saveStatus;
+		host.saveStatus = -1; // reported once
+		return status;
+	}
+	// one large message (SPEC §20.11a): sent with the next --live command frame
+	int32_t vh_message_send_n(const char* kind, size_t kindLength, const void* data, size_t length)
+	{
+		if (!host.messages) return -4;
+		if (std::string(kind, kindLength) != "upload") return -1;
+		if (host.messageHandle > 0 && host.messageStatus == 0) return -2;
+		if (length == 0 || length > (4u << 20)) return -3;
+		const uint8_t* bytes = static_cast<const uint8_t*>(data);
+		host.message.assign(bytes, bytes + length);
+		host.messageSize = length;
+		host.messageStatus = host.liveFd >= 0 ? 0 : 3;
+		fprintf(stderr, "[host] message of %zu bytes\n", length);
+		return ++host.messageHandle;
+	}
+	int32_t vh_message_status(int32_t handle)
+	{
+		if (handle != host.messageHandle || host.messageStatus < 0) return -1;
+		const int32_t status = host.messageStatus;
+		if (status != 0) host.messageStatus = -1; // a finished one is reported once
+		return status;
+	}
+	int32_t vh_message_progress(int32_t handle)
+	{
+		if (handle != host.messageHandle || host.messageStatus < 0) return -1;
+		return host.messageStatus == 0 && !host.message.empty() ? 0 : int32_t(host.messageSize);
+	}
+}
+
+// the keyboard's event record (SPEC §7.8): version 0, size, kind, mode, text_len, chars, caret, text
+static void SendTextEvent(uint8_t kind)
+{
+	const std::string text = kind == 3 ? std::string() : host.box.text;
+	std::vector<uint8_t>& e = host.box.event;
+	e.assign(12, 0);
+	e[2] = uint8_t((12 + text.size()) & 0xFF);
+	e[3] = uint8_t((12 + text.size()) >> 8);
+	e[4] = kind;
+	e[5] = host.box.mode;
+	e[6] = uint8_t(text.size());
+	e[7] = uint8_t(text.size() >> 8);
+	e[8] = e[10] = uint8_t(text.size());
+	e[9] = e[11] = uint8_t(text.size() >> 8);
+	e.insert(e.end(), text.begin(), text.end());
+}
+
+// a key typed into the open box: a live change, Enter done, Escape cancelled (the box then closes)
+static void TypeIntoBox(char c)
+{
+	if (c == '|' || c == '~') {
+		SendTextEvent(c == '|' ? 2 : 3);
+		host.box.open = false;
+		fprintf(stderr, "[host] keyboard %s: '%s'\n", c == '|' ? "done" : "cancelled", host.box.text.c_str());
+		return;
+	}
+	if (c == '^') {
+		if (!host.box.text.empty()) host.box.text.pop_back();
+	} else if (host.box.text.size() < host.box.maxChars && (host.box.mode != 1 || std::isdigit(uint8_t(c)) || c == '.' || c == '-')) {
+		host.box.text += c;
+	}
+	SendTextEvent(1);
 }
 
 // --type: a character's key (USB HID usage): letters, digits, space, '^' Backspace, '|' Enter; 0 for others
@@ -481,6 +670,7 @@ static int UsageOf(char c)
 	if (c == ' ') return 44;
 	if (c == '^') return 42;
 	if (c == '|') return 40;
+	if (c == '~') return 41; // Escape
 	if (c == '-') return 45;
 	return 0;
 }
@@ -569,6 +759,14 @@ int main(int argc, char* argv[])
 			const size_t colon = v.find(':');
 			ok = colon != std::string::npos;
 			if (ok) host.picks.push_back({ v.substr(0, colon), v.substr(colon + 1) });
+		} else if (arg == "--no-text-entry") {
+			host.textEntry = false;
+		} else if (arg == "--no-messages") {
+			host.messages = false;
+		} else if (arg == "--host-cursor") {
+			host.hostCursor = true;
+		} else if (arg == "--save-to" && hasValue) {
+			host.saveTo = argv[++i];
 		} else if (arg == "--seat" && hasValue) {
 			host.seat = int32_t(std::strtol(argv[++i], nullptr, 10));
 			ok = host.seat >= 0 && host.seat < 16;
@@ -580,7 +778,7 @@ int main(int argc, char* argv[])
 					"  [--pointer U:X,Y[,BUTTONS]]... [--viewport-at U]... [--renders-per-update N] [--updates N]\n"
 					"  [--python U:CODE]... [--shot-at U:FILE.ppm]... [--report-party]\n"
 					"  [--report-windows] [--bench] [--shot FILE.ppm] [--seat N] [--pick-file KIND:PATH]...\n"
-					"  [--type U:TEXT]...\n");
+					"  [--type U:TEXT]... [--no-text-entry] [--no-messages] [--host-cursor] [--save-to DIR]\n");
 			return 2;
 		}
 	}
@@ -647,6 +845,10 @@ int main(int argc, char* argv[])
 		for (const TypeAt& t : typing) {
 			// a key down on even updates after U, up on odd ones
 			if (u < t.update || (u - t.update) % 2 != 0 || (u - t.update) / 2 >= t.text.size()) continue;
+			if (host.box.open) { // the system keyboard has the keys
+				TypeIntoBox(t.text[(u - t.update) / 2]);
+				continue;
+			}
 			const int usage = UsageOf(t.text[(u - t.update) / 2]);
 			if (usage <= 0) continue;
 			host.keys[size_t(usage) / 8] |= uint8_t(1u << (usage % 8));
@@ -661,6 +863,16 @@ int main(int argc, char* argv[])
 			}
 		}
 		if (live) {
+			// a large message first (bit 31 of its length), whole: the server's inbox has it this tick
+			if (!host.message.empty()) {
+				const bool sent = LiveSend32(0x80000000u | uint32_t(host.message.size())) && LiveIO(false, host.message.data(), host.message.size());
+				host.message.clear();
+				if (host.messageStatus == 0) host.messageStatus = sent ? 1 : 3;
+				if (!sent) {
+					fprintf(stderr, "gemrb-valhalla-client-host: the session server is gone\n");
+					break;
+				}
+			}
 			// the update's command (none: an empty frame), as Valhalla sends one per player and tick
 			if (!LiveSend32(uint32_t(host.command.size())) || !LiveIO(false, host.command.data(), host.command.size())) {
 				fprintf(stderr, "gemrb-valhalla-client-host: the session server is gone\n");

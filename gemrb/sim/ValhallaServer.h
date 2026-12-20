@@ -319,6 +319,13 @@ namespace Valhalla {
 		 * seat as CommandRejected events after the next simulation tick.
 		 */
 		SubmitResult Submit(uint8_t seat, const uint8_t* data, size_t length);
+		/**
+		 * One seat's upload message (DecodeUploadMessage), which arrived whole at this host tick
+		 * (Valhalla's inbox): its parts are checked as commands and taken at the next simulation
+		 * tick, in order, before that tick's commands, without the per tick limit on parts. A
+		 * message that does not decode, or a part that is refused, refuses all of it.
+		 */
+		SubmitResult SubmitUpload(uint8_t seat, const uint8_t* data, size_t length);
 		/** Reports input refused before decoding (e.g. longer than the host's buffer). */
 		void Reject(uint8_t seat, size_t index, RejectReason reason, const std::string& why);
 
@@ -462,6 +469,7 @@ namespace Valhalla {
 		std::vector<bool> active; // per seat: in the session (SetSeatActive)
 		std::map<uint8_t, uint8_t> sentPermissions; // the seats' permissions the last Permissions event had (none: the defaults)
 		std::vector<Command> accepted; // waiting for the next simulation tick
+		std::vector<Command> uploadParts; // upload messages' parts, for the next simulation tick
 		std::vector<OutEvent> pendingEvents; // rejections reported before the next tick
 		std::vector<OutEvent> events; // the last tick's
 		size_t simEvents = 0; // simulation events this tick
@@ -851,6 +859,19 @@ namespace Valhalla {
 	/** UTF-16 (GemRB's String) to UTF-8; invalid surrogates become U+FFFD. */
 	std::string ToUTF8(const String& text);
 
+	/** The largest upload message (the manifest's [[session.player_files]] upload, max_kb 3072): two
+	 * portraits, a voice set and a .chr at their largest with the parts' headers fit. */
+	constexpr size_t MaxUploadMessage = 3 * 1024 * 1024;
+	/** Parts of one upload message: a voice set at its largest (2 MiB) with two portraits and a .chr, in ChunkSize parts. */
+	constexpr size_t MaxUploadMessageParts = 4096;
+	/**
+	 * A client's upload as one large message (Valhalla SPEC §20.11a; fork/VALHALLA.md, "Portraits
+	 * and voice sets"): "GRBU", version 1, then parts, each a u16 length (1..commandMax) and a
+	 * SerializeCommands() list of exactly one CharacterAsset command, nothing left over. Untrusted:
+	 * false (why set) for anything else; the parts' bytes are then checked as the commands always
+	 * are (CheckSessionCommand, SessionAssets::TakeChunk).
+	 */
+	bool DecodeUploadMessage(const uint8_t* data, size_t length, size_t commandMax, std::vector<Command>& parts, std::string* why);
 }
 }
 

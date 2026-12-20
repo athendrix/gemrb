@@ -266,6 +266,107 @@ TEST(SessionCommands, DescriptionRoundTripAndFuzz)
 	}
 }
 
+namespace {
+	// a client's upload as one large message (ValhallaClientExports.cpp's PumpMessage builds it alike)
+	std::vector<uint8_t> UploadMessage(const std::vector<Command>& parts)
+	{
+		std::vector<uint8_t> out { 'G', 'R', 'B', 'U', 1 };
+		for (const Command& part : parts) {
+			const std::vector<uint8_t> bytes = SerializeCommands({ part });
+			out.push_back(uint8_t(bytes.size()));
+			out.push_back(uint8_t(bytes.size() >> 8));
+			out.insert(out.end(), bytes.begin(), bytes.end());
+		}
+		return out;
+	}
+
+	std::vector<Command> UploadParts(SessionAssets::Kind kind, const std::vector<uint8_t>& bytes, char suffix = 0, size_t count = 0)
+	{
+		std::vector<Command> parts;
+		for (const SessionAssets::Chunk& chunk : SessionAssets::Chunks(kind, bytes, suffix, count)) {
+			Command cmd(CommandVerb::CharacterAsset);
+			cmd.ints = { chunk.kind, chunk.offset, chunk.total, chunk.clip };
+			cmd.text = chunk.bytes;
+			parts.push_back(std::move(cmd));
+		}
+		return parts;
+	}
+}
+
+TEST(SessionCommands, UploadMessagesDecodeStrictlyAndFuzz)
+{
+	// a full size portrait pair as one message: every part comes back as it went
+	std::vector<Command> parts = UploadParts(SessionAssets::Kind::LargePortrait, AssetSamples::Bmp(210, 330, 24, 3));
+	const std::vector<Command> small = UploadParts(SessionAssets::Kind::SmallPortrait, AssetSamples::Bmp(54, 84, 24, 3));
+	parts.insert(parts.end(), small.begin(), small.end());
+	const std::vector<uint8_t> message = UploadMessage(parts);
+	std::vector<Command> back;
+	std::string why;
+	ASSERT_TRUE(Valhalla::DecodeUploadMessage(message.data(), message.size(), 1024, back, &why)) << why;
+	ASSERT_EQ(back.size(), parts.size());
+	for (size_t i = 0; i < parts.size(); ++i) {
+		EXPECT_EQ(back[i].verb, CommandVerb::CharacterAsset);
+		EXPECT_EQ(back[i].ints, parts[i].ints) << i;
+		EXPECT_EQ(back[i].text, parts[i].text) << i;
+	}
+	// refused: no magic, another version, nothing in it, a part cut short, an empty part, a part over
+	// command_max, a part that is another command (or two), bytes left over, more than its size
+	std::vector<uint8_t> bad = message;
+	bad[0] = 'X';
+	EXPECT_FALSE(Valhalla::DecodeUploadMessage(bad.data(), bad.size(), 1024, back, &why));
+	bad = message;
+	bad[4] = 2;
+	EXPECT_FALSE(Valhalla::DecodeUploadMessage(bad.data(), bad.size(), 1024, back, &why));
+	EXPECT_FALSE(Valhalla::DecodeUploadMessage(message.data(), 5, 1024, back, &why));
+	EXPECT_FALSE(Valhalla::DecodeUploadMessage(message.data(), message.size() - 1, 1024, back, &why));
+	EXPECT_FALSE(Valhalla::DecodeUploadMessage(nullptr, 0, 1024, back, &why));
+	bad = { 'G', 'R', 'B', 'U', 1, 0, 0 };
+	EXPECT_FALSE(Valhalla::DecodeUploadMessage(bad.data(), bad.size(), 1024, back, &why));
+	EXPECT_FALSE(Valhalla::DecodeUploadMessage(message.data(), message.size(), 100, back, &why));
+	Command other(CommandVerb::StartGame);
+	bad = UploadMessage({ other });
+	EXPECT_FALSE(Valhalla::DecodeUploadMessage(bad.data(), bad.size(), 1024, back, &why));
+	const std::vector<uint8_t> two = SerializeCommands({ parts[0], parts[1] });
+	bad = { 'G', 'R', 'B', 'U', 1, uint8_t(two.size()), uint8_t(two.size() >> 8) };
+	bad.insert(bad.end(), two.begin(), two.end());
+	EXPECT_FALSE(Valhalla::DecodeUploadMessage(bad.data(), bad.size(), 1024, back, &why));
+	bad = message;
+	bad.push_back(0);
+	EXPECT_FALSE(Valhalla::DecodeUploadMessage(bad.data(), bad.size(), 1024, back, &why));
+	std::vector<uint8_t> huge(Valhalla::MaxUploadMessage + 1, 0);
+	std::copy(message.begin(), message.begin() + 5, huge.begin());
+	EXPECT_FALSE(Valhalla::DecodeUploadMessage(huge.data(), huge.size(), 1024, back, &why));
+	// 20000 mutated messages: refused, or every part is a CharacterAsset within command_max
+	std::mt19937 rng(41);
+	for (int i = 0; i < 20000; ++i) {
+		std::vector<uint8_t> m = message;
+		const int edits = 1 + int(rng() % 8);
+		for (int e = 0; e < edits; ++e) {
+			switch (rng() % 4) {
+				case 0:
+					m[rng() % m.size()] = uint8_t(rng());
+					break;
+				case 1:
+					m.resize(rng() % (m.size() + 1));
+					break;
+				case 2:
+					m.insert(m.begin() + std::ptrdiff_t(rng() % (m.size() + 1)), uint8_t(rng()));
+					break;
+				default:
+					if (m.size() > 7) m[5 + rng() % 2] = uint8_t(rng());
+					break;
+			}
+			if (m.empty()) break;
+		}
+		std::vector<Command> got;
+		if (!Valhalla::DecodeUploadMessage(m.data(), m.size(), 1024, got, &why)) continue;
+		ASSERT_FALSE(got.empty());
+		for (const Command& cmd : got) {
+			ASSERT_EQ(cmd.verb, CommandVerb::CharacterAsset);
+		}
+	}
+}
+
 TEST(SessionCommands, LevelUpChoicesRoundTripAndFuzz)
 {
 	SessionLevelUp::Choices choices;
@@ -1001,6 +1102,77 @@ TEST_F(SessionRealDataTest, PortraitsAndVoiceSetsTravelThroughTheSession)
 		for (const std::string& file : { largeName + ".bmp", smallName + ".bmp", setName + "a.wav", setName + "0.wav" }) {
 			EXPECT_NE(savText.find(file), std::string::npos) << file;
 		}
+		hashes[replica] = server.StateHash();
+	}
+	EXPECT_EQ(hashes[0], hashes[1]);
+}
+
+TEST_F(SessionRealDataTest, AnUploadComesAsOneMessage)
+{
+	// a seat's own full size portraits (BG2:EE's 210x330 and 54x84, 24-bit) and a voice set of
+	// 37 clips (about 1.8 MiB) as one large message (Valhalla SPEC §20.11a): taken whole at the next
+	// tick, before that tick's commands, past the per tick limit on parts, checked as the parts
+	// always are; the character made with them right after; both replicas equal
+	const std::vector<uint8_t> large = AssetSamples::Bmp(210, 330, 24, 9);
+	const std::vector<uint8_t> small = AssetSamples::Bmp(54, 84, 24, 9);
+	std::map<char, std::vector<uint8_t>> clips;
+	for (size_t i = 0; i < SessionAssets::MaxClips; ++i) {
+		clips[SessionAssets::ClipSuffixes[i]] = AssetSamples::Ogg(48000, uint8_t(i + 1));
+	}
+	const std::string largeName = SessionAssets::PortraitName(large, true);
+	const std::string smallName = SessionAssets::PortraitName(small, false);
+	const std::string setName = SessionAssets::VoiceSetName(clips);
+	std::vector<Command> parts = UploadParts(SessionAssets::Kind::LargePortrait, large);
+	for (const std::vector<Command>& more : { UploadParts(SessionAssets::Kind::SmallPortrait, small) }) {
+		parts.insert(parts.end(), more.begin(), more.end());
+	}
+	size_t voiceBytes = 0;
+	for (const auto& clip : clips) {
+		const std::vector<Command> more = UploadParts(SessionAssets::Kind::VoiceClip, clip.second, clip.first, clips.size());
+		parts.insert(parts.end(), more.begin(), more.end());
+		voiceBytes += clip.second.size();
+	}
+	EXPECT_GT(voiceBytes, 1700000u);
+	const std::vector<uint8_t> message = UploadMessage(parts);
+	ASSERT_LE(message.size(), Valhalla::MaxUploadMessage);
+
+	uint64_t hashes[2] = {};
+	for (int replica = 0; replica < 2; ++replica) {
+		Server server;
+		StartLobby(server);
+		NewCampaign(server, false);
+		CacheDir& cache = core->GetCache();
+		const std::vector<std::string> files { largeName + ".bmp", smallName + ".bmp", setName + "a.wav", setName + "0.wav" };
+		for (const std::string& file : files) {
+			cache.Remove(file);
+		}
+		const SessionCharGen::Roll roll1 = RollFor(server, 1, "ELF", "THIEF");
+		SessionCharGen::Description d = Describe("ELF", "THIEF", 0x13, roll1, false, "Message");
+		d.portraitLarge = ResRef(largeName);
+		d.portraitSmall = ResRef(smallName);
+		d.sound = setName;
+		// a mangled message is refused whole, and nothing of it is kept
+		std::vector<uint8_t> mangled = message;
+		mangled[message.size() / 2] ^= 0x5A;
+		mangled.resize(message.size() - 3);
+		EXPECT_EQ(server.SubmitUpload(1, mangled.data(), mangled.size()).accepted, 0u);
+		server.SimTick();
+		EXPECT_TRUE(HasEvent(server, 1, Valhalla::EventType::CommandRejected));
+		EXPECT_TRUE(Refused(server, 1, d));
+		// the whole message at once, then the character in the next tick
+		ASSERT_EQ(server.SubmitUpload(1, message.data(), message.size()).accepted, parts.size());
+		server.SimTick();
+		ASSERT_FALSE(HasEvent(server, 1, Valhalla::EventType::CommandRejected));
+		ASSERT_EQ(Send(server, 1, { Character(d) }).accepted, 1u);
+		server.SimTick();
+		ASSERT_FALSE(HasEvent(server, 1, Valhalla::EventType::CommandRejected));
+		ASSERT_EQ(server.PendingCharacters(), 1u);
+		for (const std::string& file : files) {
+			EXPECT_TRUE(cache.Exists(file)) << file;
+		}
+		// a seat that is not in the session sends nothing
+		server.SetSeatActive(3, false);
+		EXPECT_EQ(server.SubmitUpload(3, message.data(), message.size()).accepted, 0u);
 		hashes[replica] = server.StateHash();
 	}
 	EXPECT_EQ(hashes[0], hashes[1]);
