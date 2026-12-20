@@ -266,6 +266,9 @@ IF (BUILD_TESTING)
     ENDIF()
   ENDIF()
 
+  # the framebuffer driver's software and gfx2d frames compared (the client host's reference gfx2d)
+  TARGET_SOURCES(Test_gemrb_core PRIVATE tests/core/Test_Gfx2dDriver.cpp plugins/FBVideo/FBVideo.cpp plugins/FBVideo/Gfx2dRenderer.cpp client/Gfx2dReference.cpp)
+
   target_compile_definitions(Test_gemrb_core PRIVATE _USE_MATH_DEFINES)
   target_include_directories(Test_gemrb_core PRIVATE ${ZLIB_INCLUDE_DIR})
   TARGET_LINK_LIBRARIES(Test_gemrb_core GTest::gtest GTest::gtest_main gemrb_core ${Iconv_LIBRARY} ${ZLIB_LIBRARY})

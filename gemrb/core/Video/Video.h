@@ -136,6 +136,9 @@ public:
 	 * receive input apart from drawing, such as the Valhalla client's update). */
 	int PumpEvents() { return PollEvents(); }
 	VideoBufferPtr CreateBuffer(const Region&, BufferFormat = BufferFormat::DISPLAY);
+	/** A buffer for wall stencils (Map::DrawStencil), read per pixel by blits with the STENCIL
+	 * flags: drivers that keep buffers out of reach (the fb driver's gfx2d mode) keep these. */
+	virtual VideoBufferPtr CreateStencilBuffer(const Region& r) { return CreateBuffer(r, BufferFormat::DISPLAY_ALPHA); }
 	void PushDrawingBuffer(const VideoBufferPtr&);
 	void PopDrawingBuffer();
 	void SetStencilBuffer(const VideoBufferPtr&);

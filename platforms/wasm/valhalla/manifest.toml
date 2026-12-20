@@ -10,10 +10,15 @@ license = "GPL-2.0-or-later"
 description = "GemRB's demo game, co-op: a deterministic server and GemRB as each seat's client"
 
 [requirements]
-# the client: GemRB with CPython, the framebuffer (8 MiB at max_size) and the game's caches; the
-# server needs about 25 MiB for the demo. A full game needs more (see platforms/wasm/README.md).
+# the client: GemRB with CPython and the game's caches (and the framebuffer, 8 MiB at max_size, on
+# a host without gfx2d); the server needs about 25 MiB for the demo. A full game needs more (see
+# platforms/wasm/README.md).
 memory_max_mb = 256
-graphics = "fb2d"
+# the client draws through the host's 2D drawing service (SPEC §6.3; fork/CLIENT.md, "Drawing
+# through gfx2d"): sprites, tiles and glyphs as textures, 8-bit art with palettes, GemRB's windows
+# as render targets. fb_present stays the fallback (ValhallaGfx2d = 0, or a service that does not
+# answer); gfx2d is a hard feature (SPEC §5.2a): every current host has it
+graphics = "gfx2d"
 # the mouse, the keyboard and touch as themselves (SPEC §7.3, §7.3a: "keyboard" gives the client the
 # physical keys instead of keys-as-pad, "touch" hides a touch front end's on-screen pad); the pad
 # stays (controller mode, fork/CONTROLLER.md)
@@ -22,6 +27,12 @@ inputs = ["gamepad", "pointer", "keyboard", "touch"]
 # runs a simulation tick every tick_hz / 15 ticks, the clients read it with tick_hz); clients
 # draw at the display's rate in between
 tick_hz = 15
+
+[requirements.gfx2d]
+# the client's texture cache keeps three quarters of this (least recently used out; render targets
+# and the image atlas take the rest); an EE area at 1920x1080 with its windows is about 45 MiB
+texture_mb = 256
+max_textures = 8192
 
 [display]
 # the safe area pointers are measured in; GemRB's smallest screen

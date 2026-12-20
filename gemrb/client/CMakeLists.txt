@@ -72,7 +72,7 @@ TARGET_INCLUDE_DIRECTORIES(gemrb-valhalla-client-smoke PRIVATE ${CMAKE_CURRENT_S
 IF(NOT SIM_ONLY AND NOT CMAKE_SYSTEM_NAME STREQUAL "WASI" AND UNIX)
 	# client.wasm's exports built natively under a scripted host (display size, pointer, frames):
 	# the display checks below, and the module's frame profiled natively
-	ADD_EXECUTABLE(gemrb-valhalla-client-host ValhallaClientHost.cpp ValhallaClientExports.cpp ClientPresenter.cpp)
+	ADD_EXECUTABLE(gemrb-valhalla-client-host ValhallaClientHost.cpp ValhallaClientExports.cpp ClientPresenter.cpp Gfx2dReference.cpp)
 	link_client_target(gemrb-valhalla-client-host)
 	TARGET_INCLUDE_DIRECTORIES(gemrb-valhalla-client-host PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../sim)
 	IF(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
@@ -81,6 +81,14 @@ IF(NOT SIM_ONLY AND NOT CMAKE_SYSTEM_NAME STREQUAL "WASI" AND UNIX)
 				$<TARGET_FILE:gemrb-valhalla-client-host>
 				${CMAKE_BINARY_DIR}/tester.cfg ${CMAKE_SOURCE_DIR}/platforms/wasm/valhalla/manifest.toml
 				${CMAKE_CURRENT_BINARY_DIR}/check-display
+			WORKING_DIRECTORY $<TARGET_FILE_DIR:gemrb_core>
+		)
+		# the same through gfx2d (the host's reference renderer, Gfx2dReference.cpp)
+		ADD_TEST(NAME gemrb-valhalla-client-display-gfx2d
+			COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/display-check.sh $<TARGET_FILE:gemrb-sim> $<TARGET_FILE:gemrb-valhalla-smoke>
+				$<TARGET_FILE:gemrb-valhalla-client-host>
+				${CMAKE_BINARY_DIR}/tester.cfg ${CMAKE_SOURCE_DIR}/platforms/wasm/valhalla/manifest.toml
+				${CMAKE_CURRENT_BINARY_DIR}/check-display-gfx2d gfx2d
 			WORKING_DIRECTORY $<TARGET_FILE_DIR:gemrb_core>
 		)
 	ENDIF()

@@ -32,6 +32,7 @@
 #include "ie_stats.h"
 
 #include "Game.h"
+#include "Gfx2dReference.h"
 #include "Interface.h"
 #include "Inventory.h"
 #include "ScriptEngine.h"
@@ -131,6 +132,11 @@ struct Host {
 	bool textEntry = true; // the optional features this host has (SPEC §5.2a)
 	bool messages = true;
 	bool hostCursor = false;
+	bool fixedClock = false;
+	unsigned long renders = 0; // renders so far (--fixed-clock)
+	double gfxMs = 0; // time in the gfx2d imports (the reference renderer)
+	bool gfx2d = false; // --gfx2d: Valhalla's 2D drawing service (Gfx2dReference draws it)
+	Gfx2dReference gfx;
 	std::string saveTo; // --save-to: file_save writes here (otherwise the player cancels)
 	TextBox box;
 	int32_t saveHandle = 0;
@@ -276,8 +282,11 @@ void WritePPM(const std::string& path)
 {
 	FILE* f = fopen(path.c_str(), "wb");
 	if (!f) return;
-	fprintf(f, "P6\n%d %d\n255\n", host.presented.w, host.presented.h);
-	for (uint32_t px : host.frame) {
+	// gfx2d: the screen as the batches left it
+	const std::vector<uint32_t>& frame = host.gfx2d ? host.gfx.Screen() : host.frame;
+	const Size size = host.gfx2d ? Size(int(host.gfx.ScreenW()), int(host.gfx.ScreenH())) : host.presented;
+	fprintf(f, "P6\n%d %d\n255\n", size.w, size.h);
+	for (uint32_t px : frame) {
 		const unsigned char rgb[3] = { uint8_t(px), uint8_t(px >> 8), uint8_t(px >> 16) };
 		fwrite(rgb, 1, 3, f);
 	}
@@ -325,6 +334,12 @@ void ReportParty()
 	fflush(stdout);
 }
 }
+
+// the time a render spends in the gfx2d imports (the host's drawing, not the module's)
+struct HostTimer {
+	std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+	~HostTimer() { host.gfxMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count(); }
+};
 
 // the client's imports (Valhalla guest/sdk-c/valhalla.h), as a host gives them; declared by
 // ValhallaClientExports.cpp, which uses them
@@ -433,7 +448,8 @@ extern "C"
 	}
 	int32_t vh_render_time_raw(void* out16)
 	{
-		const uint64_t ns = uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+		// --fixed-clock: 60 Hz presentation times (the same frames whatever a render costs)
+		const uint64_t ns = host.fixedClock ? 1000000000ull + host.renders * 16666667ull : uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
 		uint8_t* out = static_cast<uint8_t*>(out16);
 		memset(out, 0, 16);
 		for (int i = 0; i < 8; ++i) {
@@ -497,10 +513,55 @@ extern "C"
 		host.fileBytes.clear();
 		return 0;
 	}
-	// the optional features (SPEC §5.2a): 7 text_entry, 9 file_save, 23 text_live, 24 client_messages, 25 host_cursor
+	// gfx2d (SPEC §6.3) when --gfx2d: the reference renderer at the display's size
+	int32_t vh_gfx_caps(void* out, size_t cap)
+	{
+		if (!host.gfx2d) return -1;
+		host.gfx.SetScreen(uint32_t(host.display.w), uint32_t(host.display.h));
+		return host.gfx.Caps(out, cap);
+	}
+	int32_t vh_gfx_texture_create(uint32_t w, uint32_t h, uint32_t format, const void* data)
+	{
+		const HostTimer timer;
+		return host.gfx2d ? host.gfx.TextureCreate(w, h, format, data) : -1;
+	}
+	int32_t vh_gfx_texture_update(uint32_t tex, uint32_t x, uint32_t y, uint32_t w, uint32_t h, const void* data, size_t len, uint32_t stride)
+	{
+		const HostTimer timer;
+		return host.gfx2d ? host.gfx.TextureUpdate(tex, x, y, w, h, data, len, stride) : -1;
+	}
+	int32_t vh_gfx_palette_create(const void* entries, uint32_t count)
+	{
+		const HostTimer timer;
+		return host.gfx2d ? host.gfx.PaletteCreate(entries, count) : -1;
+	}
+	int32_t vh_gfx_destroy(uint32_t kind, uint32_t handle)
+	{
+		const HostTimer timer;
+		return host.gfx2d ? host.gfx.Destroy(kind, handle) : -1;
+	}
+	int32_t vh_gfx_batch(const void* data, size_t len)
+	{
+		const HostTimer timer;
+		if (!host.gfx2d) return -1;
+		host.gfx.SetScreen(uint32_t(host.display.w), uint32_t(host.display.h));
+		const int32_t r = host.gfx.Batch(data, len);
+		if (host.gfx.TakeDrawn()) {
+			host.presented = Size(int(host.gfx.ScreenW()), int(host.gfx.ScreenH()));
+			++host.presents;
+		}
+		return r;
+	}
+	int32_t vh_gfx_last_error(char* out, size_t cap)
+	{
+		return host.gfx2d ? host.gfx.LastError(out, cap) : -1;
+	}
+	// the optional features (SPEC §5.2a): 1 gfx2d (--gfx2d), 7 text_entry, 9 file_save, 23 text_live, 24 client_messages, 25 host_cursor
 	int32_t vh_feature_available(int32_t id)
 	{
 		switch (id) {
+			case 1:
+				return host.gfx2d ? 1 : 0;
 			case 7:
 			case 23:
 				return host.textEntry ? 1 : 0;
@@ -765,6 +826,10 @@ int main(int argc, char* argv[])
 			host.messages = false;
 		} else if (arg == "--host-cursor") {
 			host.hostCursor = true;
+		} else if (arg == "--gfx2d") {
+			host.gfx2d = true;
+		} else if (arg == "--fixed-clock") {
+			host.fixedClock = true;
 		} else if (arg == "--save-to" && hasValue) {
 			host.saveTo = argv[++i];
 		} else if (arg == "--seat" && hasValue) {
@@ -778,7 +843,7 @@ int main(int argc, char* argv[])
 					"  [--pointer U:X,Y[,BUTTONS]]... [--viewport-at U]... [--renders-per-update N] [--updates N]\n"
 					"  [--python U:CODE]... [--shot-at U:FILE.ppm]... [--report-party]\n"
 					"  [--report-windows] [--bench] [--shot FILE.ppm] [--seat N] [--pick-file KIND:PATH]...\n"
-					"  [--type U:TEXT]... [--no-text-entry] [--no-messages] [--host-cursor] [--save-to DIR]\n");
+					"  [--type U:TEXT]... [--no-text-entry] [--no-messages] [--host-cursor] [--gfx2d] [--fixed-clock] [--save-to DIR]\n");
 			return 2;
 		}
 	}
@@ -816,6 +881,7 @@ int main(int argc, char* argv[])
 
 	unsigned long renders = 0;
 	std::vector<double> renderMs;
+	std::vector<double> guestMs; // renderMs without the time in the gfx2d imports
 	int status = 0;
 	for (unsigned long u = 1; u <= updates; ++u) {
 		if (live) {
@@ -885,9 +951,12 @@ int main(int argc, char* argv[])
 				if (resize.render == renders) host.display = resize.size;
 			}
 			const auto start = std::chrono::steady_clock::now();
+			const double gfxBefore = host.gfxMs;
 			valhalla_render();
 			renderMs.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+			guestMs.push_back(renderMs.back() - (host.gfxMs - gfxBefore));
 			++renders;
+			host.renders = renders;
 		}
 		for (const ShotAt& shotAt : shots) {
 			if (shotAt.update == u) WritePPM(shotAt.file);
@@ -929,6 +998,20 @@ int main(int argc, char* argv[])
 		}
 		fprintf(stdout, "render: mean %.3f ms, median %.3f ms, p95 %.3f ms (%zu late renders of %zu)\n", sum / double(late.size()),
 			late[late.size() / 2], late[late.size() * 95 / 100], late.size(), renderMs.size());
+		if (host.gfx2d) {
+			// the module's share: a host draws the batches on its GPU or with its own CPU renderer
+			std::vector<double> guest(guestMs.begin() + std::ptrdiff_t(guestMs.size() / 2), guestMs.end());
+			std::sort(guest.begin(), guest.end());
+			double guestSum = 0;
+			for (double v : guest) {
+				guestSum += v;
+			}
+			fprintf(stdout, "render without the gfx2d imports: mean %.3f ms, median %.3f ms, p95 %.3f ms\n", guestSum / double(guest.size()),
+				guest[guest.size() / 2], guest[guest.size() * 95 / 100]);
+			fprintf(stdout, "gfx2d: %llu batches, %llu quads (all renders); %u textures (%.1f MiB), %u palettes at the end\n",
+				(unsigned long long) host.gfx.batches, (unsigned long long) host.gfx.quads, host.gfx.LiveTextures(),
+				double(host.gfx.TextureBytes()) / 1048576.0, host.gfx.LivePalettes());
+		}
 	}
 	if (!shot.empty()) WritePPM(shot);
 	fflush(stdout);

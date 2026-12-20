@@ -1335,7 +1335,7 @@ void Map::SetDrawingStencilForObject(const void* object, const Region& objectRgn
 			if (stencilRgn.size.IsInvalid()) {
 				stencil = wallStencil;
 			} else {
-				stencil = VideoDriver->CreateBuffer(stencilRgn, Video::BufferFormat::DISPLAY_ALPHA);
+				stencil = VideoDriver->CreateStencilBuffer(stencilRgn);
 				DrawStencil(stencil, objectRgn, walls.first);
 				objectStencils[object] = std::make_pair(stencil, objectRgn);
 			}
@@ -2383,7 +2383,7 @@ void Map::RedrawScreenStencil(const Region& vp, const WallPolygonGroup& walls)
 		// FIXME: this should be forced 8bit*4 color format
 		// but currently that is forcing some performance killing conversion issues on some platforms
 		// for now things will break if we use 16 bit color settings
-		wallStencil = VideoDriver->CreateBuffer(Region(Point(), vp.size), Video::BufferFormat::DISPLAY_ALPHA);
+		wallStencil = VideoDriver->CreateStencilBuffer(Region(Point(), vp.size));
 	}
 
 	wallStencil->Clear();

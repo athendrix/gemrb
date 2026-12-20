@@ -6,12 +6,14 @@
 // starts as gemrb-client does (the GUI scripts, the "fb" software video driver), with a
 // PresentationClient fed from the host's imports instead of a socket:
 //
-// - valhalla_init: the engine from the ROM's files (client/gemrb.cfg), a framebuffer in declared
-//   scratch memory sized for the display;
+// - valhalla_init: the engine from the ROM's files (client/gemrb.cfg); the frames drawn through
+//   Valhalla's 2D drawing service (gfx2d, SPEC §6.3) when the host has it, or else composed here
+//   into a framebuffer in declared scratch memory sized for the display;
 // - valhalla_update (tick_hz): the events and the latest view into the mirror world, the seat's
 //   pad, pointer and keys into the GUI's events, the GUI's commands out;
 // - valhalla_render (display rate): one engine frame (Interface::RunFrame) at a presentation clock
-//   that runs on between ticks, presented with fb_present.
+//   that runs on between ticks: its batches drawn by the host (gfx2d), or the framebuffer presented
+//   with fb_present.
 //
 // Everything here is the view: nothing feeds back into the simulation except the commands.
 
@@ -133,6 +135,31 @@ extern "C"
 	int32_t vh_message_progress(int32_t handle);
 }
 
+// Valhalla's 2D drawing service (SPEC §6.3, module gfx2d; guest/sdk-c/valhalla_gfx2d.h): the "fb"
+// video driver's gfx2d mode (plugins/FBVideo/Gfx2dRenderer.h) draws through it
+#ifdef __wasm__
+	#define GFX2D_IMPORT(name) __attribute__((import_module("gfx2d"), import_name(#name)))
+#else
+	#define GFX2D_IMPORT(name)
+#endif
+extern "C"
+{
+	GFX2D_IMPORT(gfx_caps)
+	int32_t vh_gfx_caps(void* out, size_t cap);
+	GFX2D_IMPORT(gfx_texture_create)
+	int32_t vh_gfx_texture_create(uint32_t w, uint32_t h, uint32_t format, const void* data);
+	GFX2D_IMPORT(gfx_texture_update)
+	int32_t vh_gfx_texture_update(uint32_t tex, uint32_t x, uint32_t y, uint32_t w, uint32_t h, const void* data, size_t len, uint32_t stride);
+	GFX2D_IMPORT(gfx_palette_create)
+	int32_t vh_gfx_palette_create(const void* entries, uint32_t count);
+	GFX2D_IMPORT(gfx_destroy)
+	int32_t vh_gfx_destroy(uint32_t kind, uint32_t handle);
+	GFX2D_IMPORT(gfx_batch)
+	int32_t vh_gfx_batch(const void* data, size_t len);
+	GFX2D_IMPORT(gfx_last_error)
+	int32_t vh_gfx_last_error(char* out, size_t cap);
+}
+
 namespace {
 
 // the manifest's [display] when it cannot be read (platforms/wasm/valhalla/manifest.toml);
@@ -165,6 +192,10 @@ void HostLog(const std::string& line)
 
 // Valhalla's optional features this module uses (SPEC §5.2a)
 constexpr int32_t FeatureTextEntry = 7;
+// the gfx2d batch: the driver writes several a frame when one fills it (gfx2d takes up to 8 MiB)
+constexpr size_t Gfx2dBatchBytes = 2u << 20;
+constexpr int32_t FeatureGfx2d = 1;
+constexpr int32_t FeatureGfx2dGpu = 2;
 constexpr int32_t FeatureFileSave = 9;
 constexpr int32_t FeatureClientMessages = 24;
 constexpr int32_t FeatureHostCursor = 25;
@@ -883,9 +914,56 @@ private:
 	Folder current;
 };
 
+// Valhalla's gfx2d imports for the driver. Calls are made only in init and render (any other phase
+// traps); the batches are written in render-private scratch memory declared in init.
+class HostGfx2d : public Gfx2dHost {
+public:
+	bool CallsAllowed() const override { return allowed; }
+	Size Screen() const override
+	{
+		uint32_t w = 0;
+		uint32_t h = 0;
+		vh_display_size(&w, &h);
+		if (w == 0 || h == 0 || w > 16384 || h > 16384) return Size();
+		return Size(int(w), int(h));
+	}
+	int32_t Caps(uint32_t* out, size_t cap) override { return vh_gfx_caps(out, cap); }
+	int32_t TextureCreate(uint32_t w, uint32_t h, uint32_t format, const void* data) override { return vh_gfx_texture_create(w, h, format, data); }
+	int32_t TextureUpdate(uint32_t tex, uint32_t x, uint32_t y, uint32_t w, uint32_t h, const void* data, size_t len, uint32_t stride) override
+	{
+		return vh_gfx_texture_update(tex, x, y, w, h, data, len, stride);
+	}
+	int32_t PaletteCreate(const uint32_t* entries, uint32_t count) override { return vh_gfx_palette_create(entries, count); }
+	int32_t Destroy(uint32_t kind, uint32_t handle) override { return vh_gfx_destroy(kind, handle); }
+	int32_t Batch(const void* data, size_t len) override { return vh_gfx_batch(data, len); }
+	int32_t LastError(char* out, size_t cap) override { return vh_gfx_last_error(out, cap); }
+	uint8_t* BatchMemory(size_t& cap) override
+	{
+		cap = memory.size();
+		return memory.empty() ? nullptr : memory.data();
+	}
+	void Presented(const Size& screen, const Size& engine, const Region& fit) override
+	{
+		shownScreen = screen;
+		shownEngine = engine;
+		shownFit = fit;
+	}
+	void Started(bool ok) override { started = ok; }
+
+	std::vector<uint8_t> memory; // the batch (scratch)
+	bool allowed = false;
+	bool started = false;
+	// the last frame drawn: the engine's screen at fit on the host's screen (pointers map back)
+	Size shownScreen;
+	Size shownEngine;
+	Region shownFit;
+};
+
 // What the "fb" video driver composes into and presents through, and where its input comes from.
 class HostFramebuffer : public FramebufferHost {
 public:
+	Gfx2dHost* Gfx2d() override { return gfx; }
+
 	uint32_t* FrameStorage(const Size& size) override
 	{
 		if (size.w <= 0 || size.h <= 0 || size.w > max.w || size.h > max.h || pixels.empty()) return nullptr;
@@ -979,6 +1057,8 @@ public:
 	Size shown; // the last frame presented: the host measures pointers on it
 	bool rendering = false;
 	bool presented = false;
+	HostGfx2d* gfx = nullptr; // frames drawn through gfx2d (chosen in init)
+	HostGfx2d gfxHost;
 };
 
 struct ClientState {
@@ -1021,6 +1101,13 @@ struct ClientState {
 };
 
 // the module's linear memory, logged in 16 MiB steps as it grows (fork/CLIENT.md, measurements)
+// the software path's frame: as large as the manifest allows, render-private (scratch; only in init)
+void AllocateFrame(ClientState& state)
+{
+	state.frame.pixels.assign(size_t(state.display.max.w) * size_t(state.display.max.h), 0);
+	vh_scratch(state.frame.pixels.data(), state.frame.pixels.size() * sizeof(uint32_t));
+}
+
 void LogMemory(ClientState& state)
 {
 #ifdef __wasm__
@@ -1103,6 +1190,14 @@ Size DisplaySize()
 // scaled in that frame), whatever the display's size: the host fits the frame into the display.
 Point PointerToScreen(const ClientState& state, int16_t x, int16_t y, uint8_t xf, uint8_t yf)
 {
+	const HostGfx2d* gfx = state.frame.gfx;
+	if (gfx && gfx->started && !gfx->shownScreen.IsInvalid() && gfx->shownFit.w > 0 && gfx->shownFit.h > 0) {
+		// gfx2d: measured on the host's screen, where the engine's screen was drawn at shownFit
+		const Point s = Valhalla::PointerToFrame(x, y, xf, yf, gfx->shownScreen, state.display.logical);
+		const Size engine = state.screen.IsInvalid() ? gfx->shownEngine : state.screen;
+		const Region& fit = gfx->shownFit;
+		return Point(int(int64_t(s.x - fit.x) * engine.w / fit.w), int(int64_t(s.y - fit.y) * engine.h / fit.h));
+	}
 	const Size& shown = state.frame.shown.IsInvalid() ? state.screen : state.frame.shown;
 	Point p = Valhalla::PointerToFrame(x, y, xf, yf, shown, state.display.logical);
 	if (shown != state.screen && !state.screen.IsInvalid()) {
@@ -1329,11 +1424,8 @@ extern "C"
 		SetMainLogLevel(FATAL);
 		AddLogWriter(std::make_shared<HostLogWriter>(ERROR));
 
-		// the frame: as large as the manifest allows, render-private (scratch)
 		state.display = ReadDisplaySpec();
 		state.frame.max = state.display.max;
-		state.frame.pixels.assign(size_t(state.display.max.w) * size_t(state.display.max.h), 0);
-		vh_scratch(state.frame.pixels.data(), state.frame.pixels.size() * sizeof(uint32_t));
 
 		// the ROM's layout (platforms/wasm/valhalla): game data, GemRB's data, nothing writable
 		InterfaceConfig settings;
@@ -1344,6 +1436,23 @@ extern "C"
 		settings.Set("SavePath", "/cache");
 		settings.Set("CacheInMemory", "1");
 		ReadConfig(settings);
+		// the frames: drawn by the host's 2D service when it has one (ValhallaGfx2d = 0 keeps the
+		// framebuffer), else composed here into a frame as large as the manifest allows; either
+		// way in render-private memory (scratch)
+		bool gfx2d = vh_feature_available(FeatureGfx2d) == 1;
+		if (const std::string* want = settings.Get("ValhallaGfx2d")) gfx2d = gfx2d && std::atoi(want->c_str()) != 0;
+		if (gfx2d) {
+			uint32_t caps[12] {};
+			gfx2d = vh_gfx_caps(caps, sizeof(caps)) >= 44;
+		}
+		if (gfx2d) {
+			state.frame.gfxHost.memory.assign(Gfx2dBatchBytes, 0);
+			vh_scratch(state.frame.gfxHost.memory.data(), state.frame.gfxHost.memory.size());
+			state.frame.gfx = &state.frame.gfxHost;
+			state.frame.gfxHost.allowed = true; // init may draw (loading screens)
+		} else {
+			AllocateFrame(state);
+		}
 		if (const std::string* scale = settings.Get("ValhallaPixelScale")) {
 			state.pixelScale = Clamp<int>(std::atoi(scale->c_str()), 1, 8);
 		}
@@ -1395,6 +1504,13 @@ extern "C"
 			state.engine.reset();
 			return;
 		}
+		if (state.frame.gfx && !state.frame.gfx->started) {
+			// the driver did not take the service: the framebuffer after all
+			state.frame.gfx = nullptr;
+			AllocateFrame(state);
+		}
+		state.frame.gfxHost.allowed = false;
+		HostLog(state.frame.gfx ? fmt::format("frames drawn by the host's 2D service (gfx2d, {})", vh_feature_available(FeatureGfx2dGpu) == 1 ? "GPU" : "CPU") : std::string("frames composed in the module (fb_present)"));
 		// auto: the newest save among the ROM's (SaveGameIterator::LatestSaveFolder), what the
 		// server picks unless its save layer has a newer one; the server sends the one it
 		// played from on the save channel anyway, and this client switches to it if it differs
@@ -1530,12 +1646,14 @@ extern "C"
 		}
 		state.frame.rendering = true;
 		state.frame.presented = false;
+		state.frame.gfxHost.allowed = state.frame.gfx != nullptr;
 		bool more = state.engine->RunFrame();
 		for (unsigned int i = 1; more && i < state.renderRepeat; ++i) {
 			more = state.engine->RunFrame();
 		}
 		// a frame composed outside render (init's loading screens) is shown now
-		if (!state.frame.presented) state.frame.Present();
+		if (!state.frame.presented && !state.frame.gfx) state.frame.Present();
+		state.frame.gfxHost.allowed = false;
 		state.frame.rendering = false;
 		LogMemory(state);
 		if (!more) {

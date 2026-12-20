@@ -59,8 +59,8 @@ is equivalent and faster (no encode/decode).
 ## 2. Valhalla client ABI, as used
 
 Valhalla's client module (SPEC §20.1, `guest/sdk-c/valhalla.h`, re-read at `e4924fa`): exports `valhalla_init`,
-`valhalla_update` (tick_hz: read input, `command_send`), `valhalla_render` (draw, `fb_present` RGBA8; no state
-change). Imports: `view_read`/`view_tick` (latest view), `event_recv` (reliable ordered, ≤ 1024 bytes each, ≤ 1024
+`valhalla_update` (tick_hz: read input, `command_send`), `valhalla_render` (draw: gfx2d batches, or `fb_present`
+RGBA8 without gfx2d; no state change). Imports: `view_read`/`view_tick` (latest view), `event_recv` (reliable ordered, ≤ 1024 bytes each, ≤ 1024
 pending), `command_send` (≤ `command_max`, latest call per tick wins), `input`/`pointer`/`keys`/`touches`,
 `display_size` (adaptive ROMs; clients may call it in update), `sound_load` (WAV, init only)/`sound_play`/
 `audio_stream_track`/`listener_set`, `asset_*` and the read-only WASI file view of the ROM (§19.2: `path_open`,
@@ -112,6 +112,62 @@ Consequences:
     were drawn.
   - It is also the native headless renderer (`VideoDriver = fb`), which makes the wasm frame profilable natively
     with callgrind and gives tests pixels without a display.
+- **Drawing through gfx2d** (Valhalla's 2D drawing service, SPEC §6.3). When the host has it (`feature_available(1)`,
+  `gfx_caps` answers), the `fb` driver no longer draws the frame itself: it records GemRB's draws as they come and
+  hands them to the host as batches at the end of each frame (`plugins/FBVideo/Gfx2dRenderer.cpp`), and the host
+  draws them on its GPU or with its own CPU renderer (the browser's). The choice is made once, at start-up
+  (`FBVideoDriver::CreateDriverDisplay`); `feature_available(1)` answering 0, a `gfx_caps` that answers `-1` or
+  too little, a service that fails to start, or `ValhallaGfx2d = 0` in the client's config keeps the framebuffer
+  path (`fb_present`) above, which stays complete. The client logs which one it uses ("frames drawn by the host's
+  2D service (gfx2d, GPU/CPU)" or "frames composed in the module (fb_present)"). The manifests declare
+  `graphics = "gfx2d"` with `[requirements.gfx2d]` `texture_mb = 256`, `max_textures = 8192`. gfx2d is a hard
+  feature (SPEC §5.2a): a host without it refuses the ROM rather than running the fallback, and every current
+  Valhalla host has it (the browser draws with the CPU renderer). How each layer maps:
+  - *Buffers* (the game window, each GUI window, the HUD with the cursor and tooltips) are render targets
+    (`RGBA8 | 0x100`), made when first drawn into; the frame is their composition on the screen (opaque buffers
+    with blend none, the others alpha), fitted to the host's screen when the engine's screen has another size
+    (nearest neighbour, centred: what the host does with a presented framebuffer). Pointers are mapped back through
+    that fit (`Gfx2dHost::Presented`).
+  - *Sprites* (area tiles, BAMs: actors, animations, the fog of war's tiles, GUI controls, font glyphs, cursors)
+    are textures, made the first time a sprite is drawn: 8-bit ones as `INDEX8` with a gfx2d palette, the others as
+    `RGBA8`. Palettes are made per (GemRB palette, its version, effect, tint, colour key, pass): grey, sepia,
+    tints, `HALFTRANS`, the shadow and the colour key are in the palette, as the software driver's colour table
+    has them. `BlitGameSpriteWithPalette` (actors' colour gradients) records the palette lent for the draw.
+  - *Blend modes*: none, alpha and additive are gfx2d's own; `MOD`, `MUL`, `SRC`, `DST` and `ONE_MINUS_DST`
+    become gfx2d's `MOD`/`MULTIPLY`/`ADD` with the palette's colours transformed for them, `ONE_MINUS_DST` in two
+    passes. An 8-bit sprite drawn unblended into a buffer with alpha (the cursor with its shadow) uses
+    premultiplied blending with its colour key transparent, which is exact in a cleared buffer (where GemRB draws
+    it).
+  - *Fills, lines, points, polygons, ellipses, the screen fade and tint, the modal shadow* are `FILL_RECTS`,
+    rectangle for rectangle as the software driver fills them.
+  - *Drawn here as an image* (an `RGBA8` texture updated each frame, or a part of a 2048² atlas texture), because
+    gfx2d has no per-pixel stencil and no colour transform for true-colour textures: sprites behind wall polygons
+    (`STENCIL_*`: the stencil is a GemRB buffer drawn on the CPU, as before), true-colour sprites in grey or sepia or
+    with a blend mode other than none, alpha and additive, sprites larger than the host's textures, and movie
+    frames (`CopyPixels`). These are shaded by the software blitters, so they look as on the framebuffer path.
+  - *Cursors*: the host cursor where the host has one (as before); otherwise the cursor is a sprite in the HUD.
+  - *Text* is GemRB's own (glyph sprites from its fonts), not gfx2d's `DRAW_TEXT`: the layout, colours and
+    fonts are the game's, and each glyph is a cached texture like any sprite.
+  - *Screenshots* (a save's preview) read nothing back: the last frame's draws are drawn again on the CPU
+    (`Gfx2dRenderer::Replay`) with the software blitters.
+  Caches are bounded: textures by three quarters of the host's texture quota and by its count (least recently
+  used first out, never one the frame being drawn uses; a host that still refuses with `-5` (a limit) gets the oldest
+  unused one destroyed and the call retried), palettes by count (at most 1536), and the draws waiting outside a
+  render by count and image bytes (more are dropped with a warning, and the next frame draws everything again).
+  Sizes from the game data are bounded before anything is made: sprites larger than the host's texture side are
+  drawn as images clipped to the screen, buffers larger than it are not drawn (logged), and batch lengths are
+  bounded by the scratch memory declared in init (2 MiB) and the host's batch limits. A frame that draws nothing
+  new (or exactly the last frame's draws again into parts of their buffers it cleared first: the cursor over a
+  menu) sends only one transparent pixel, so the host keeps showing the screen; a frame that changes part of the
+  screen composes only those parts (at most 8 rectangles, clipped; the whole screen when they cover more than
+  half of it). If the host's service stops (`-9`: device lost), the renderer stops drawing and the last picture
+  stays; switching to the framebuffer path at run time is not done. Nothing gfx2d does reaches the simulation: it is drawing only, after the frame's update, and the
+  smoke digests are unchanged.
+  Tests: `Test_Gfx2dDriver` draws each blend mode and effect (8-bit and true colour, mirrored, tinted), the wall
+  stencil, the cursor, primitives with a window, partial and repeated frames through both paths and compares the
+  pixels (the gfx2d path through `client/Gfx2dReference.cpp`, a CPU implementation of gfx2d's batches and blend
+  equations, within 2 per channel); a bounded cache; ctest `gemrb-valhalla-client-display-gfx2d` runs the display
+  checks of `display-check.sh` with the scripted host's gfx2d (`gemrb-valhalla-client-host --gfx2d`).
 - **Display size**: adaptive. Valhalla's hosts call `display_size` with the window's size only from the first
   render on (init sees the manifest's `logical_size`), so the client follows the display in every render until
   the GUI opens its first window: `Valhalla::ScreenForDisplay` (`client/ValhallaDisplay.cpp`) takes the display

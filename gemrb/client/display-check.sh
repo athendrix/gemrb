@@ -13,9 +13,14 @@
 # - edge scrolling moves the view as far per second at 2 and at 8 renders per update;
 # - the mirrored party members get their sheets (inventory, spells) from the details, and no
 #   mirror equips a missing fist ("Invalid item equipped").
-# usage: display-check.sh SIM VALHALLA_SMOKE CLIENT_HOST TESTER_CFG MANIFEST WORKDIR
+# With a 7th argument "gfx2d" the frames go through the host's 2D drawing service (the host's
+# reference renderer, --gfx2d): the host's screen is then the display, and the engine's screen is
+# drawn fitted into it.
+# usage: display-check.sh SIM VALHALLA_SMOKE CLIENT_HOST TESTER_CFG MANIFEST WORKDIR [gfx2d]
 set -eu
-sim=$1 smoke=$2 host=$3 cfg=$4 manifest=$5 work=$6
+sim=$1 smoke=$2 host=$3 cfg=$4 manifest=$5 work=$6 mode=${7:-fb}
+hostflags=
+[ "$mode" = gfx2d ] && hostflags=--gfx2d
 rm -rf "$work"
 mkdir -p "$work/rom/client" "$work/saves"
 # a session's start: a save of the demo, which the server plays and the client loads (as
@@ -39,7 +44,8 @@ fail=0
 run() {
 	name=$1
 	shift
-	if ! "$host" --rom "$work/rom" --views "$work/views.gvd" "$@" > "$work/$name.log" 2> "$work/$name.err"; then
+	# shellcheck disable=SC2086 # hostflags: none or one word
+	if ! "$host" --rom "$work/rom" --views "$work/views.gvd" $hostflags "$@" > "$work/$name.log" 2> "$work/$name.err"; then
 		echo "$name: the host failed"
 		grep -v '^\[rom\] \[' "$work/$name.err" | tail -5
 		cat "$work/$name.log"
@@ -60,7 +66,9 @@ expect() {
 for spec in 640x480:800x600 800x600:800x600 1280x720:1280x720 1920x1080:1920x1080 2560x1440:1920x1080 500x400:800x640; do
 	display=${spec%%:*} screen=${spec#*:}
 	run "size-$display" --display "$display" --updates 40 --report-windows
-	grep -q "^display $display screen $screen presented $screen " "$work/size-$display.log" || {
+	presented=$screen
+	[ "$mode" = gfx2d ] && presented=$display
+	grep -q "^display $display screen $screen presented $presented " "$work/size-$display.log" || {
 		echo "size-$display: the screen is not $screen"
 		fail=1
 	}
@@ -77,7 +85,9 @@ done
 
 # a display change after the GUI opened its windows: the screen stays, the host scales it
 run resize --display 1280x720 --resize-at 60:1024x768 --updates 40
-grep -q '^display 1024x768 screen 1280x720 presented 1280x720 ' "$work/resize.log" || {
+presented=1280x720
+[ "$mode" = gfx2d ] && presented=1024x768
+grep -q "^display 1024x768 screen 1280x720 presented $presented " "$work/resize.log" || {
 	echo "resize: the screen changed with windows open"
 	cat "$work/resize.log"
 	fail=1
