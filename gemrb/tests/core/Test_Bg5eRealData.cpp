@@ -1759,6 +1759,14 @@ TEST_F(Bg5eRealDataTest, CompanionsGetTheirOrder)
 		EXPECT_FALSE(pc->fxqueue.HasSource(ResRef("B5CDTHM")));
 		EXPECT_EQ(ChoicesOf(*pc).count("DIVORDER"), 1u) << "the player chooses on the level-up window";
 	}
+	{
+		// Wilson the bear (a companion since 2026-12-20; fighter, Grizzly Bear kit) is a Champion by himself
+		const Remake bear(pc, FIGHTER, "GRIZZLY_BEAR", 9);
+		pc->SetScriptName(ieVariable("WILSON"));
+		Features5e::GrantFeatures(*pc);
+		EXPECT_TRUE(pc->fxqueue.HasSource(ResRef("B5FACHM"))) << "Wilson is a Champion";
+		EXPECT_EQ(ChoicesOf(*pc).count("FTRARCH"), 0u) << "no subclass left to pick";
+	}
 	pc->SetScriptName(name);
 }
 
@@ -2374,7 +2382,8 @@ TEST_F(Bg5eRealDataTest, PreparedCastersSwapTheirHotlistFreely)
 // file leaves CON out, the engine adds it), at full health; its creature file (a saved game's) keeps the HP. Their
 // class levels follow the fork's rules for their XP (rules-spec 7.4, 2026-12-19), with the proficiency, THAC0 and spell
 // slots of those levels, and no level-up due; BG2:EE's prologue and dream Imoen ("Imoen", not "Imoen2"), Hexxat as
-// Clara and the tutorial's party are companions too
+// Clara, the tutorial's party and Wilson the bear (2026-12-20) are companions too. A dual-class splits its character
+// level in its file's proportion of old to new class (2026-12-20)
 TEST_F(Bg5eRealDataTest, CompanionsHaveTheir5eHitPoints)
 {
 	struct CompanionHp {
@@ -2389,22 +2398,23 @@ TEST_F(Bg5eRealDataTest, CompanionsHaveTheir5eHitPoints)
 	static const std::vector<CompanionHp> companions {
 		// SoA
 		{ "AERIE", 45, 0, { 6, 6, 0 }, "P433 W433" }, // C/M 6/6, XP 800000, CON 9, was 10/10 (before: 73)
-		{ "ANOMEN7", 83, 0, { 7, 2, 0 }, "P3" }, // F/C dual 7/2, XP 225000, CON 16, was 7/9 (before: 139)
+		{ "ANOMEN7", 79, 0, { 3, 6, 0 }, "P433" }, // F/C dual 3/6, XP 225000, CON 16, was 7/2 (2026-12-19), 7/9 (before: 139)
 		{ "CERND10", 51, 0, { 8, 0, 0 }, "P4332" }, // Druid 8, XP 161000, CON 13
 		{ "EDWIN7", 58, 0, { 8, 0, 0 }, "W4332" }, // Mage 8, XP 161000, CON 16
 		{ "HAER10", 35, 0, { 8, 0, 0 }, "W4332" }, // Bard 8, XP 161000, CON 9
-		{ "IMOEN10", 58, 0, { 1, 6, 0 }, "W2" }, // M/T dual 1/6, XP 95000, CON 16 (a monster before)
-		{ "IMOEN6", 65, 0, { 2, 6, 0 }, "W3" }, // M/T dual 2/6, XP 161000, CON 16 (a monster before)
+		{ "IMOEN10", 55, 0, { 4, 3, 0 }, "W43" }, // M/T dual 4/3, XP 95000, CON 16, was 1/6 (2026-12-19; a monster before)
+		{ "IMOEN6", 62, 0, { 5, 3, 0 }, "W432" }, // M/T dual 5/3, XP 161000, CON 16, was 2/6 (2026-12-19; a monster before)
 		{ "IMOENDRM", 67, 0, { 8, 0, 0 }, "" }, // Thief 8, XP 161000, CON 16 (a monster before)
-		{ "IMOEN211", 80, 0, { 3, 7, 0 }, "W42" }, // M/T dual 3/7, XP 400000, CON 16, was 10/7 (before: 129)
+		{ "IMOEN211", 76, 0, { 7, 3, 0 }, "W4331" }, // M/T dual 7/3, XP 400000, CON 16, was 3/7 (2026-12-19), 10/7 (before: 129)
 		{ "JAHEIR7", 72, 0, { 4, 4, 0 }, "P43" }, // F/D 4/4, XP 90000, CON 17, was 6/6 (before: 106)
 		{ "JAN8", 54, 0, { 4, 4, 0 }, "W43" }, // M/T 4/4, XP 161000, CON 15, was 7/7 (before: 93)
 		{ "KELDOR8", 76, 0, { 8, 0, 0 }, "P43" }, // Paladin 8, XP 161000, CON 17
 		{ "KORGAN8", 84, 0, { 8, 0, 0 }, "" }, // Fighter 8, XP 161000, CON 19
 		{ "MAZZY8", 76, 0, { 8, 0, 0 }, "" }, // Fighter 8, XP 161000, CON 16
 		{ "MINSC7", 67, 0, { 7, 0, 0 }, "P43" }, // Ranger 7, XP 90000, CON 16
-		{ "NALIA8", 63, 0, { 4, 4, 0 }, "W43" }, // M/T dual 4/4, XP 161000, CON 16, was 8/4 (before: 91)
+		{ "NALIA8", 61, 0, { 6, 2, 0 }, "W433" }, // M/T dual 6/2, XP 161000, CON 16, was 4/4 (2026-12-19), 8/4 (before: 91)
 		{ "VALYG8", 76, 0, { 8, 0, 0 }, "P43" }, // Ranger 8, XP 161000, CON 16
+		{ "WILSON9", 94, 0, { 9, 0, 0 }, "" }, // Fighter 9 (the bear), XP 250000, CON 18 (a monster before: 129)
 		{ "VICONI6", 35, 0, { 8, 0, 0 }, "P4332" }, // Cleric 8, XP 161000, CON 8
 		{ "YOSHI7", 67, 0, { 8, 0, 0 }, "" }, // Thief 8, XP 160000, CON 16
 		{ "DORN8", 68, 0, { 8, 0, 0 }, "P43" }, // Paladin 8, XP 161000, CON 14
@@ -2412,26 +2422,27 @@ TEST_F(Bg5eRealDataTest, CompanionsHaveTheir5eHitPoints)
 		{ "OHHFAK8", 52, 0, { 7, 0, 0 }, "" }, // Thief 7, XP 90000, CON 14 (a monster before)
 		{ "OHHEX8", 52, 0, { 7, 0, 0 }, "" }, // Thief 7, XP 90000, CON 14
 		{ "RASAAD8", 59, 0, { 8, 0, 0 }, "" }, // Monk 8, XP 161000, CON 14
-		{ "TTIMOEN", 58, 0, { 1, 6, 0 }, "W2" }, // M/T dual 1/6, XP 90000, CON 16 (a monster before)
+		{ "TTIMOEN", 55, 0, { 4, 3, 0 }, "W43" }, // M/T dual 4/3, XP 90000, CON 16, was 1/6 (2026-12-19; a monster before)
 		{ "TTJAHIER", 55, 0, { 3, 3, 0 }, "P42" }, // F/D 3/3, XP 61000, CON 17 (a monster before)
 		{ "TTMINSC", 58, 0, { 6, 0, 0 }, "P42" }, // Ranger 6, XP 36293, CON 16 (a monster before)
 		{ "TTBRAN", 31, 0, { 4, 0, 0 }, "P43" }, // Cleric 4, XP 14045, CON 15 (a monster before)
 		{ "TTXAN", 14, 0, { 6, 0, 0 }, "W433" }, // Mage 6, XP 41549, CON 7 (a monster before)
 		// ToB
 		{ "AERIE12", 59, 0, { 8, 8, 0 }, "P4332 W4332" }, // C/M 8/8, XP 2500000, CON 9, was 13/13 (before: 94)
-		{ "ANOMEN12", 139, 0, { 7, 9, 0 }, "P43331" }, // F/C dual 7/9, XP 2500000, CON 16, was 7/16 (before: 195)
+		{ "ANOMEN12", 137, 0, { 5, 11, 0 }, "P433321" }, // F/C dual 5/11, XP 2500000, CON 16, was 7/9 (2026-12-19), 7/16 (before: 195)
 		{ "CERND14", 99, 0, { 16, 0, 0 }, "P4333211" }, // Druid 16, XP 2500000, CON 13
 		{ "EDWIN15", 114, 0, { 16, 0, 0 }, "W43332111" }, // Mage 16, XP 2500000, CON 16
 		{ "HAER19", 67, 0, { 16, 0, 0 }, "W43332111" }, // Bard 16, XP 2500000, CON 9
-		{ "IMOEN15", 122, 0, { 9, 7, 0 }, "W43331" }, // M/T dual 9/7, XP 2500000, CON 16, was 16/7 (before: 171)
+		{ "IMOEN15", 120, 0, { 11, 5, 0 }, "W433321" }, // M/T dual 11/5, XP 2500000, CON 16, was 9/7 (2026-12-19), 16/7 (before: 171)
 		{ "JAHEI14", 140, 0, { 8, 8, 0 }, "P4332" }, // F/D 8/8, XP 2500000, CON 17, was 13/13 (before: 225)
 		{ "JAN15", 106, 0, { 8, 8, 0 }, "W4332" }, // M/T 8/8, XP 2500000, CON 15, was 13/13 (before: 171)
 		{ "KELDOR14", 148, 0, { 16, 0, 0 }, "P4332" }, // Paladin 16, XP 2500000, CON 17
 		{ "KORGAN15", 164, 0, { 16, 0, 0 }, "" }, // Fighter 16, XP 2500000, CON 19
 		{ "MAZZY15", 148, 0, { 16, 0, 0 }, "" }, // Fighter 16, XP 2500000, CON 16
 		{ "MINSC14", 148, 0, { 16, 0, 0 }, "P4332" }, // Ranger 16, XP 2500000, CON 16
-		{ "NALIA18", 119, 0, { 12, 4, 0 }, "W433321" }, // M/T dual 12/4, XP 2500000, CON 16, was 16/4 (before: 147)
+		{ "NALIA18", 118, 0, { 13, 3, 0 }, "W4333211" }, // M/T dual 13/3, XP 2500000, CON 16, was 12/4 (2026-12-19), 16/4 (before: 147)
 		{ "VALYG14", 148, 0, { 16, 0, 0 }, "P4332" }, // Ranger 16, XP 2500000, CON 16
+		{ "WILSON13", 164, 0, { 16, 0, 0 }, "" }, // Fighter 16 (the bear), XP 2500000, CON 18 (a monster before: 162)
 		{ "VICONI16", 67, 0, { 16, 0, 0 }, "P4333211" }, // Cleric 16, XP 2500000, CON 8
 		{ "SAREVOK", 164, 0, { 16, 0, 0 }, "" }, // Fighter 16, XP 2700000, CON 18
 		{ "DORN14", 132, 0, { 16, 0, 0 }, "P4332" }, // Paladin 16, XP 2500000, CON 14

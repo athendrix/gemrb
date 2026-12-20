@@ -411,10 +411,15 @@ by `Rules5e.LevelRules ()`, with `Rules5e.XPTable`); keep the two in step (the g
   (its memorisation info) as they are until a level-up sets them from the tables, so the mod's companion
   files (its component 30) carry what these rules give their XP: an engine multiclass at the
   `MULTICLASS_XP_PERCENT` level (SoA's Aerie, C/M with 800,000 XP: 6/6, where an even XP split made her
-  10/10), a dual-class at the level it switched at plus the new class levels X(old + new) buys, single
-  classes at their XP's level; THAC0 from the character level and the MXSPL slots of those levels. The
-  real-data tests (`Bg5eRealDataTest.CompanionsHaveTheir5eHitPoints`, `Eet5eRealDataTest` of the same name)
-  hold every companion file of BG2:EE and EET to a table of levels, HP and slots, and check that
+  10/10), a dual-class at the character level its XP buys (X(old + new)) split between its classes in its
+  file's proportion of old to new class levels (2026-12-20: SoA's Anomen, a fighter 7 / cleric 9 in the file, is
+  fighter 3 / cleric 6; Imoen mage 4 / thief 3), single classes at their XP's level; THAC0 from the
+  character level and the MXSPL slots of those levels. A dual-class companion is an ordinary 5e dual-class:
+  both classes active (`DualClassInactive` is false under `DUALCLASS_5E`, whichever class is higher), its
+  level-ups go to the new class. Wilson the bear (WILSON9, WILSON13; 2026-12-20) is a companion, a fighter
+  with his Grizzly Bear kit (no engine change: his kit's own ability keeps armour and jewellery off him).
+  The real-data tests (`Bg5eRealDataTest.CompanionsHaveTheir5eHitPoints`, `Eet5eRealDataTest` of the same
+  name) hold every companion file of BG2:EE and EET to a table of levels, HP and slots, and check that
   `SessionLevelUp` offers no level-up at the companion's XP and one at the next level's XP
   (`LevelsSettledProblem` in `tests/core/HitPoints5e.h`); `Eet5eRealDataTest.PlayerCharactersLevelByThe5eRules`
   does the same for new characters.
