@@ -15,7 +15,8 @@
 #   mirror equips a missing fist ("Invalid item equipped").
 # With a 7th argument "gfx2d" the frames go through the host's 2D drawing service (the host's
 # reference renderer, --gfx2d): the host's screen is then the display, and the engine's screen is
-# drawn fitted into it.
+# drawn fitted into it; and with the service reported as drawing on the CPU (--gfx2d-cpu) the
+# client keeps composing frames itself.
 # usage: display-check.sh SIM VALHALLA_SMOKE CLIENT_HOST TESTER_CFG MANIFEST WORKDIR [gfx2d]
 set -eu
 sim=$1 smoke=$2 host=$3 cfg=$4 manifest=$5 work=$6 mode=${7:-fb}
@@ -151,6 +152,21 @@ grep -q '^window GUIINV ' "$work/party.log" || {
 	echo "party: the inventory window did not open"
 	fail=1
 }
+
+# the drawing path the client picks: gfx2d where it draws on a GPU (the reference renderer reports
+# one with --gfx2d), the module's own blitters where it draws on the CPU (ValhallaGfx2d = auto)
+if [ "$mode" = gfx2d ]; then
+	grep -q "frames drawn by the host's 2D service (gfx2d, GPU)" "$work/party.err" || {
+		echo "gfx2d: the client did not draw through the host's 2D service"
+		fail=1
+	}
+	hostflags=--gfx2d-cpu
+	run cpu --display 800x600 --updates 20
+	grep -q 'frames composed in the module (fb_present)' "$work/cpu.err" || {
+		echo "gfx2d: on a CPU renderer the client did not keep fb_present"
+		fail=1
+	}
+fi
 
 [ "$fail" = 0 ] && echo "display check: screens, pointers, windows and scrolling as the display asks"
 exit "$fail"

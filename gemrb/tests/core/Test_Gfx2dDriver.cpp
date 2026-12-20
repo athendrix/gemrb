@@ -153,6 +153,10 @@ namespace {
 			std::sort(colours.begin(), colours.end());
 			EXPECT_GT(std::unique(colours.begin(), colours.end()) - colours.begin(), 8) << what;
 		}
+		// the screen is opaque both ways (hosts may not ignore its alpha: the browser's canvas)
+		for (const auto& frame : frames) {
+			EXPECT_EQ(std::count_if(frame.begin(), frame.end(), [](uint32_t px) { return (px >> 24) != 255; }), 0) << what;
+		}
 		int worst = 0;
 		int differ = 0;
 		for (size_t i = 0; i < frames[0].size(); ++i) {
@@ -261,6 +265,21 @@ namespace {
 		video.SwapBuffers(0);
 	}
 
+	// a game buffer drawn in only in parts (unexplored, black): half transparent fills and an
+	// unblended sprite with alpha there; the screen stays opaque
+	void PartlyDrawnGame(Video& video, const VideoBufferPtr&)
+	{
+		VideoBufferPtr game = video.CreateBuffer(Region(Point(), ScreenSize), Video::BufferFormat::DISPLAY);
+		game->Clear();
+		video.PushDrawingBuffer(game);
+		video.DrawRect(Region(0, 0, 30, 20), Color(200, 100, 50, 255), true);
+		video.DrawRect(Region(20, 10, 30, 20), Color(0, 0, 0, 128), true, BlitFlags::BLENDED);
+		video.DrawRect(Region(40, 30, 10, 10), Color(90, 200, 30, 60), true);
+		video.BlitSprite(RGBASprite(video, false), Point(4, 34));
+		video.BlitGameSprite(PalettedSprite(video), Point(50, 12), BlitFlags::BLENDED | BlitFlags::HALFTRANS, Color());
+		video.SwapBuffers(0);
+	}
+
 	// primitives, and a window with alpha over the game (as GUI windows are composed)
 	void Windows(Video& video, const VideoBufferPtr&)
 	{
@@ -315,6 +334,7 @@ TEST(Gfx2dDriver, StencilAndWindowsMatchTheBlitters)
 	Compare(Cursor, 1, "an unblended sprite with alpha in a buffer with alpha");
 	Compare(Windows, 2, "primitives and a window");
 	Compare(BlankGame, 0, "a cursor over a game buffer never drawn in");
+	Compare(PartlyDrawnGame, 1, "translucent draws where the game buffer is empty");
 }
 
 // frames that change only part of the screen (a window's button), or nothing: the host's screen

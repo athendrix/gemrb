@@ -15,9 +15,9 @@ A session ROM (§20) with two modules:
 
 | | `server.wasm` (built: `gemrb-valhalla-server`) | `client.wasm` (later) |
 |---|---|---|
-| code | `gemrb_core` + the `SIM_ONLY` plugins + the Valhalla shim, no GUI | GemRB renderer + GUI (CPython; the `fb` video driver: frames drawn by the host's 2D service, gfx2d §6.3, or composed in the module and presented with `fb_present` where the host has no gfx2d; CLIENT.md §2) |
+| code | `gemrb_core` + the `SIM_ONLY` plugins + the Valhalla shim, no GUI | GemRB renderer + GUI (CPython; the `fb` video driver: frames drawn by the host's 2D service, gfx2d §6.3, where it draws on a GPU, else composed in the module and presented with `fb_present`; CLIENT.md §2) |
 | exports | `_initialize`, `valhalla_server_init`, `valhalla_server_tick`, `memory` | `valhalla_init/update/render` |
-| manifest | `session.deterministic = true`, `hidden_information = false` (shared fog), `placement = "auto"` → replicated with rollback | `graphics = "gfx2d"` with `[requirements.gfx2d]` `texture_mb = 256`, `max_textures = 8192` (a hard feature, §5.2a: every current host has it; the client's `fb_present` path stays for a service that does not answer or start, and `ValhallaGfx2d = 0`) |
+| manifest | `session.deterministic = true`, `hidden_information = false` (shared fog), `placement = "auto"` → replicated with rollback | `graphics = "gfx2d"` with `[requirements.gfx2d]` `texture_mb = 256`, `max_textures = 8192` (a hard feature, §5.2a: every current host has it; the client's `fb_present` path stays for a CPU renderer, where it is faster, a service that does not answer or start, and `ValhallaGfx2d = 0`) |
 
 Manifest values the server expects: `command_max` ≥ the server's `ValhallaCommandMax` (default 1024, Valhalla's
 largest), `view_max` ≥ the server's `ValhallaViewMax` (default 64 KiB; at least 4120, a header and a full party;

@@ -350,6 +350,16 @@ void Gfx2dRenderer::Record(Cmd&& cmd)
 bool Gfx2dRenderer::RecordImage(FBBuffer& target, const Region& dst, Image&& image)
 {
 	if (image.size.IsInvalid() || image.pixels[0].empty()) return false;
+	if (target.opaque) {
+		// an opaque buffer's alpha is never shown, and stays 255 here (the screen's too, which
+		// a host may not ignore): what is copied into it is opaque
+		for (uint8_t p = 0; p < image.passes.count; ++p) {
+			if (image.passes.pass[p].blend != GfxBlend::None) continue;
+			for (uint32_t& px : image.pixels[p]) {
+				px |= 0xFF000000;
+			}
+		}
+	}
 	const size_t bytes = image.pixels[0].size() * 4 * image.passes.count;
 	stats.imagePixels += uint64_t(image.size.w) * uint64_t(image.size.h);
 	Cmd cmd;
@@ -463,7 +473,10 @@ void Gfx2dRenderer::Sprite(FBBuffer& target, const Holder<Sprite2D>& spr, const 
 	const Mode mode = BlendModeOf(st.flags);
 	const bool stencil = (st.flags & BlitFlags::STENCIL_MASK) && st.stencil.pixels && mode != Mode::None && StencilCovers(st, clipped);
 	const bool big = spr->Frame.w > int(maxSide) || spr->Frame.h > int(maxSide);
-	const bool rgbaHere = !paletted && ((st.flags & (BlitFlags::GREY | BlitFlags::SEPIA)) || (mode != Mode::None && mode != Mode::Blend && mode != Mode::Add));
+	// (an unblended true-colour sprite with alpha copies its alpha: into an opaque buffer it is
+	// made opaque here, see RecordImage)
+	const FBSprite* fbs = dynamic_cast<const FBSprite*>(spr.get());
+	const bool rgbaHere = !paletted && ((st.flags & (BlitFlags::GREY | BlitFlags::SEPIA)) || (mode != Mode::None && mode != Mode::Blend && mode != Mode::Add) || (mode == Mode::None && target.opaque && !(fbs && fbs->opaque)));
 	if (stencil || big || rgbaHere) {
 		BlitState here = st;
 		if (!stencil) {
@@ -798,6 +811,8 @@ void Gfx2dRenderer::Translate(const Cmd& cmd, Frame& frame, bool)
 				if (target <= 0) break;
 				GfxBlend blend = GfxBlend::None;
 				Color c = cmd.tint;
+				const auto buf = buffers.find(cmd.target);
+				if (cmd.shade == Shade::None && buf != buffers.end() && buf->second.opaque) c.a = 255; // its alpha is never shown
 				if (cmd.shade == Shade::Blend) {
 					blend = GfxBlend::Alpha;
 				} else if (cmd.shade == Shade::Half) {
@@ -820,12 +835,13 @@ void Gfx2dRenderer::Translate(const Cmd& cmd, Frame& frame, bool)
 				// a target not made yet is clear already
 				if (it->second.handle <= 0) break;
 				const int32_t target = it->second.handle;
+				const uint32_t clear = it->second.opaque ? 0xFF000000 : 0;
 				if (cmd.dst == Region(Point(), it->second.size)) {
 					Prepare(uint32_t(target), stateBlend, AnyPalette, 16);
-					ClearTarget(0);
+					ClearTarget(clear);
 				} else {
 					Prepare(uint32_t(target), GfxBlend::None, AnyPalette, 40);
-					FillRect(cmd.dst, 0);
+					FillRect(cmd.dst, clear);
 				}
 				break;
 			}
@@ -1071,6 +1087,8 @@ int32_t Gfx2dRenderer::TargetHandle(uint32_t id)
 		return 0;
 	}
 	b.handle = handle;
+	// a new target is transparent black: an opaque one starts opaque black (its alpha stays 255)
+	if (b.opaque) freshTargets.push_back(handle);
 	targetBytes += bytes;
 	++targetCount;
 	return handle;
@@ -1349,8 +1367,15 @@ void Gfx2dRenderer::SetPalette(uint32_t palette)
 
 void Gfx2dRenderer::Prepare(uint32_t target, GfxBlend blend, uint32_t palette, size_t drawBytes)
 {
-	Need(drawBytes + 3 * 12 + 24 + 16);
+	Need(drawBytes + 3 * 12 + 24 + 16 + 16);
 	SetTarget(target);
+	if (!freshTargets.empty()) {
+		const auto fresh = std::find(freshTargets.begin(), freshTargets.end(), int32_t(target));
+		if (fresh != freshTargets.end()) {
+			freshTargets.erase(fresh);
+			ClearTarget(0xFF000000);
+		}
+	}
 	SetBlend(blend);
 	SetPalette(palette);
 	SetClip();

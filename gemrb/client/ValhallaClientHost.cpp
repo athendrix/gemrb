@@ -136,6 +136,7 @@ struct Host {
 	unsigned long renders = 0; // renders so far (--fixed-clock)
 	double gfxMs = 0; // time in the gfx2d imports (the reference renderer)
 	bool gfx2d = false; // --gfx2d: Valhalla's 2D drawing service (Gfx2dReference draws it)
+	bool gfx2dCpu = false; // --gfx2d-cpu: the same, reported as drawing on the CPU (the client then keeps fb_present)
 	Gfx2dReference gfx;
 	std::string saveTo; // --save-to: file_save writes here (otherwise the player cancels)
 	TextBox box;
@@ -556,12 +557,14 @@ extern "C"
 	{
 		return host.gfx2d ? host.gfx.LastError(out, cap) : -1;
 	}
-	// the optional features (SPEC §5.2a): 1 gfx2d (--gfx2d), 7 text_entry, 9 file_save, 23 text_live, 24 client_messages, 25 host_cursor
+	// the optional features (SPEC §5.2a): 1 gfx2d (--gfx2d), 2 gfx2d_gpu, 7 text_entry, 9 file_save, 23 text_live, 24 client_messages, 25 host_cursor
 	int32_t vh_feature_available(int32_t id)
 	{
 		switch (id) {
 			case 1:
 				return host.gfx2d ? 1 : 0;
+			case 2: // gfx2d_gpu: the reference renderer stands in for a GPU one unless --gfx2d-cpu
+				return host.gfx2d && !host.gfx2dCpu ? 1 : 0;
 			case 7:
 			case 23:
 				return host.textEntry ? 1 : 0;
@@ -828,6 +831,8 @@ int main(int argc, char* argv[])
 			host.hostCursor = true;
 		} else if (arg == "--gfx2d") {
 			host.gfx2d = true;
+		} else if (arg == "--gfx2d-cpu") {
+			host.gfx2d = host.gfx2dCpu = true;
 		} else if (arg == "--fixed-clock") {
 			host.fixedClock = true;
 		} else if (arg == "--save-to" && hasValue) {
@@ -843,7 +848,7 @@ int main(int argc, char* argv[])
 					"  [--pointer U:X,Y[,BUTTONS]]... [--viewport-at U]... [--renders-per-update N] [--updates N]\n"
 					"  [--python U:CODE]... [--shot-at U:FILE.ppm]... [--report-party]\n"
 					"  [--report-windows] [--bench] [--shot FILE.ppm] [--seat N] [--pick-file KIND:PATH]...\n"
-					"  [--type U:TEXT]... [--no-text-entry] [--no-messages] [--host-cursor] [--gfx2d] [--fixed-clock] [--save-to DIR]\n");
+					"  [--type U:TEXT]... [--no-text-entry] [--no-messages] [--host-cursor] [--gfx2d] [--gfx2d-cpu] [--fixed-clock] [--save-to DIR]\n");
 			return 2;
 		}
 	}

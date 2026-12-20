@@ -335,6 +335,7 @@ private:
 	bool composed = false;
 	bool dead = false; // the host's service stopped (-9)
 	bool dropped = false; // draws were dropped while the host allowed no calls (logged once)
+	std::vector<int32_t> freshTargets; // opaque render targets made, not yet cleared to opaque black
 	uint64_t pixelChanges = 0; // sprites unlocked or freed, buffers gone (since the last flush)
 
 	// the scratch atlas images are drawn from

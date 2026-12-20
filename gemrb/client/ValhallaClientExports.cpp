@@ -1436,14 +1436,20 @@ extern "C"
 		settings.Set("SavePath", "/cache");
 		settings.Set("CacheInMemory", "1");
 		ReadConfig(settings);
-		// the frames: drawn by the host's 2D service when it has one (ValhallaGfx2d = 0 keeps the
-		// framebuffer), else composed here into a frame as large as the manifest allows; either
-		// way in render-private memory (scratch)
+		// the frames: drawn by the host's 2D service, or composed here into a frame as large as the
+		// manifest allows; either way in render-private memory (scratch). ValhallaGfx2d = 1 uses the
+		// service wherever the host has it, 0 never, auto (the default) where it draws on a GPU: the
+		// hosts' CPU renderer (the browser's) is slower than the module's own blitters in a game
+		// (fork/CLIENT.md, "Drawing through gfx2d")
 		bool gfx2d = vh_feature_available(FeatureGfx2d) == 1;
-		if (const std::string* want = settings.Get("ValhallaGfx2d")) gfx2d = gfx2d && std::atoi(want->c_str()) != 0;
+		bool gpuOnly = true;
+		if (const std::string* want = settings.Get("ValhallaGfx2d")) {
+			if (*want == "0") gfx2d = false;
+			if (*want == "1") gpuOnly = false;
+		}
 		if (gfx2d) {
 			uint32_t caps[12] {};
-			gfx2d = vh_gfx_caps(caps, sizeof(caps)) >= 44;
+			gfx2d = vh_gfx_caps(caps, sizeof(caps)) >= 44 && (!gpuOnly || vh_feature_available(FeatureGfx2dGpu) == 1);
 		}
 		if (gfx2d) {
 			state.frame.gfxHost.memory.assign(Gfx2dBatchBytes, 0);
