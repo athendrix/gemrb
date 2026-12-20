@@ -163,7 +163,7 @@ Consequences:
   `GemRB.SessionExportCharacter`) saves the character's `.chr` (the server's own, from the actor details it sends
   every seat: `detail.chr`) and its two portraits to the player's device through the host's save prompt, one
   file at a time; the message window says how it went. Only the seat's own characters (`Game::SeatOf`), whatever
-  the permissions panel says about viewing others' sheets. Without the feature the button works as natively (a
+  the permissions panel says about viewing others' sheets; the host (`Game::HostSeat`) may export anyone's. Without the feature the button works as natively (a
   `.chr` in the ROM's characters folder, which a client's save folder holds). `--save-to DIR` answers the prompt
   in a headless run.
 - **Sound per seat** (SPEC §20.9 roles): the manifest's one role, `player`, has `audio = "own"`, so a host with

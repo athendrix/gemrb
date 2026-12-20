@@ -607,7 +607,9 @@ public:
 		Game* game = core ? core->GetGame() : nullptr;
 		const Actor* actor = game ? game->GetActorByGlobalID(globalID) : nullptr;
 		if (!actor || game->InParty(actor) < 0) return fail("no such party member");
-		if (session.seat < 0 || game->SeatOf(globalID) != uint8_t(session.seat)) return fail("you can export only your own characters");
+		// a player exports their own characters; the host may export anyone's
+		const bool isHost = session.seat >= 0 && uint8_t(session.seat) == session.hostSeat;
+		if (session.seat < 0 || (!isHost && game->SeatOf(globalID) != uint8_t(session.seat))) return fail("you can export only your own characters");
 		if (saveHandle > 0 || !deviceFiles.empty()) return fail("the last export is still waiting for you");
 		const Valhalla::DetailBlob* blob = world.Detail(globalID);
 		Valhalla::ActorDetail detail;
