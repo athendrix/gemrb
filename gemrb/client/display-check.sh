@@ -156,8 +156,8 @@ grep -q '^window GUIINV ' "$work/party.log" || {
 # the drawing path the client picks: gfx2d where it draws on a GPU (the reference renderer reports
 # one with --gfx2d), the module's own blitters where it draws on the CPU (ValhallaGfx2d = auto)
 if [ "$mode" = gfx2d ]; then
-	grep -q "frames drawn by the host's 2D service (gfx2d, GPU)" "$work/party.err" || {
-		echo "gfx2d: the client did not draw through the host's 2D service"
+	grep -q "frames drawn by the host's 2D service (gfx2d, GPU, wall masks)" "$work/party.err" || {
+		echo "gfx2d: the client did not draw through the host's 2D service, with its wall masks"
 		fail=1
 	}
 	hostflags=--gfx2d-cpu

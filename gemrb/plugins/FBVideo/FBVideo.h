@@ -58,6 +58,7 @@ public:
 	{
 		if (r.size.IsInvalid()) return;
 		dirty = dirty.size.IsInvalid() ? r : Region::RegionEnclosingRegions(dirty, r);
+		++version;
 	}
 
 	Video::BufferFormat format;
@@ -67,6 +68,7 @@ public:
 	bool opaque = false;
 	bool cpu = true; // pixels holds the buffer (false: a gfx2d render target)
 	const uint32_t id; // the gfx2d renderer's name for it
+	uint64_t version = 0; // counts the changes to its pixels (draws, clears): a stencil's masks follow it
 };
 
 class FBSprite : public Sprite2D {

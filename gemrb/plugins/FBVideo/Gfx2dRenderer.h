@@ -18,10 +18,14 @@
 //   has another size (nearest neighbour, centred, as the host scales a presented framebuffer).
 // - Fills, lines, points and polygons are rectangles (FILL_RECTS), drawn pixel for pixel as the
 //   software driver draws them.
+// - Sprites behind walls are drawn by the host with a mask (SET_MASK, feature 26): the wall
+//   stencil's channel copied into an ALPHA8 texture, made again only when the stencil changes
+//   (the viewport moved). A host without masks, and a faded (not dithered) sprite in a blend
+//   mode whose colour does not follow its alpha, get the image below instead.
 // - What gfx2d cannot express is shaded here and drawn as an image (an RGBA8 texture updated
-//   each frame): sprites behind walls (the stencil is per pixel), true-colour sprites in grey or
-//   sepia or with a blend mode other than none, alpha and additive, sprites larger than the
-//   host's textures, and movie frames.
+//   each frame): sprites behind walls where a mask cannot do it (above), true-colour sprites in
+//   grey or sepia or with a blend mode other than none, alpha and additive, sprites larger than
+//   the host's textures, and movie frames.
 // - Nothing is read back. A screenshot (a save's preview) draws the buffer's last frame again
 //   with the software blitters (Replay).
 //
@@ -38,6 +42,7 @@
 #include <array>
 #include <cstdint>
 #include <deque>
+#include <memory>
 #include <unordered_map>
 #include <vector>
 
@@ -134,6 +139,9 @@ public:
 		uint64_t errors = 0; // batches or calls the host refused
 		uint64_t unchanged = 0; // frames with nothing new, not sent (the screen shows them already)
 		uint64_t composedPixels = 0; // screen pixels composed (all frames)
+		uint64_t maskedSprites = 0; // sprites behind walls drawn with a mask (all frames)
+		uint64_t maskUploads = 0; // mask textures made (all frames)
+		uint32_t liveMasks = 0;
 		uint32_t liveTextures = 0;
 		uint64_t liveTextureBytes = 0;
 		uint32_t livePalettes = 0;
@@ -155,6 +163,17 @@ private:
 		Compose
 	};
 
+	// a copy of one channel of a wall stencil (a CPU buffer) as it was when a sprite was drawn
+	// behind it: the host's mask is made from it, and screenshots (Replay) shade with it
+	struct MaskSnap {
+		uint32_t id = 0; // the stencil buffer
+		uint64_t version = 0; // its FBBuffer::version then
+		uint8_t shift = 24; // the channel
+		Size size;
+		uint64_t serial = 0; // names it for the mask textures
+		std::vector<uint8_t> values; // the channel, row by row
+	};
+
 	struct Cmd {
 		Op op = Op::Sprite;
 		Shade shade = Shade::None;
@@ -168,6 +187,9 @@ private:
 		Holder<Sprite2D> sprite;
 		Holder<Palette> palette; // the sprite's when it was drawn (BlitGameSpriteWithPalette lends one)
 		uint64_t paletteVersion = 0; // its version then
+		std::shared_ptr<const MaskSnap> mask; // a sprite behind a wall: the stencil
+		Point maskAt; // the stencil's origin in the target
+		bool dither = false; // dithered (else faded) where the stencil is set
 	};
 
 	struct Image {
@@ -248,6 +270,12 @@ private:
 	void Record(Cmd&& cmd);
 	bool RecordImage(FBBuffer& target, const Region& dst, Image&& image);
 	static bool StencilCovers(const BlitState& st, const Region& r);
+	/** Whether the host can draw this stencilled sprite with a mask (SET_MASK). */
+	bool Maskable(Mode mode, bool paletted, bool dither, bool opaqueTarget) const;
+	/** The stencil's channel as a snapshot (shared while it does not change); nullptr: too many. */
+	std::shared_ptr<const MaskSnap> Snapshot(const BlitState& st);
+	/** The host's mask texture for snap (made now if need be); 0: none. */
+	int32_t MaskFor(const MaskSnap& snap, bool dither, const Point& at);
 	bool ShadeImage(const Holder<Sprite2D>& spr, const Region& src, const Region& dst, const Region& clipped, const BlitState& st, const Color& tint, bool opaqueTarget,
 			Image& out) const;
 
@@ -283,7 +311,9 @@ private:
 	void SetPalette(uint32_t palette);
 	void SetClip();
 	/** Room for a draw of drawBytes, then the state it needs (palette ~0u: any). */
-	void Prepare(uint32_t target, GfxBlend blend, uint32_t palette, size_t drawBytes);
+	void Prepare(uint32_t target, GfxBlend blend, uint32_t palette, size_t drawBytes, int32_t mask = 0, const Point& maskAt = Point(), bool dither = false);
+	/** SET_MASK: tex 0 clears it. */
+	void SetMask(int32_t tex, const Point& at, bool dither);
 	void DrawQuad(int32_t tex, const Region& src, float dx, float dy, float dw, float dh, uint32_t tint, uint32_t flip);
 	void FillRect(const Region& r, uint32_t color);
 	void ClearTarget(uint32_t color);
@@ -314,6 +344,24 @@ private:
 	uint32_t paletteCount = 1024;
 	size_t targetBytes = 0;
 	uint32_t targetCount = 0;
+	bool masks = false; // the host has SET_MASK (feature 26)
+
+	// stencil snapshots alive in the frames (found again while the stencil is unchanged)
+	std::vector<std::weak_ptr<MaskSnap>> snaps;
+	uint64_t snapSerial = 0;
+	// the host's mask textures (ALPHA8), least recently used first out
+	struct MaskTexture {
+		uint64_t serial = 0;
+		bool dither = false;
+		uint8_t parity = 0; // of the mask's origin (dither keeps every other destination pixel)
+		int32_t handle = 0;
+		size_t bytes = 0;
+		uint64_t frame = 0;
+		uint64_t batch = 0; // the batch that last drew with it
+	};
+	std::vector<MaskTexture> maskTextures;
+	size_t maskBytes = 0;
+	uint64_t batchNo = 0;
 
 	// the batch in progress
 	uint8_t* mem = nullptr;
@@ -325,6 +373,9 @@ private:
 	uint32_t statePalette = 0;
 	bool stateClipOn = false;
 	Region stateClip;
+	int32_t stateMask = 0;
+	Point stateMaskAt;
+	bool stateMaskDither = false;
 	bool clipOn = false; // the clip the screen's draws want (partial compositions)
 	Region clipRect;
 	size_t runAt = 0; // the open DRAW_SPRITES or FILL_RECTS (0: none)

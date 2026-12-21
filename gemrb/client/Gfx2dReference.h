@@ -52,17 +52,19 @@ public:
 
 	uint64_t batches = 0;
 	uint64_t quads = 0;
+	uint64_t maskedQuads = 0; // drawn with a mask (SET_MASK)
+	uint64_t palettesMade = 0;
 	double batchMs = 0; // time spent drawing batches
 
 private:
 	struct Tex {
 		uint32_t w = 0;
 		uint32_t h = 0;
-		uint32_t format = 0; // 0 RGBA8, 1 INDEX8
+		uint32_t format = 0; // 0 RGBA8, 1 INDEX8, 2 ALPHA8
 		bool target = false;
 		bool live = false;
 		uint16_t gen = 0;
-		std::vector<uint8_t> data8; // INDEX8
+		std::vector<uint8_t> data8; // INDEX8, ALPHA8
 		std::vector<uint32_t> data32; // RGBA8
 	};
 	struct Pal {
@@ -75,7 +77,14 @@ private:
 	Tex* TexOf(uint32_t handle);
 	Pal* PalOf(uint32_t handle);
 	bool Run(const uint8_t* p, size_t len, uint32_t count, bool execute);
-	void Quad(Tex& dst, const int32_t* clip, uint32_t blend, const Tex* src, const Pal* pal, const float* q, uint32_t tint, uint32_t flags);
+	// SET_MASK's state: the texture (nullptr: none), where it lies in the target, dither
+	struct Mask {
+		const Tex* tex = nullptr;
+		int32_t x = 0;
+		int32_t y = 0;
+		bool dither = false;
+	};
+	void Quad(Tex& dst, const int32_t* clip, uint32_t blend, const Tex* src, const Pal* pal, const float* q, uint32_t tint, uint32_t flags, const Mask& mask);
 	void FillRect(Tex& dst, const int32_t* clip, uint32_t blend, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t color);
 
 	Tex screen;

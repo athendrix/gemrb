@@ -153,9 +153,9 @@ int32_t Gfx2dReference::TextureCreate(uint32_t w, uint32_t h, uint32_t format, c
 {
 	const bool target = format & 0x100;
 	const uint32_t fmt = format & 0xFF;
-	if ((format & ~0x1FFu) || fmt > 1 || (target && fmt != 0)) return Fail(EFormat, "unknown texture format");
+	if ((format & ~0x1FFu) || fmt > 2 || (target && fmt != 0)) return Fail(EFormat, "unknown texture format");
 	if (w == 0 || h == 0 || w > MaxSide || h > MaxSide) return Fail(EArg, "texture size");
-	const uint64_t bytes = uint64_t(w) * h * (fmt == 1 ? 1 : 4);
+	const uint64_t bytes = uint64_t(w) * h * (fmt != 0 ? 1 : 4);
 	if (liveTextures >= MaxTextures || textureBytes + bytes > MaxTextureBytes) return Fail(ELimit, "texture quota");
 	size_t slot = textures.size();
 	for (size_t i = 0; i < textures.size(); ++i) {
@@ -175,7 +175,7 @@ int32_t Gfx2dReference::TextureCreate(uint32_t w, uint32_t h, uint32_t format, c
 	t.target = target;
 	t.live = true;
 	t.gen = uint16_t(t.gen + 1);
-	if (fmt == 1) {
+	if (fmt != 0) {
 		t.data8.assign(size_t(w) * h, 0);
 		if (data) memcpy(t.data8.data(), data, t.data8.size());
 	} else {
@@ -192,7 +192,7 @@ int32_t Gfx2dReference::TextureUpdate(uint32_t tex, uint32_t x, uint32_t y, uint
 	Tex* t = TexOf(tex);
 	if (!t) return Fail(EHandle, "texture handle");
 	if (w == 0 || h == 0 || uint64_t(x) + w > t->w || uint64_t(y) + h > t->h) return Fail(EBounds, "update outside the texture");
-	const size_t bpp = t->format == 1 ? 1 : 4;
+	const size_t bpp = t->format != 0 ? 1 : 4;
 	if (stride < w * bpp || uint64_t(h - 1) * stride + w * bpp > len) return Fail(EBounds, "update data too short");
 	const uint8_t* src = static_cast<const uint8_t*>(data);
 	for (uint32_t r = 0; r < h; ++r) {
@@ -223,6 +223,7 @@ int32_t Gfx2dReference::PaletteCreate(const void* entries, uint32_t count)
 	p.live = true;
 	p.gen = uint16_t(p.gen + 1);
 	++livePalettes;
+	++palettesMade;
 	return int32_t(uint32_t(p.gen) << 16 | uint32_t(slot + 1));
 }
 
@@ -231,7 +232,7 @@ int32_t Gfx2dReference::Destroy(uint32_t kind, uint32_t handle)
 	if (kind == 1) {
 		Tex* t = TexOf(handle);
 		if (!t) return Fail(EHandle, "texture handle");
-		textureBytes -= uint64_t(t->w) * t->h * (t->format == 1 ? 1 : 4);
+		textureBytes -= uint64_t(t->w) * t->h * (t->format != 0 ? 1 : 4);
 		--liveTextures;
 		t->live = false;
 		t->data8 = {};
@@ -278,6 +279,7 @@ bool Gfx2dReference::Run(const uint8_t* p, size_t len, uint32_t count, bool exec
 	uint32_t palette = 0;
 	int32_t clipRect[4] {};
 	bool clipped = false;
+	Mask mask; // every batch starts without one
 	size_t at = 0;
 	uint64_t quadCount = 0;
 	for (uint32_t c = 0; c < count; ++c) {
@@ -345,8 +347,10 @@ bool Gfx2dReference::Run(const uint8_t* p, size_t len, uint32_t count, bool exec
 					const Tex* src = TexOf(tex);
 					if (!src) return Fail(EHandle, "texture handle") == 0;
 					if (src == dst) return Fail(EArg, "drawing a target into itself") == 0;
+					if (mask.tex && mask.tex == dst) return Fail(EArg, "the mask is the target") == 0;
 					quadCount += k;
 					if (!execute || !dst) break;
+					if (mask.tex) maskedQuads += k;
 					const Pal* pal = palette ? PalOf(palette) : nullptr;
 					for (uint32_t i = 0; i < k; ++i) {
 						const uint8_t* q = b + 8 + size_t(i) * 40;
@@ -354,9 +358,30 @@ bool Gfx2dReference::Run(const uint8_t* p, size_t len, uint32_t count, bool exec
 						for (int j = 0; j < 8; ++j) {
 							v[j] = ReadF(q + 4 * j);
 						}
-						Quad(*dst, clipped ? clipRect : nullptr, blend, src, pal, v, Read32(q + 32), Read32(q + 36));
+						Quad(*dst, clipped ? clipRect : nullptr, blend, src, pal, v, Read32(q + 32), Read32(q + 36), mask);
 					}
 					if (!target) drawn = true;
+					break;
+				}
+			case 16: // SET_MASK (flag 1: none, 2: dither)
+				{
+					if (n != 12) return Fail(EArg, "SET_MASK") == 0;
+					if (flags & ~3u) return Fail(EFormat, "SET_MASK flags") == 0;
+					if (flags == 3) return Fail(EArg, "SET_MASK flags") == 0;
+					if (flags & 1) {
+						mask = Mask();
+						break;
+					}
+					const Tex* m = TexOf(Read32(b));
+					if (!m) return Fail(EHandle, "mask handle") == 0;
+					if (m->format == 1) return Fail(EArg, "an INDEX8 mask") == 0;
+					const int32_t x = int32_t(Read32(b + 4));
+					const int32_t y = int32_t(Read32(b + 8));
+					if (x < -(1 << 24) || x > (1 << 24) || y < -(1 << 24) || y > (1 << 24)) return Fail(EArg, "mask offset") == 0;
+					mask.tex = m;
+					mask.x = x;
+					mask.y = y;
+					mask.dither = flags & 2;
 					break;
 				}
 			default:
@@ -389,7 +414,7 @@ void Gfx2dReference::FillRect(Tex& dst, const int32_t* clip, uint32_t blend, int
 	}
 }
 
-void Gfx2dReference::Quad(Tex& dst, const int32_t* clip, uint32_t blend, const Tex* src, const Pal* pal, const float* q, uint32_t tint, uint32_t flags)
+void Gfx2dReference::Quad(Tex& dst, const int32_t* clip, uint32_t blend, const Tex* src, const Pal* pal, const float* q, uint32_t tint, uint32_t flags, const Mask& mask)
 {
 	const float sx = q[0], sy = q[1], sw = q[2], sh = q[3];
 	const float dx = q[4], dy = q[5], dw = q[6], dh = q[7];
@@ -432,12 +457,30 @@ void Gfx2dReference::Quad(Tex& dst, const int32_t* clip, uint32_t blend, const T
 			if (src->format == 1) {
 				const uint8_t idx = src->data8[i];
 				s = pal ? pal->entries[idx] : (uint32_t(idx) * 0x010101u | 0xFF000000);
+			} else if (src->format == 2) {
+				s = 0x00FFFFFFu | uint32_t(src->data8[i]) << 24;
 			} else {
 				s = src->data32[i];
 			}
 			if (!white) {
 				s = uint32_t(Mul255(s & 0xFF, tint & 0xFF)) | uint32_t(Mul255((s >> 8) & 0xFF, (tint >> 8) & 0xFF)) << 8 |
 					uint32_t(Mul255((s >> 16) & 0xFF, (tint >> 16) & 0xFF)) << 16 | uint32_t(Mul255(s >> 24, tint >> 24)) << 24;
+			}
+			if (mask.tex) {
+				// the mask's byte here (255 outside it): dither hides at 0, keeps at 255 and keeps
+				// the even destination pixels between; fade scales the source's alpha
+				const int64_t mx = x - mask.x;
+				const int64_t my = y - mask.y;
+				uint32_t m = 255;
+				if (mx >= 0 && my >= 0 && mx < int64_t(mask.tex->w) && my < int64_t(mask.tex->h)) {
+					const size_t mi = size_t(my) * mask.tex->w + size_t(mx);
+					m = mask.tex->format == 0 ? mask.tex->data32[mi] >> 24 : mask.tex->data8[mi];
+				}
+				if (mask.dither) {
+					if (m == 0 || (m < 255 && ((x + y) & 1))) continue;
+				} else {
+					s = (s & 0x00FFFFFF) | uint32_t(ToU8(float(s >> 24) / 255.0F * (float(m) / 255.0F))) << 24;
+				}
 			}
 			BlendPx(row[x], s, blend);
 		}

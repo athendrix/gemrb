@@ -23,13 +23,18 @@
 # (A game whose files are under Valhalla's 2 GiB of converter input converts whole:
 # `valhalla convert OUT.rune GAME -o game.rune`.)
 #
-# The converter holds no game data: it can be passed on (GPL-2.0-or-later); the rune it makes
+# The converter holds no game data: it can be passed on (with its source rune); the rune it makes
 # holds the player's game and is closed for sharing. The same converter rune and the same game
 # files give the same game rune, byte for byte, on every machine: share this file, not a rebuilt one.
 #
 # Environment: VALHALLA (the CLI; default valhalla on PATH), WASI_SDK (default ~/tools/wasi-sdk),
 # GAME_TYPE (default bg2ee; demo makes a test converter whose output runs GemRB's demo game, see
 # large-install/run-converter-test.sh), EXTRA_SERVER_CFG, EXTRA_CLIENT_CFG.
+#
+# The rune's licence is its manifest's (GPL-2.0-or-later AND LicenseRef-Redistributable-GemRB-Bundled:
+# GemRB and the libraries linked in); the texts go in LICENSES/, and the source tree
+# (make-engine-source.sh, or ENGINE_SOURCE: one made already) becomes OUT.source.rune beside it,
+# which goes wherever the rune goes. ENGINE_SOURCE, TARBALLS: make-engine-source.sh's.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 usage="usage: pack-converter.sh BUILD_DIR CPYTHON_DIR OUT.rune"
@@ -62,6 +67,14 @@ export SERVER_CFG="$HERE/game/server.cfg" CLIENT_CFG="$HERE/game/client.cfg"
 GAME_TYPE="$GAME_TYPE" MANIFEST="$engineManifest" "$HERE/stage-engine.sh" "$BUILD" "$CPYTHON" "$STAGE/engine"
 rm -f "$STAGE/game-manifest.toml"
 rm -f "$OUT"
-"$VALHALLA" rune build "$STAGE" -o "$OUT"
+SOURCE_TREE="${ENGINE_SOURCE:-}"
+if [ -z "$SOURCE_TREE" ]; then
+	SOURCE_TREE="${OUT%.*}.src"
+	"$HERE/make-engine-source.sh" "$SOURCE_TREE" > /dev/null
+fi
+"$VALHALLA" rune build "$STAGE" -o "$OUT" --source "$SOURCE_TREE" \
+	--license-file "$HERE/../../../LICENSES/GPL-2.0-or-later.txt" \
+	--license-file "$HERE/LICENSES/LicenseRef-Redistributable-GemRB-Bundled.txt"
+[ -n "${ENGINE_SOURCE:-}" ] || rm -rf "$SOURCE_TREE"
 [ -n "${KEEP_STAGE:-}" ] || rm -rf "$STAGE"
-ls -l "$OUT"
+ls -l "$OUT" "${OUT%.*}.source.rune"

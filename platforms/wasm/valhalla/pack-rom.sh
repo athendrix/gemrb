@@ -37,8 +37,9 @@ mkdir -p "$DATA"
 cp -R "$SRC/demo/." "$DATA/"
 rm -f "$DATA/tester.cfg" "$DATA/GemRB.log" "$DATA/gemrb_console.txt" "$DATA/gemrb_path.txt"
 "$VALHALLA" rune build "$DATA" --parent "$OUT/engine.rune" -o "$OUT/demo.rune" --name "GemRB demo (5e co-op)" \
-	--id org.gemrb.bg5e.demo --game-version 0.2.0 --license "CC-BY-SA-4.0 AND GPL-2.0-or-later AND OFL-1.1-RFN AND CC-BY-3.0" \
-	--description "GemRB's demo game, co-op: a deterministic server and GemRB as each seat's client"
+	--id org.gemrb.bg5e.demo --game-version 0.2.0 --license "GPL-2.0-or-later AND LicenseRef-Redistributable-GemRB-Demo" \
+	--license-file "$SRC/LICENSES/GPL-2.0-or-later.txt" --license-file "$HERE/LICENSES/LicenseRef-Redistributable-GemRB-Demo.txt" \
+	--source "$DATA" --description "GemRB's demo game, co-op: a deterministic server and GemRB as each seat's client"
 rm -rf "$DATA"
 "$VALHALLA" rune bundle "$OUT/engine.rune" "$OUT/demo.rune" -o "$OUT.hall"
 ls -l "$OUT/engine.rune" "$OUT/demo.rune" "$OUT.hall"

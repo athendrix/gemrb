@@ -17,6 +17,11 @@
 # SERVER_CFG, CLIENT_CFG (default game/manifest.toml, game/server.cfg, game/client.cfg; demo:
 # this directory's), ENGINE_ID, ENGINE_NAME (the engine rune's own [rom] id and name),
 # EXTRA_SERVER_CFG, EXTRA_CLIENT_CFG, KEEP_STAGE (keep the staged folder next to OUT.rune).
+#
+# The rune's licence is its manifest's (GPL-2.0-or-later AND LicenseRef-Redistributable-GemRB-Bundled:
+# GemRB and the libraries linked in); the texts go in LICENSES/, and the source tree
+# (make-engine-source.sh, or ENGINE_SOURCE: one made already) becomes OUT.source.rune beside it,
+# which goes wherever the rune goes. ENGINE_SOURCE, TARBALLS: make-engine-source.sh's.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 usage="usage: pack-engine.sh BUILD_DIR CPYTHON_DIR OUT.rune"
@@ -46,6 +51,14 @@ GAME_TYPE="$GAME_TYPE" MANIFEST="$MANIFEST" SERVER_CFG="$SERVER_CFG" CLIENT_CFG=
 # the engine's own name, and the [engine] section games are bound with
 python3 -I "$HERE/set-rom.py" "$STAGE/manifest.toml" "$ENGINE_ID" "$ENGINE_NAME" "$HERE/game/engine.toml"
 rm -f "$OUT"
-"$VALHALLA" rune build "$STAGE" -o "$OUT"
+SOURCE_TREE="${ENGINE_SOURCE:-}"
+if [ -z "$SOURCE_TREE" ]; then
+	SOURCE_TREE="${OUT%.*}.src"
+	"$HERE/make-engine-source.sh" "$SOURCE_TREE" > /dev/null
+fi
+"$VALHALLA" rune build "$STAGE" -o "$OUT" --source "$SOURCE_TREE" \
+	--license-file "$HERE/../../../LICENSES/GPL-2.0-or-later.txt" \
+	--license-file "$HERE/LICENSES/LicenseRef-Redistributable-GemRB-Bundled.txt"
+[ -n "${ENGINE_SOURCE:-}" ] || rm -rf "$SOURCE_TREE"
 [ -n "${KEEP_STAGE:-}" ] || rm -rf "$STAGE"
-ls -l "$OUT"
+ls -l "$OUT" "${OUT%.*}.source.rune"

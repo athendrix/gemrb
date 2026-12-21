@@ -36,6 +36,9 @@ public:
 	virtual Size Screen() const = 0;
 	/** gfx_caps: up to cap bytes of capability words; 48, or negative without the service. */
 	virtual int32_t Caps(uint32_t* out, size_t cap) = 0;
+	/** Whether batches may hold SET_MASK (feature 26, gfx2d_mask: a per-pixel mask for sprites,
+	 * which the driver uses for the wall stencil). */
+	virtual bool Masks() { return false; }
 	virtual int32_t TextureCreate(uint32_t w, uint32_t h, uint32_t format, const void* data) = 0;
 	virtual int32_t TextureUpdate(uint32_t tex, uint32_t x, uint32_t y, uint32_t w, uint32_t h, const void* data, size_t len, uint32_t stride) = 0;
 	virtual int32_t PaletteCreate(const uint32_t* entries, uint32_t count) = 0;

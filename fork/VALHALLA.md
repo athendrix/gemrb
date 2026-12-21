@@ -239,7 +239,7 @@ parents beside it (or with `--layer`), or a `.hall` bundling them (`valhalla run
 
 | rune | made by | holds | shareable |
 |---|---|---|---|
-| `bg2ee-converter.rune` | `valhalla/pack-converter.sh BUILD CPYTHON OUT.rune` | `convert.wasm` and the engine: `server.wasm`, `client.wasm`, GemRB's GUI scripts and data (`server/gemrb`), CPython's library subset (`python/`), the configs and the game's manifest | yes (GPL; no game data) |
+| `bg2ee-converter.rune` | `valhalla/pack-converter.sh BUILD CPYTHON OUT.rune` | `convert.wasm` and the engine: `server.wasm`, `client.wasm`, GemRB's GUI scripts and data (`server/gemrb`), CPython's library subset (`python/`), the configs and the game's manifest; the licence texts (`LICENSES/`); its source rune beside it (`bg2ee-converter.source.rune`) | yes (open: GPL and the bundled libraries' licences, with its source; no game data) |
 | `bg2ee.rune` (base) | `valhalla convert bg2ee-converter.rune GAME/chitin.key GAME/engine.lua GAME/lang/en_US GAME/music GAME/scripts -o bg2ee.rune` | the engine and the game's small files under `server/game` (lower case), `GameLanguagePath` appended to both configs, `[converted]` with the converter's and the inputs' hashes | no (closed: the player's game) |
 | `bg2ee-data.rune` | `valhalla/make-data-layer.sh GAME bg2ee.rune bg2ee-data.rune` (`valhalla rune build --parent`) | `data/` as it is, under `server/game/data` | no |
 | `bg5e.rune` (optional) | `make-mod-layer.py` + `valhalla rune build --parent bg2ee-data.rune` ("Mods") | what the mod changed: added and changed files, whiteouts | no |
@@ -292,6 +292,32 @@ built. It:
 Names that differ only in letter case are refused by Valhalla before the converter runs. A stock install from a
 Windows installer (the GOG one under Wine) cannot hold such a pair; a Linux copy that mods went into can
 (`case-clashes.py GAME` lists them: keep the newer of each pair).
+
+### Licence and source (Valhalla SPEC §31.12)
+
+Every rune names its licence as an SPDX expression, carries the licence texts (`LICENSES/<id>.txt`) and, for a
+licence that asks for it (the GPL), its source as a source rune beside it (`X.source.rune`, made by `valhalla rune
+build --source`); Valhalla calls such a rune open (shareable) when the licence lets it be passed on and the source
+travels with it, and the launcher lets players share it.
+
+- **The engine and the converter** (`pack-engine.sh`, `pack-converter.sh`): `GPL-2.0-or-later AND
+  LicenseRef-Redistributable-GemRB-Bundled` (the manifests' `license`). GemRB is GPL-2.0-or-later; the modules also
+  hold {fmt} (MIT), zlib (Zlib), CPython and its library (PSF-2.0, with the parts it bundles), libpng (libpng-2.0),
+  FreeType (taken under its GPL-2.0-or-later option), libogg and libvorbis (BSD-3-Clause), wasi-libc (MIT, with
+  musl's MIT parts) and LLVM's libc++, libc++abi and compiler-rt (Apache-2.0 WITH LLVM-exception).
+  `valhalla/LICENSES/LicenseRef-Redistributable-GemRB-Bundled.txt` lists them with their SPDX ids and holds their
+  texts: Valhalla's licence list (and its 64-byte limit) has no PSF-2.0, libpng-2.0 or `WITH` exceptions yet, so the
+  full expression would read as unknown, hence closed (Valhalla request 47). The source rune is
+  `make-engine-source.sh`'s tree: this repository at the commit the modules were built from (`git archive`; with
+  uncommitted changes, a `git stash create` commit holding them, named in `SOURCE.txt`) and the pinned tarballs of
+  the linked libraries (`third-party/`, checked against their SHA-256), about 80 MiB. There is no `[source.build]`
+  recipe: building the modules needs wasi-sdk, CPython's own build and binaryen, more than Valhalla's sandboxed
+  builder runs, so the source is as the authors vouch for it (`valhalla rune verify-source` has nothing to rebuild).
+- **The demo** (`pack-rom.sh`): its layer is `GPL-2.0-or-later AND LicenseRef-Redistributable-GemRB-Demo` (the demo's
+  files are CC-BY-SA-4.0, CC-BY-3.0, CC-BY-SA-3.0, CC-BY-4.0, CC0-1.0 and OFL-1.1-RFN by REUSE.toml; the text lists
+  them and holds those licences), with the demo's own files as its source.
+- **A converted game** (the converter's output, its data, mod and save layers): the player's own game, closed
+  whatever its licence says (`[converted]`, SPEC §31.12).
 
 ### Mods as layers
 
@@ -557,7 +583,11 @@ choices, the characters and the start are session commands that the server runs 
   (`--pick-file`), which go to the server as one large message (the server's log says so), types its name into the
   host's text box (`--type` while the box is open) and in the game exports its character to its device
   (`--save-to`: the run checks the `.chr` and both portraits are there). The fake host carries a message as a
-  frame before the tick's command (length with bit 31 set).
+  frame before the tick's command (length with bit 31 set). The keyboard path is also checked in the real host,
+  `valhalla run --seat-type` (`platforms/wasm/valhalla/check-seat-type.sh GAME.rune WORKDIR`, EET-5e with the test
+  save as a layer): the seat opens the record screen's Export, types the name into the host's text box and the
+  export lands on its device under that name (`--save-to`). The file prompt (`--pick-file`) has no `valhalla run`
+  counterpart yet (request 32), so the portrait and voice uploads stay checked with the client host.
 - **Not yet.** Importing a character's history (its XP, items, spells: an import is a new character with the file's
   identity; trusting a peer's history would let it bring anything); the native `GemRBServer`/`ClientPlay` link still starts from
   a save; 5e chargen beyond the switches above (point buy, free race/class choice, feats, backgrounds) is a TODO for

@@ -28,8 +28,12 @@ namespace {
 	constexpr uint16_t OpClear = 6;
 	constexpr uint16_t OpFillRects = 8;
 	constexpr uint16_t OpDrawSprites = 12;
+	constexpr uint16_t OpSetMask = 16;
+	constexpr uint16_t MaskNone = 1;
+	constexpr uint16_t MaskDither = 2;
 	constexpr uint32_t FormatRGBA8 = 0;
 	constexpr uint32_t FormatIndex8 = 1;
+	constexpr uint32_t FormatAlpha8 = 2;
 	constexpr uint32_t RenderTarget = 0x100;
 	constexpr uint32_t KindTexture = 1;
 	constexpr uint32_t KindPalette = 2;
@@ -42,6 +46,11 @@ namespace {
 	// what may wait for a phase that allows calls (draws in an update: a loading screen)
 	constexpr size_t MaxPendingCmds = 1u << 19;
 	constexpr size_t MaxPendingImageBytes = 96u << 20;
+	// wall stencil masks: the snapshots the frames hold, and the host's textures made of them
+	constexpr size_t MaxSnaps = 64;
+	constexpr size_t MaxSnapBytes = 48u << 20;
+	constexpr size_t MaxMaskTextures = 16;
+	constexpr size_t MaxMaskBytes = 16u << 20;
 
 	uint32_t Grey(uint32_t s)
 	{
@@ -300,9 +309,10 @@ bool Gfx2dRenderer::Start()
 	cap = std::min<size_t>(memCap, std::max<uint32_t>(caps[5], 1u << 16));
 	if (!mem || cap < (1u << 16)) return false;
 	atlasSide = int(std::min<uint32_t>(2048, maxSide));
+	masks = host.Masks();
 	activeRenderer = this;
-	Log(MESSAGE, "Gfx2d", "drawing through the host's 2D service ({}, textures up to {} px, {} MiB, {} textures, {} palettes)",
-	    gpu ? "GPU" : "CPU renderer", maxSide, textureMiB, maxTextures, maxPalettes);
+	Log(MESSAGE, "Gfx2d", "drawing through the host's 2D service ({}, textures up to {} px, {} MiB, {} textures, {} palettes, {})",
+	    gpu ? "GPU" : "CPU renderer", maxSide, textureMiB, maxTextures, maxPalettes, masks ? "wall masks" : "walls shaded here");
 	return true;
 }
 
@@ -477,7 +487,10 @@ void Gfx2dRenderer::Sprite(FBBuffer& target, const Holder<Sprite2D>& spr, const 
 	// made opaque here, see RecordImage)
 	const FBSprite* fbs = dynamic_cast<const FBSprite*>(spr.get());
 	const bool rgbaHere = !paletted && ((st.flags & (BlitFlags::GREY | BlitFlags::SEPIA)) || (mode != Mode::None && mode != Mode::Blend && mode != Mode::Add) || (mode == Mode::None && target.opaque && !(fbs && fbs->opaque)));
-	if (stencil || big || rgbaHere) {
+	// behind a wall: the host masks it where it can, else it is shaded here
+	std::shared_ptr<const MaskSnap> mask;
+	if (stencil && !big && !rgbaHere && Maskable(mode, paletted, st.dither, target.opaque)) mask = Snapshot(st);
+	if ((stencil && !mask) || big || rgbaHere) {
 		BlitState here = st;
 		if (!stencil) {
 			here.flags &= ~BlitFlags::STENCIL_MASK;
@@ -502,7 +515,131 @@ void Gfx2dRenderer::Sprite(FBBuffer& target, const Holder<Sprite2D>& spr, const 
 	cmd.sprite = spr;
 	cmd.palette = fmt.palette;
 	if (cmd.palette) cmd.paletteVersion = cmd.palette->GetVersion().value;
+	if (mask) {
+		cmd.mask = std::move(mask);
+		cmd.maskAt = st.stencilOrigin;
+		cmd.dither = st.dither;
+		++stats.maskedSprites;
+	}
 	Record(std::move(cmd));
+}
+
+bool Gfx2dRenderer::Maskable(Mode mode, bool paletted, bool dither, bool opaqueTarget) const
+{
+	if (!masks) return false;
+	// dithered: a pixel is hidden whole (the mask's 0 skips it, as the blitters skip a pixel with
+	// alpha 0, in every blend mode) or drawn as it is
+	if (dither) return true;
+	// faded: the mask scales the source's alpha, which only alpha and additive blending read
+	// (the colour of the other passes does not follow it)
+	if (!paletted) return mode == Mode::Blend || mode == Mode::Add;
+	const Gfx2dPasses passes = PassesFor(mode, true, opaqueTarget);
+	for (uint8_t p = 0; p < passes.count; ++p) {
+		const Gfx2dPass& pass = passes.pass[p];
+		if ((pass.blend != GfxBlend::Alpha && pass.blend != GfxBlend::Add) || pass.texel != Texel::Same) return false;
+	}
+	return true;
+}
+
+std::shared_ptr<const Gfx2dRenderer::MaskSnap> Gfx2dRenderer::Snapshot(const BlitState& st)
+{
+	const Size size(st.stencil.w, st.stencil.h);
+	if (size.w <= 0 || size.h <= 0 || size.w > int(maxSide) || size.h > int(maxSide) || !st.stencilId) return nullptr;
+	// the one taken of this stencil as it is now, if a frame still holds it
+	size_t bytes = 0;
+	for (auto it = snaps.begin(); it != snaps.end();) {
+		const std::shared_ptr<MaskSnap> s = it->lock();
+		if (!s) {
+			it = snaps.erase(it);
+			continue;
+		}
+		if (s->id == st.stencilId && s->version == st.stencilVersion && s->shift == st.stencilShift && s->size == size) return s;
+		bytes += s->values.size();
+		++it;
+	}
+	const size_t need = size_t(size.w) * size_t(size.h);
+	if (snaps.size() >= MaxSnaps || bytes + need > MaxSnapBytes) return nullptr; // shaded here instead
+	auto s = std::make_shared<MaskSnap>();
+	s->id = st.stencilId;
+	s->version = st.stencilVersion;
+	s->shift = st.stencilShift;
+	s->size = size;
+	s->serial = ++snapSerial;
+	s->values.resize(need);
+	for (int y = 0; y < size.h; ++y) {
+		const uint32_t* row = st.stencil.pixels + size_t(y) * size_t(st.stencil.pitch);
+		uint8_t* out = &s->values[size_t(y) * size_t(size.w)];
+		for (int x = 0; x < size.w; ++x) {
+			out[x] = uint8_t(row[x] >> st.stencilShift);
+		}
+	}
+	snaps.push_back(s);
+	return s;
+}
+
+int32_t Gfx2dRenderer::MaskFor(const MaskSnap& snap, bool dither, const Point& at)
+{
+	// the blitters dither where the stencil is set by keeping the pixels with (x + y) odd, in the
+	// target's coordinates; the host's dither keeps a mask of 255 and skips one of 0, so the
+	// checkerboard is in the mask itself, which depends on the parity of where it lies
+	const uint8_t parity = dither ? uint8_t((at.x + at.y) & 1) : 0;
+	for (MaskTexture& m : maskTextures) {
+		if (m.serial == snap.serial && m.dither == dither && m.parity == parity) {
+			m.frame = frameNo;
+			m.batch = batchNo;
+			return m.handle;
+		}
+	}
+	const size_t bytes = snap.values.size();
+	while (!maskTextures.empty() && (maskTextures.size() >= MaxMaskTextures || maskBytes + bytes > MaxMaskBytes)) {
+		auto lru = std::min_element(maskTextures.begin(), maskTextures.end(), [](const MaskTexture& a, const MaskTexture& b) {
+			return a.frame != b.frame ? a.frame < b.frame : a.batch < b.batch;
+		});
+		// the batch being written draws with it: that batch goes first
+		if (lru->batch == batchNo) {
+			Submit();
+			Begin();
+		}
+		host.Destroy(KindTexture, uint32_t(lru->handle));
+		maskBytes -= lru->bytes;
+		targetBytes -= lru->bytes;
+		maskTextures.erase(lru);
+	}
+	std::vector<uint8_t> values(bytes);
+	const int w = snap.size.w;
+	for (int y = 0; y < snap.size.h; ++y) {
+		const uint8_t* in = &snap.values[size_t(y) * size_t(w)];
+		uint8_t* out = &values[size_t(y) * size_t(w)];
+		for (int x = 0; x < w; ++x) {
+			if (dither) {
+				out[x] = !in[x] || ((x + y + parity) & 1) ? 255 : 0;
+			} else {
+				out[x] = uint8_t(255 - in[x]);
+			}
+		}
+	}
+	int32_t handle = host.TextureCreate(uint32_t(w), uint32_t(snap.size.h), FormatAlpha8, values.data());
+	while (handle == ErrLimit && MakeRoom(0)) {
+		handle = host.TextureCreate(uint32_t(w), uint32_t(snap.size.h), FormatAlpha8, values.data());
+	}
+	if (handle <= 0) {
+		LogError("a wall mask", handle);
+		return 0;
+	}
+	++stats.maskUploads;
+	stats.uploadBytes += bytes;
+	MaskTexture m;
+	m.serial = snap.serial;
+	m.dither = dither;
+	m.parity = parity;
+	m.handle = handle;
+	m.bytes = bytes;
+	m.frame = frameNo;
+	m.batch = batchNo;
+	maskTextures.push_back(m);
+	maskBytes += bytes;
+	targetBytes += bytes;
+	return handle;
 }
 
 void Gfx2dRenderer::BufferBlit(FBBuffer& target, FBBuffer& from, const Region& src, const Region& dst, const Region& clipped, BlitFlags flags, const Color& tint)
@@ -740,6 +877,7 @@ void Gfx2dRenderer::Flush()
 	stats.livePalettes = palettes.live;
 	stats.targets = targetCount;
 	stats.targetBytes = targetBytes;
+	stats.liveMasks = uint32_t(maskTextures.size());
 	// the frame stays for screenshots (Replay) until the next one
 	std::swap(last, pending);
 	pending.Clear();
@@ -752,7 +890,8 @@ bool Gfx2dRenderer::RepeatsShown() const
 	if (pixelChanges || !pending.images.empty() || !last.images.empty()) return false;
 	const auto same = [](const Frame& fa, const Cmd& a, const Frame& fb, const Cmd& b) {
 		if (a.op != b.op || a.shade != b.shade || a.target != b.target || a.count != b.count || a.flags != b.flags || a.tint != b.tint || a.src != b.src ||
-		    a.dst != b.dst || a.sprite.get() != b.sprite.get() || a.palette.get() != b.palette.get() || a.paletteVersion != b.paletteVersion) {
+		    a.dst != b.dst || a.sprite.get() != b.sprite.get() || a.palette.get() != b.palette.get() || a.paletteVersion != b.paletteVersion ||
+		    a.mask.get() != b.mask.get() || a.maskAt != b.maskAt || a.dither != b.dither) {
 			return false;
 		}
 		if (a.op == Op::Fill) {
@@ -871,18 +1010,21 @@ void Gfx2dRenderer::DrawSpriteCmd(const Cmd& cmd)
 	if (spr.Format().Bpp == 1) {
 		const int32_t tex = TextureFor(spr, true);
 		if (tex <= 0) return;
+		// (made before the batch state is set: making room for it may hand the batch over)
+		const int32_t mask = cmd.mask ? MaskFor(*cmd.mask, cmd.dither, cmd.maskAt) : 0;
 		const auto buf = buffers.find(cmd.target);
 		const Gfx2dPasses passes = PassesFor(mode, true, buf == buffers.end() || buf->second.opaque);
 		for (uint8_t p = 0; p < passes.count; ++p) {
 			const int32_t pal = PaletteFor(spr, cmd.palette, cmd.flags, cmd.tint, passes.pass[p].texel);
 			if (pal <= 0) return;
-			Prepare(uint32_t(target), passes.pass[p].blend, uint32_t(pal), 64);
+			Prepare(uint32_t(target), passes.pass[p].blend, uint32_t(pal), 64, mask, cmd.maskAt, cmd.dither);
 			DrawQuad(tex, cmd.src, dx, dy, dw, dh, White, flip);
 		}
 		return;
 	}
 	const int32_t tex = TextureFor(spr, false);
 	if (tex <= 0) return;
+	const int32_t mask = cmd.mask ? MaskFor(*cmd.mask, cmd.dither, cmd.maskAt) : 0;
 	// what the software driver does with an RGBA8 sprite (Blitter.h Blit): the colour tint, an
 	// alpha from the tint and half transparency; mode none ignores both alphas
 	uint32_t alpha = (cmd.flags & BlitFlags::ALPHA_MOD) ? cmd.tint.a : 255;
@@ -894,11 +1036,12 @@ void Gfx2dRenderer::DrawSpriteCmd(const Cmd& cmd)
 	} else if (mode == Mode::Add) {
 		blend = GfxBlend::Add;
 	} else {
+		// (a masked one blends: its alpha is the mask's)
 		const FBSprite* fbs = dynamic_cast<const FBSprite*>(&spr);
-		if (fbs && fbs->opaque && alpha == 255) blend = GfxBlend::None;
+		if (fbs && fbs->opaque && alpha == 255 && !mask) blend = GfxBlend::None;
 	}
 	const Color tint = (cmd.flags & BlitFlags::COLOR_MOD) ? Color(cmd.tint.r, cmd.tint.g, cmd.tint.b, uint8_t(alpha)) : Color(255, 255, 255, uint8_t(alpha));
-	Prepare(uint32_t(target), blend, AnyPalette, 64);
+	Prepare(uint32_t(target), blend, AnyPalette, 64, mask, cmd.maskAt, cmd.dither);
 	DrawQuad(tex, cmd.src, dx, dy, dw, dh, Pack(tint), flip);
 }
 
@@ -1279,7 +1422,9 @@ void Gfx2dRenderer::Begin()
 	stateBlend = GfxBlend::Alpha;
 	statePalette = 0;
 	stateClipOn = false;
+	stateMask = 0; // every batch starts without a mask
 	runAt = 0;
+	++batchNo;
 }
 
 void Gfx2dRenderer::Submit()
@@ -1365,9 +1510,9 @@ void Gfx2dRenderer::SetPalette(uint32_t palette)
 	statePalette = palette;
 }
 
-void Gfx2dRenderer::Prepare(uint32_t target, GfxBlend blend, uint32_t palette, size_t drawBytes)
+void Gfx2dRenderer::Prepare(uint32_t target, GfxBlend blend, uint32_t palette, size_t drawBytes, int32_t mask, const Point& maskAt, bool dither)
 {
-	Need(drawBytes + 3 * 12 + 24 + 16 + 16);
+	Need(drawBytes + 3 * 12 + 24 + 16 + 16 + 20);
 	SetTarget(target);
 	if (!freshTargets.empty()) {
 		const auto fresh = std::find(freshTargets.begin(), freshTargets.end(), int32_t(target));
@@ -1379,6 +1524,34 @@ void Gfx2dRenderer::Prepare(uint32_t target, GfxBlend blend, uint32_t palette, s
 	SetBlend(blend);
 	SetPalette(palette);
 	SetClip();
+	SetMask(mask, maskAt, dither);
+}
+
+void Gfx2dRenderer::SetMask(int32_t tex, const Point& at, bool dither)
+{
+	if (tex <= 0) {
+		if (!stateMask) return;
+		CloseRun();
+		Command(OpSetMask, MaskNone, 12);
+		Put32(0);
+		Put32(0);
+		Put32(0);
+		stateMask = 0;
+		return;
+	}
+	// the batch being written draws with it (MaskFor keeps it until that batch went)
+	for (MaskTexture& m : maskTextures) {
+		if (m.handle == tex) m.batch = batchNo;
+	}
+	if (tex == stateMask && at == stateMaskAt && dither == stateMaskDither) return;
+	CloseRun();
+	Command(OpSetMask, dither ? MaskDither : 0, 12);
+	Put32(uint32_t(tex));
+	Put32(uint32_t(at.x));
+	Put32(uint32_t(at.y));
+	stateMask = tex;
+	stateMaskAt = at;
+	stateMaskDither = dither;
 }
 
 void Gfx2dRenderer::SetClip()
@@ -1465,6 +1638,20 @@ void Gfx2dRenderer::ReplayFrame(uint32_t id, const Frame& f, const Surface& to, 
 					if (FBSpriteSource(cmd.sprite, cmd.src, flags, cmd.tint, source)) {
 						BlitState st;
 						st.flags = flags;
+						// behind a wall: the stencil's channel as it was (in the alpha channel here)
+						std::vector<uint32_t> stencil;
+						if (cmd.mask) {
+							const MaskSnap& m = *cmd.mask;
+							stencil.resize(m.values.size());
+							for (size_t i = 0; i < stencil.size(); ++i) {
+								stencil[i] = uint32_t(m.values[i]) << 24;
+							}
+							st.flags |= BlitFlags::STENCIL_ALPHA;
+							st.stencil = Surface { stencil.data(), m.size.w, m.size.h, m.size.w };
+							st.stencilOrigin = cmd.maskAt;
+							st.stencilShift = 24;
+							st.dither = cmd.dither;
+						}
 						Blit(to, cmd.dst.Intersect(Region(0, 0, to.w, to.h)), cmd.dst, source, st, cmd.tint);
 					}
 					if (lend) cmd.sprite->SetPalette(own);

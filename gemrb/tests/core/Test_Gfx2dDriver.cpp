@@ -5,7 +5,8 @@
 // The framebuffer driver's two ways to make a frame (plugins/FBVideo/FBVideo.h) give the same
 // picture: the same draws through the software blitters and through gfx2d (Gfx2dRenderer, drawn
 // by the client host's reference renderer, client/Gfx2dReference), for every blend mode, the
-// effects, mirroring, the wall stencil, primitives and the composition of a window with alpha.
+// effects, mirroring, the wall stencil (with the host's masks and without), primitives and the
+// composition of a window with alpha.
 // The float blend modes of gfx2d round where the blitters truncate: a step or two per channel.
 
 #include "Palette.h"
@@ -55,6 +56,7 @@ namespace {
 			if (maxTextures && cap >= 16) out[3] = maxTextures;
 			return n;
 		}
+		bool Masks() override { return masks; }
 		int32_t TextureCreate(uint32_t w, uint32_t h, uint32_t format, const void* data) override { return ref.TextureCreate(w, h, format, data); }
 		int32_t TextureUpdate(uint32_t tex, uint32_t x, uint32_t y, uint32_t w, uint32_t h, const void* data, size_t len, uint32_t stride) override
 		{
@@ -81,6 +83,7 @@ namespace {
 		std::vector<uint32_t> frame;
 		int failures = 0;
 		uint32_t maxTextures = 0; // a smaller quota than the reference's
+		bool masks = true; // SET_MASK (feature 26)
 	};
 
 	// a small 8-bit sprite: a ring of colours around a colour-keyed hole, one entry half
@@ -122,11 +125,13 @@ namespace {
 
 	using Scene = void (*)(Video& video, const VideoBufferPtr& stencil);
 
-	// the frame both ways; the largest channel difference and how many pixels differ
-	void Compare(Scene scene, int tolerance, const char* what)
+	// the frame both ways; the largest channel difference and how many pixels differ. masks: the
+	// host has SET_MASK; stats: the gfx2d renderer's at the end
+	void Compare(Scene scene, int tolerance, const char* what, bool masks = true, Gfx2dRenderer::Stats* stats = nullptr)
 	{
 		TestHost fbHost(false);
 		TestHost gfxHost(true);
+		gfxHost.masks = masks;
 		std::vector<uint32_t> frames[2];
 		for (int way = 0; way < 2; ++way) {
 			TestHost& host = way ? gfxHost : fbHost;
@@ -141,6 +146,7 @@ namespace {
 			}
 			frames[way] = way ? host.ref.Screen() : host.frame;
 			EXPECT_EQ(host.failures, 0) << what;
+			if (way && stats) *stats = video->Renderer()->GetStats();
 			video->SetStencilBuffer(nullptr);
 			stencil = nullptr;
 			video.reset();
@@ -233,6 +239,46 @@ namespace {
 		video.BlitGameSprite(spr, Point(12, 12), BlitFlags::BLENDED | BlitFlags::STENCIL_ALPHA, Color());
 		video.BlitGameSprite(spr, Point(40, 20), BlitFlags::BLENDED | BlitFlags::STENCIL_ALPHA | BlitFlags::STENCIL_DITHER, Color());
 		video.BlitGameSprite(RGBASprite(video, false), Point(20, 30), BlitFlags::BLENDED | BlitFlags::STENCIL_ALPHA, Color());
+		video.SwapBuffers(0);
+	}
+
+	// the walls as the game draws them (Map::DrawStencil): the red channel 0x80 (dithered walls) or
+	// 0xff, blue 0xff, alpha 0x80; actors dithered on red, area animations faded, the selected
+	// actor dithered on alpha, and an object both behind and in front of walls with a stencil of
+	// its own at an odd place (the dither's checkerboard follows the target, not the stencil)
+	void Walls(Video& video, const VideoBufferPtr& stencil)
+	{
+		VideoBufferPtr game;
+		Background(video, game);
+		video.PushDrawingBuffer(stencil);
+		video.DrawRect(Region(0, 0, ScreenSize.w, ScreenSize.h), Color(), true);
+		video.DrawRect(Region(8, 8, 24, 16), Color(0x80, 0, 0xff, 0x80), true);
+		video.DrawRect(Region(32, 8, 24, 16), Color(0xff, 0x80, 0xff, 0x80), true);
+		video.DrawRect(Region(10, 30, 40, 12), Color(0xff, 0xff, 0xff, 0x80), true);
+		video.PopDrawingBuffer();
+		video.SetStencilBuffer(stencil);
+		const Holder<Sprite2D> pal = PalettedSprite(video);
+		const Holder<Sprite2D> rgba = RGBASprite(video, false);
+		const Holder<Sprite2D> solid = RGBASprite(video, true);
+		const BlitFlags dither = BlitFlags::STENCIL_DITHER;
+		video.BlitGameSprite(pal, Point(6, 6), BlitFlags::BLENDED | BlitFlags::STENCIL_RED | dither, Color());
+		video.BlitGameSprite(pal, Point(28, 10), BlitFlags::BLENDED | BlitFlags::STENCIL_RED | dither | BlitFlags::MIRRORX, Color());
+		video.BlitGameSprite(pal, Point(44, 12), BlitFlags::BLENDED | BlitFlags::STENCIL_ALPHA | dither, Color());
+		video.BlitGameSprite(pal, Point(12, 28), BlitFlags::BLENDED | BlitFlags::STENCIL_RED, Color()); // an area animation
+		video.BlitGameSprite(pal, Point(30, 30), BlitFlags::ADD | BlitFlags::STENCIL_GREEN, Color());
+		video.BlitGameSprite(pal, Point(20, 14), BlitFlags::MOD | BlitFlags::STENCIL_RED | dither, Color()); // dithered: masked
+		video.BlitGameSprite(pal, Point(40, 26), BlitFlags::MUL | BlitFlags::STENCIL_BLUE, Color()); // faded MUL: shaded here
+		video.BlitGameSprite(rgba, Point(26, 32), BlitFlags::BLENDED | BlitFlags::STENCIL_RED, Color());
+		video.BlitGameSprite(solid, Point(2, 34), BlitFlags::BLENDED | BlitFlags::STENCIL_BLUE | dither, Color());
+		video.BlitGameSprite(pal, Point(50, 30), BlitFlags::BLENDED | BlitFlags::HALFTRANS | BlitFlags::STENCIL_BLUE, Color());
+		// an object's own stencil, where it stands
+		const VideoBufferPtr own = video.CreateStencilBuffer(Region(17, 3, 14, 11));
+		video.PushDrawingBuffer(own);
+		video.DrawRect(Region(0, 0, 7, 11), Color(0xff, 0, 0xff, 0x80), true);
+		video.PopDrawingBuffer();
+		video.SetStencilBuffer(own);
+		video.BlitGameSprite(pal, Point(17, 3), BlitFlags::BLENDED | BlitFlags::STENCIL_RED | dither, Color());
+		video.SetStencilBuffer(stencil);
 		video.SwapBuffers(0);
 	}
 
@@ -331,10 +377,110 @@ TEST(Gfx2dDriver, TrueColourSpritesMatchTheBlitters)
 TEST(Gfx2dDriver, StencilAndWindowsMatchTheBlitters)
 {
 	Compare(Stencil, 1, "wall stencil");
+	Compare(Stencil, 1, "wall stencil, shaded in the module", false);
 	Compare(Cursor, 1, "an unblended sprite with alpha in a buffer with alpha");
 	Compare(Windows, 2, "primitives and a window");
 	Compare(BlankGame, 0, "a cursor over a game buffer never drawn in");
 	Compare(PartlyDrawnGame, 1, "translucent draws where the game buffer is empty");
+}
+
+// sprites behind walls: drawn by the host with masks where it has them, and shaded here (as
+// images) otherwise or where a mask can't give the blitters' picture; the same picture either way
+TEST(Gfx2dDriver, WallMasksMatchTheBlitters)
+{
+	Gfx2dRenderer::Stats masked;
+	Gfx2dRenderer::Stats shaded;
+	Compare(Walls, 2, "walls, masks", true, &masked);
+	Compare(Walls, 2, "walls, no masks", false, &shaded);
+	// two frames of 11 sprites behind walls: all but the faded MUL one masked; seven masks a
+	// frame (the scene draws its stencils again each frame): dithered red, alpha, blue and the
+	// object's own red, faded red, green and blue
+	EXPECT_EQ(masked.maskedSprites, 20u);
+	EXPECT_EQ(shaded.maskedSprites, 0u);
+	EXPECT_LT(masked.imagePixels, shaded.imagePixels / 5);
+	EXPECT_EQ(masked.maskUploads, 14u);
+	EXPECT_EQ(masked.liveMasks, 14u);
+}
+
+// a mask is made again only when its stencil changes (the viewport moved)
+TEST(Gfx2dDriver, WallMasksFollowTheStencil)
+{
+	TestHost host(true);
+	FramebufferHost::Set(&host);
+	{
+		FBVideoDriver driver;
+		Video& video = driver;
+		ASSERT_EQ(video.CreateDisplay(ScreenSize, 32, false, "", false), GEM_OK);
+		const Holder<Sprite2D> spr = PalettedSprite(video);
+		const VideoBufferPtr stencil = video.CreateStencilBuffer(Region(Point(), ScreenSize));
+		for (int frame = 0; frame < 6; ++frame) {
+			if (frame == 0 || frame == 4) {
+				stencil->Clear();
+				video.PushDrawingBuffer(stencil);
+				video.DrawRect(Region(10 + frame, 8, 20, 20), Color(0xff, 0, 0, 0), true);
+				video.PopDrawingBuffer();
+			}
+			VideoBufferPtr game;
+			Background(video, game);
+			video.SetStencilBuffer(stencil);
+			video.BlitGameSprite(spr, Point(12 + frame, 12), BlitFlags::BLENDED | BlitFlags::STENCIL_RED | BlitFlags::STENCIL_DITHER, Color());
+			video.SetStencilBuffer(nullptr);
+			video.SwapBuffers(0);
+		}
+		const Gfx2dRenderer::Stats& stats = driver.Renderer()->GetStats();
+		EXPECT_EQ(host.failures, 0);
+		EXPECT_EQ(stats.maskedSprites, 6u);
+		EXPECT_EQ(stats.maskUploads, 2u);
+	}
+	FramebufferHost::Set(nullptr);
+}
+
+// many stencils (objects behind and in front of walls each have one): the host's mask textures
+// stay few, reused or made again, and the picture right
+TEST(Gfx2dDriver, WallMasksAreBounded)
+{
+	std::vector<uint32_t> frames[2];
+	Gfx2dRenderer::Stats stats;
+	for (int way = 0; way < 2; ++way) {
+		TestHost host(way == 1);
+		FramebufferHost::Set(&host);
+		{
+			FBVideoDriver driver;
+			Video& video = driver;
+			ASSERT_EQ(video.CreateDisplay(ScreenSize, 32, false, "", false), GEM_OK);
+			const Holder<Sprite2D> spr = PalettedSprite(video);
+			for (int frame = 0; frame < 3; ++frame) {
+				VideoBufferPtr game;
+				Background(video, game);
+				std::vector<VideoBufferPtr> stencils;
+				for (int i = 0; i < 30; ++i) {
+					const Point at((i * 7) % 50, (i * 5) % 36);
+					stencils.push_back(video.CreateStencilBuffer(Region(at, Size(13, 9))));
+					video.PushDrawingBuffer(stencils.back());
+					video.DrawRect(Region(0, 0, 3 + (i + frame) % 10, 9), Color(0xff, 0, 0, 0), true);
+					video.PopDrawingBuffer();
+					video.SetStencilBuffer(stencils.back());
+					video.BlitGameSprite(spr, at, BlitFlags::BLENDED | BlitFlags::STENCIL_RED | ((i % 2) ? BlitFlags::STENCIL_DITHER : BlitFlags::NONE), Color());
+				}
+				video.SetStencilBuffer(nullptr);
+				video.SwapBuffers(0);
+			}
+			frames[way] = way ? host.ref.Screen() : host.frame;
+			EXPECT_EQ(host.failures, 0);
+			if (way) stats = driver.Renderer()->GetStats();
+		}
+		FramebufferHost::Set(nullptr);
+	}
+	int worst = 0;
+	for (size_t i = 0; i < frames[0].size(); ++i) {
+		for (int c = 0; c < 3; ++c) {
+			worst = std::max(worst, std::abs(int((frames[0][i] >> (8 * c)) & 0xFF) - int((frames[1][i] >> (8 * c)) & 0xFF)));
+		}
+	}
+	EXPECT_LE(worst, 1);
+	EXPECT_EQ(stats.maskedSprites, 90u);
+	EXPECT_LE(stats.liveMasks, 16u);
+	EXPECT_GT(stats.maskUploads, 16u);
 }
 
 // frames that change only part of the screen (a window's button), or nothing: the host's screen

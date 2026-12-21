@@ -137,6 +137,7 @@ struct Host {
 	double gfxMs = 0; // time in the gfx2d imports (the reference renderer)
 	bool gfx2d = false; // --gfx2d: Valhalla's 2D drawing service (Gfx2dReference draws it)
 	bool gfx2dCpu = false; // --gfx2d-cpu: the same, reported as drawing on the CPU (the client then keeps fb_present)
+	bool gfx2dMask = true; // SET_MASK (feature 26); --gfx2d-no-mask: without it (walls shaded in the module)
 	Gfx2dReference gfx;
 	std::string saveTo; // --save-to: file_save writes here (otherwise the player cancels)
 	TextBox box;
@@ -557,7 +558,8 @@ extern "C"
 	{
 		return host.gfx2d ? host.gfx.LastError(out, cap) : -1;
 	}
-	// the optional features (SPEC §5.2a): 1 gfx2d (--gfx2d), 2 gfx2d_gpu, 7 text_entry, 9 file_save, 23 text_live, 24 client_messages, 25 host_cursor
+	// the optional features (SPEC §5.2a): 1 gfx2d (--gfx2d), 2 gfx2d_gpu, 7 text_entry, 9 file_save, 23 text_live, 24 client_messages, 25 host_cursor,
+	// 26 gfx2d_mask
 	int32_t vh_feature_available(int32_t id)
 	{
 		switch (id) {
@@ -574,6 +576,8 @@ extern "C"
 				return host.messages ? 1 : 0;
 			case 25:
 				return host.hostCursor ? 1 : 0;
+			case 26:
+				return host.gfx2d && host.gfx2dMask ? 1 : 0;
 			default:
 				return 0;
 		}
@@ -833,6 +837,8 @@ int main(int argc, char* argv[])
 			host.gfx2d = true;
 		} else if (arg == "--gfx2d-cpu") {
 			host.gfx2d = host.gfx2dCpu = true;
+		} else if (arg == "--gfx2d-no-mask") {
+			host.gfx2dMask = false;
 		} else if (arg == "--fixed-clock") {
 			host.fixedClock = true;
 		} else if (arg == "--save-to" && hasValue) {
@@ -848,7 +854,7 @@ int main(int argc, char* argv[])
 					"  [--pointer U:X,Y[,BUTTONS]]... [--viewport-at U]... [--renders-per-update N] [--updates N]\n"
 					"  [--python U:CODE]... [--shot-at U:FILE.ppm]... [--report-party]\n"
 					"  [--report-windows] [--bench] [--shot FILE.ppm] [--seat N] [--pick-file KIND:PATH]...\n"
-					"  [--type U:TEXT]... [--no-text-entry] [--no-messages] [--host-cursor] [--gfx2d] [--gfx2d-cpu] [--fixed-clock] [--save-to DIR]\n");
+					"  [--type U:TEXT]... [--no-text-entry] [--no-messages] [--host-cursor] [--gfx2d] [--gfx2d-cpu] [--gfx2d-no-mask] [--fixed-clock] [--save-to DIR]\n");
 			return 2;
 		}
 	}
@@ -1013,9 +1019,9 @@ int main(int argc, char* argv[])
 			}
 			fprintf(stdout, "render without the gfx2d imports: mean %.3f ms, median %.3f ms, p95 %.3f ms\n", guestSum / double(guest.size()),
 				guest[guest.size() / 2], guest[guest.size() * 95 / 100]);
-			fprintf(stdout, "gfx2d: %llu batches, %llu quads (all renders); %u textures (%.1f MiB), %u palettes at the end\n",
-				(unsigned long long) host.gfx.batches, (unsigned long long) host.gfx.quads, host.gfx.LiveTextures(),
-				double(host.gfx.TextureBytes()) / 1048576.0, host.gfx.LivePalettes());
+			fprintf(stdout, "gfx2d: %llu batches, %llu quads (%llu masked; all renders); %u textures (%.1f MiB), %u palettes at the end (%llu made)\n",
+				(unsigned long long) host.gfx.batches, (unsigned long long) host.gfx.quads, (unsigned long long) host.gfx.maskedQuads, host.gfx.LiveTextures(),
+				double(host.gfx.TextureBytes()) / 1048576.0, host.gfx.LivePalettes(), (unsigned long long) host.gfx.palettesMade);
 		}
 	}
 	if (!shot.empty()) WritePPM(shot);

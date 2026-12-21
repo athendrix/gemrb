@@ -10,7 +10,7 @@ id = "org.gemrb.bg2ee.converter"
 name = "Baldur's Gate II: EE for GemRB co-op (converter)"
 version = "0.2.0"
 abi = "0.1"
-license = "GPL-2.0-or-later"
+license = "GPL-2.0-or-later AND LicenseRef-Redistributable-GemRB-Bundled"
 author = "Contributors to the GemRB project"
 description = "Makes a co-op GemRB game of your own Baldur's Gate II: Enhanced Edition install. Choose chitin.key, engine.lua and the folders lang/en_US, music and scripts; then add the data folder as a layer (see the guide)."
 

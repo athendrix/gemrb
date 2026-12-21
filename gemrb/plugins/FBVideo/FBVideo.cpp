@@ -140,6 +140,7 @@ void FBBuffer::MakeCpu()
 	cpu = true;
 	pixels.assign(size_t(std::max(rect.w, 0)) * size_t(std::max(rect.h, 0)), 0);
 	dirty = Region();
+	++version;
 }
 
 void FBBuffer::Clear(const Region& rgn)
@@ -149,6 +150,7 @@ void FBBuffer::Clear(const Region& rgn)
 	const Region whole = rgn.Intersect(Region(Point(), rect.size));
 	const Region r = whole.Intersect(dirty);
 	if (r.size.IsInvalid()) return;
+	++version;
 	if (cpu) {
 		for (int y = r.y; y < r.y + r.h; ++y) {
 			std::fill_n(&pixels[size_t(y) * size_t(rect.w) + size_t(r.x)], r.w, 0u);
@@ -594,6 +596,8 @@ BlitState FBVideoDriver::MakeState(BlitFlags flags) const
 			st.stencilShift = 24;
 		}
 		st.dither = flags & BlitFlags::STENCIL_DITHER;
+		st.stencilId = stencil->id;
+		st.stencilVersion = stencil->version;
 	} else {
 		st.flags &= ~BlitFlags::STENCIL_MASK;
 	}

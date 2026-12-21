@@ -115,18 +115,21 @@ Consequences:
 - **Drawing through gfx2d** (Valhalla's 2D drawing service, SPEC §6.3). When the host has it and draws it on a GPU
   (`feature_available(1)` and `feature_available(2)`, `gfx_caps` answers), the `fb` driver no longer draws the frame itself: it records GemRB's draws as they come and
   hands them to the host as batches at the end of each frame (`plugins/FBVideo/Gfx2dRenderer.cpp`), and the host
-  draws them on its GPU or with its own CPU renderer (the browser's). The choice is made once, at start-up
+  draws them on its GPU or with its own CPU renderer. The choice is made once, at start-up
   (`FBVideoDriver::CreateDriverDisplay`); `feature_available(1)` answering 0, a `gfx_caps` that answers `-1` or
   too little, a service that fails to start, or `ValhallaGfx2d = 0` in the client's config keeps the framebuffer
   path (`fb_present`) above, which stays complete. A service that draws on the CPU (`feature_available(2)`
-  answering 0: the browser, `valhalla run --no-gpu`) also keeps it, because there the module's blitters are faster
-  in a game (Measurements, "gfx2d"); `ValhallaGfx2d = 1` uses gfx2d there all the same (`auto`, the default, is
+  answering 0: `valhalla run --no-gpu`, a software adapter such as lavapipe, SwiftShader or WARP, a browser page
+  without a real WebGPU or WebGL2 adapter) also keeps it, because there the module's blitters are faster in a game
+  (Measurements, "gfx2d"). The browser draws gfx2d on the page's GPU, WebGPU or else WebGL2, when its adapter is a
+  real one (Valhalla SPEC §26.7), and then reports it as a GPU: there the client picks gfx2d as a native host with a
+  GPU does. `ValhallaGfx2d = 1` uses gfx2d on a CPU renderer all the same (`auto`, the default, is
   the rule above). The test host reports the reference renderer as a GPU one with `--gfx2d` and as a CPU one with
   `--gfx2d-cpu`, and the display check checks both choices. The client logs which one it uses ("frames drawn by the host's
-  2D service (gfx2d, GPU/CPU)" or "frames composed in the module (fb_present)"). The manifests declare
+  2D service (gfx2d, GPU/CPU, wall masks/walls shaded here)" or "frames composed in the module (fb_present)"). The manifests declare
   `graphics = "gfx2d"` with `[requirements.gfx2d]` `texture_mb = 256`, `max_textures = 8192`. gfx2d is a hard
   feature (SPEC §5.2a): a host without it refuses the ROM rather than running the fallback, and every current
-  Valhalla host has it (the browser draws with the CPU renderer). How each layer maps:
+  Valhalla host has it. How each layer maps:
   - *Buffers* (the game window, each GUI window, the HUD with the cursor and tooltips) are render targets
     (`RGBA8 | 0x100`), made when first drawn into; the frame is their composition on the screen (opaque buffers
     with blend none, the others alpha), fitted to the host's screen when the engine's screen has another size
@@ -144,16 +147,31 @@ Consequences:
     it).
   - *Fills, lines, points, polygons, ellipses, the screen fade and tint, the modal shadow* are `FILL_RECTS`,
     rectangle for rectangle as the software driver fills them.
+  - *Walls* (actors and area animations behind wall polygons, `STENCIL_*`): where the host has gfx2d's masks
+    (`feature_available(26)`, `SET_MASK`), the sprite is drawn as any other, with a mask: an `ALPHA8` texture made
+    from the wall stencil (GemRB's buffer, drawn on the CPU from the wall polygons as before). A dithered sprite
+    (actors) gets a mask of 255 where it shows and 0 where it doesn't (the stencil's pixels with every other one
+    left out, in the blitters' parity), a faded one (animations) 255 minus the stencil's channel, which gfx2d
+    multiplies into the sprite's alpha. Masks are made per stencil buffer and its version (the wall stencil is
+    redrawn only when the view moves, an object's own stencil when it changes), channel and parity, and kept in
+    a small cache: at most 16 textures and 16 MiB, least recently used first, and at most 64 stencil snapshots
+    (48 MiB) waiting in a frame; a frame needing more draws the rest as images (below). So a standing actor
+    behind a wall costs a quad, not an image uploaded every frame.
   - *Drawn here as an image* (an `RGBA8` texture updated each frame, or a part of a 2048² atlas texture), because
-    gfx2d has no per-pixel stencil and no colour transform for true-colour textures: sprites behind wall polygons
-    (`STENCIL_*`: the stencil is a GemRB buffer drawn on the CPU, as before), true-colour sprites in grey or sepia or
-    with a blend mode other than none, alpha and additive, sprites larger than the host's textures, and movie
-    frames (`CopyPixels`). These are shaded by the software blitters, so they look as on the framebuffer path.
-  - *Alpha*: the screen stays opaque, as `fb_present`'s frames are. gfx2d keeps the screen's alpha and a host may
-    show it (the browser puts each view into a canvas with alpha), so opaque buffers (the game window) keep alpha
+    gfx2d has no colour transform for true-colour textures: true-colour sprites in grey or sepia or with a blend
+    mode other than none, alpha and additive, sprites larger than the host's textures, and movie frames
+    (`CopyPixels`). Behind walls also: every such sprite; a faded one whose blend gfx2d can't fade by alpha
+    alone (`MOD`, `MUL`, `SRC`, `DST`, `ONE_MINUS_DST`: their colour, not their alpha, carries the sprite); and
+    all of them on a host without masks (older Valhalla, or the test host's `--gfx2d-no-mask`). These are shaded
+    by the software blitters, so they look as on the framebuffer path.
+  - *Alpha*: the screen stays opaque, as `fb_present`'s frames are: opaque buffers (the game window) keep alpha
     255: they start and are cleared opaque black, and what is copied into them unblended is made opaque (an
     unblended true-colour sprite with alpha is drawn as an image for that). Found on the real game, where the
-    unexplored parts of an area left the screen transparent.
+    unexplored parts of an area left the screen transparent. Since Valhalla's request 43 no host shows the
+    screen's alpha (the browser's views are opaque canvases, screenshots are opaque), so this is no longer needed
+    for what the player sees; it stays because it costs nothing measurable, keeps the frame the same on hosts
+    before that change, and the 8-bit part is needed anyway (an unblended 8-bit sprite in an opaque buffer
+    replaces the colour beneath it, which premultiplied blending, right only in a cleared buffer, would not).
   - *Cursors*: the host cursor where the host has one (as before); otherwise the cursor is a sprite in the HUD.
   - *Text* is GemRB's own (glyph sprites from its fonts), not gfx2d's `DRAW_TEXT`: the layout, colours and
     fonts are the game's, and each glyph is a cached texture like any sprite.
@@ -1073,7 +1091,20 @@ numbers are Mesa's lavapipe, a CPU Vulkan driver):
   unchanged frame is not drawn again) and 920 µs on lavapipe (the host's own present).
 - *In a game in wasm* (EET-5e with a save: an area with actors, fog and a dialogue window, 1366×768, 600 frames):
   `fb_present` 8.6 ms a frame on either renderer; gfx2d 32 ms on Valhalla's CPU renderer and 37 ms on lavapipe.
-  Valhalla's CPU renderer blends each quad per pixel in floating point outside its plain alpha/none path, and
-  the game frame is hundreds of quads, so on a CPU the module's integer blitters win by 4×. Hence `auto`: gfx2d
+  Valhalla's CPU renderer blended each quad per pixel in floating point outside its plain alpha/none path, and
+  the game frame is hundreds of quads, so on a CPU the module's integer blitters won by 4×. Hence `auto`: gfx2d
   only where the host reports a GPU (`feature_available(2)`). A real GPU was not available to measure; the
   module's side (under 1 ms) is what gfx2d leaves on the device's CPU there.
+- *Again with Valhalla `9364cb4`* (its integer paths for alpha, additive and multiplied nearest quads, request 45;
+  `gfx2d_gpu` answering 0 on CPU adapters, 46; wall masks, 44), the same scene converted from the EET-5e install,
+  `valhalla run --timing`, render mean of 600 frames (two runs on the CPU renderer): `fb_present` 7.8 ms
+  (7.77, 7.78) and gfx2d 21.4 ms (21.4, 22.0) with `--no-gpu`; on lavapipe `fb_present` 8.2 ms and gfx2d
+  (`ValhallaGfx2d = 1`) 37.5 ms. gfx2d on the CPU renderer is now 2.8× the framebuffer path, not 4×, but still
+  slower, so `auto` stays: gfx2d only where the host reports a real GPU. On lavapipe `auto` now keeps the
+  framebuffer by itself (the host reports no GPU there). The screenshots after 600 frames are identical
+  between `fb_present` and gfx2d on the CPU renderer (every pixel), and within 2 of 255 on lavapipe (14 123
+  pixels, none beyond), masked actors included. Natively (the client host, BG2:EE-5e's area above): the module's
+  own work per frame is 5.2 ms composing the frame against 2.9 ms recording the batches with wall masks (3.1 ms
+  when the walls are shaded here); 9 sprites a frame are masked there. The actors' palettes change version every
+  frame in that scene, so each masked actor makes a palette (1 KiB) each frame, in the bounded palette cache;
+  before, each was shaded and uploaded as an image.

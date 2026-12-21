@@ -8,7 +8,7 @@ id = "org.gemrb.bg2ee"
 name = "Baldur's Gate II: EE (GemRB co-op)"
 version = "0.2.0"
 abi = "0.1"
-license = "GPL-2.0-or-later"
+license = "GPL-2.0-or-later AND LicenseRef-Redistributable-GemRB-Bundled"
 description = "Baldur's Gate II: Enhanced Edition from your own files, co-op: GemRB as a deterministic session server and each seat's client"
 
 [requirements]

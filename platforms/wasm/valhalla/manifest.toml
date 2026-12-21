@@ -6,7 +6,7 @@ id = "org.gemrb.bg5e.demo"
 name = "GemRB demo (5e co-op)"
 version = "0.1.0"
 abi = "0.1"
-license = "GPL-2.0-or-later"
+license = "GPL-2.0-or-later AND LicenseRef-Redistributable-GemRB-Bundled"
 description = "GemRB's demo game, co-op: a deterministic server and GemRB as each seat's client"
 
 [requirements]

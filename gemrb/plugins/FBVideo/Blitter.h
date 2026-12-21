@@ -57,6 +57,10 @@ struct BlitState {
 	Point stencilOrigin;
 	uint8_t stencilShift = 24;
 	bool dither = false;
+	// which buffer the stencil is and what it held (FBBuffer::id, FBBuffer::version): the gfx2d
+	// renderer's masks are copies of it, made again only when it changes
+	uint32_t stencilId = 0;
+	uint64_t stencilVersion = 0;
 };
 
 enum class Shade : uint8_t {

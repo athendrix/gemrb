@@ -196,6 +196,7 @@ constexpr int32_t FeatureTextEntry = 7;
 constexpr size_t Gfx2dBatchBytes = 2u << 20;
 constexpr int32_t FeatureGfx2d = 1;
 constexpr int32_t FeatureGfx2dGpu = 2;
+constexpr int32_t FeatureGfx2dMask = 26;
 constexpr int32_t FeatureFileSave = 9;
 constexpr int32_t FeatureClientMessages = 24;
 constexpr int32_t FeatureHostCursor = 25;
@@ -928,6 +929,7 @@ public:
 		return Size(int(w), int(h));
 	}
 	int32_t Caps(uint32_t* out, size_t cap) override { return vh_gfx_caps(out, cap); }
+	bool Masks() override { return vh_feature_available(FeatureGfx2dMask) == 1; }
 	int32_t TextureCreate(uint32_t w, uint32_t h, uint32_t format, const void* data) override { return vh_gfx_texture_create(w, h, format, data); }
 	int32_t TextureUpdate(uint32_t tex, uint32_t x, uint32_t y, uint32_t w, uint32_t h, const void* data, size_t len, uint32_t stride) override
 	{
@@ -1438,9 +1440,9 @@ extern "C"
 		ReadConfig(settings);
 		// the frames: drawn by the host's 2D service, or composed here into a frame as large as the
 		// manifest allows; either way in render-private memory (scratch). ValhallaGfx2d = 1 uses the
-		// service wherever the host has it, 0 never, auto (the default) where it draws on a GPU: the
-		// hosts' CPU renderer (the browser's) is slower than the module's own blitters in a game
-		// (fork/CLIENT.md, "Drawing through gfx2d")
+		// service wherever the host has it, 0 never, auto (the default) where it draws on a real GPU
+		// (the browser's page GPU included): the hosts' CPU renderer, and software GPU drivers, are
+		// slower than the module's own blitters in a game (fork/CLIENT.md, "Drawing through gfx2d")
 		bool gfx2d = vh_feature_available(FeatureGfx2d) == 1;
 		bool gpuOnly = true;
 		if (const std::string* want = settings.Get("ValhallaGfx2d")) {
@@ -1516,7 +1518,9 @@ extern "C"
 			AllocateFrame(state);
 		}
 		state.frame.gfxHost.allowed = false;
-		HostLog(state.frame.gfx ? fmt::format("frames drawn by the host's 2D service (gfx2d, {})", vh_feature_available(FeatureGfx2dGpu) == 1 ? "GPU" : "CPU") : std::string("frames composed in the module (fb_present)"));
+		HostLog(state.frame.gfx ? fmt::format("frames drawn by the host's 2D service (gfx2d, {}, {})", vh_feature_available(FeatureGfx2dGpu) == 1 ? "GPU" : "CPU",
+						      state.frame.gfxHost.Masks() ? "wall masks" : "walls shaded here") :
+					  std::string("frames composed in the module (fb_present)"));
 		// auto: the newest save among the ROM's (SaveGameIterator::LatestSaveFolder), what the
 		// server picks unless its save layer has a newer one; the server sends the one it
 		// played from on the save channel anyway, and this client switches to it if it differs
