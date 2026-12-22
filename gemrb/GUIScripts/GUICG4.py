@@ -87,7 +87,7 @@ def UpdatePointsLabel (points):
 # in pst we go to great lengths to make it work
 def SetAbilityScoreLabel (index, score, strExtra, mod = 0):
 	label = AbilityWindow.GetControl (0x10000003 + index)
-	if index == 0 and HasStrExtra == 1 and score == 18 - mod and (True if mod == 1 else strExtra > 0):
+	if index == 0 and HasStrExtra == 1 and not Rules5eLoaded and score == 18 - mod and (True if mod == 1 else strExtra > 0):
 		# display 2 digits of exceptional strength, with 00 for 100
 		label.SetText ("18/%02d" % (strExtra % 100))
 	else:

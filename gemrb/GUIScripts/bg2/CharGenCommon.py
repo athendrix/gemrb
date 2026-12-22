@@ -9,6 +9,7 @@ from GUIDefines import *
 import GameCheck
 import GUICommon
 import CommonTables
+import Rules5e
 import Spellbook
 from ie_restype import RES_BMP
 
@@ -158,7 +159,7 @@ def DisplayOverview(step):
 				v = CommonTables.Ability.GetValue (i, 2, GTV_REF)
 				StatID = CommonTables.Ability.GetValue (i, 3, GTV_INT)
 				stat = GemRB.GetPlayerStat (MyChar, StatID)
-				if (i == 0) and (strextra > 0) and (stat==18):
+				if (i == 0) and (strextra > 0) and (stat==18) and not Rules5e.NoExceptionalStrength ():
 					TextAreaControl.Append (v + ": " + str(stat) + "/" + str(strextra) + "\n")
 				else:
 					TextAreaControl.Append (v + ": " + str(stat) + "\n")

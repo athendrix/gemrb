@@ -510,7 +510,7 @@ static ieStrRef StrRefField(const std::string& value)
 
 // 5eback.2da (rows: backgrounds; ABILITIES, FEAT, SPELL, SKILLS, NAME, DESC), 5efeats.2da (rows: feat spells; TYPE,
 // ABILITY, REPEAT, LEVEL, PREREQ, SAVES), 5emastry.2da (rows: mastery options; PROF, PROPERTY), 5emprops.2da (rows:
-// properties; SPELL, TARGET, SAVE) and 5erace.2da (rows: races; SCALE): character creation and its choices
+// properties; SPELL, TARGET, SAVE) and 5erace.2da (rows: races; SCALE, CARRY): character creation and its choices
 static void LoadCharacterRules(FifthEditionRules& rules)
 {
 	if (AutoTable table = gamedata->LoadTable("5efeats", true)) {
@@ -639,6 +639,7 @@ static void LoadCharacterRules(FifthEditionRules& rules)
 		int raceSymbols = core->LoadSymbol("race");
 		auto raceIDs = raceSymbols >= 0 ? core->GetSymbol(raceSymbols) : nullptr;
 		const auto scale = table->GetColumnIndex("SCALE");
+		const auto carry = table->GetColumnIndex("CARRY");
 		for (TableMgr::index_t row = 0; row < table->GetRowCount(); ++row) {
 			const std::string name = Upper(table->GetRowName(row));
 			const int raceID = IsNumber(name) ? atoi(name.c_str()) : (raceIDs ? raceIDs->GetValue(name) : -1);
@@ -649,6 +650,8 @@ static void LoadCharacterRules(FifthEditionRules& rules)
 			FifthEditionRules::Species& entry = rules.species[ieDword(raceID)];
 			const std::string value = scale == TableMgr::npos ? "" : table->QueryField(row, scale);
 			if (IsNumber(value)) entry.scale = Clamp(atoi(value.c_str()), 50, 200);
+			const std::string load = carry == TableMgr::npos ? "" : table->QueryField(row, carry);
+			if (IsNumber(load)) entry.carry = Clamp(atoi(load.c_str()), 50, 400);
 		}
 	}
 }
@@ -682,6 +685,12 @@ int FifthEditionRules::RaceScale(ieDword race) const
 {
 	const auto it = species.find(race);
 	return it == species.end() ? 100 : it->second.scale;
+}
+
+int FifthEditionRules::RaceCarry(ieDword race) const
+{
+	const auto it = species.find(race);
+	return it == species.end() ? 100 : it->second.carry;
 }
 
 const FifthEditionRules::ChoiceOption* FifthEditionRules::GetChoice(const ResRef& option) const

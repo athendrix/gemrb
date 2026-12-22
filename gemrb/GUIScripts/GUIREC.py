@@ -14,6 +14,7 @@ import LUCommon
 import LevelUp
 import DualClass
 import GUIRECCommon
+import Rules5e
 import PartyReform
 from GUIDefines import *
 from GUICommonWindows import CreateTopWinLoader, ToggleWindow, OpenWindowOnce
@@ -146,7 +147,7 @@ def UpdateRecordsWindow (Window):
 	sstr = GemRB.GetPlayerStat (pc, IE_STR)
 	sstrx = GemRB.GetPlayerStat (pc, IE_STREXTRA)
 	cstr = GetStatColor (pc, IE_STR)
-	if sstrx > 0 and sstr==18:
+	if sstrx > 0 and sstr==18 and not Rules5e.NoExceptionalStrength ():
 		sstr = "%d/%02d" %(sstr, sstrx % 100)
 	else:
 		sstr = str (sstr)
