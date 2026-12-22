@@ -3,8 +3,8 @@ What the installers that run WeiDU hold, and under which licence
 There are two: EET's makes one game of the player's own copies, the 5e layer's changes that game by the 5e mod. They
 hold none of the games' files, and none of the mod EET, whose files the player gives. The installers' own code
 (platforms/wasm/valhalla/weidu and converter in their source) and the mod's code are under the GNU General Public
-License, version 2 or later; the mod's writing under CC-BY-4.0. The source of everything is in src/ (the 5e layer's) or
-in the source rune that comes with the installer (EET's). The texts of the licences are in LICENSES/.
+License, version 2 or later; the mod's writing under CC-BY-4.0. The source of everything is in src/. The texts of the
+licences are in LICENSES/.
 
   part                                 where                    licence (SPDX)
   the installer's code                 install.wasm             GPL-2.0-or-later

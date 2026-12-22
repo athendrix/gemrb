@@ -16,7 +16,7 @@
 #
 #   valhalla install OUT.rune FOLDER -o eet.rune
 #
-# The rune holds nothing of the games. OUT.source.rune, beside it, goes wherever it goes.
+# The rune holds nothing of the games, and its source inside it (src/; SPEC §31.12).
 #
 # Environment: VALHALLA (default valhalla on PATH), and
 #   MODS  a folder holding eet/EET, eet/EET_end and dlcmerger/DlcMerger: the installer then brings the two mods and does not
@@ -40,7 +40,7 @@ git -C "$ENGINE" diff --quiet HEAD -- || { echo "$ENGINE has uncommitted changes
 
 STAGE="${OUT%.rune}.stage"
 rm -rf "$STAGE"
-mkdir -p "$STAGE"/{rune,licenses}
+mkdir -p "$STAGE/rune/LICENSES"
 trap 'rm -rf "$STAGE"' EXIT
 python3 -I "$HERE/take-engine.py" "$CONVERTER" "$STAGE/rune/engine"
 if [ -n "$MODS" ]; then
@@ -59,7 +59,7 @@ cp "$MODULE" "$STAGE/rune/install.wasm"
 cp "$HERE/THIRD-PARTY.txt" "$STAGE/rune/"
 
 echo "its source and licences"
-S="$STAGE/source"
+S="$STAGE/rune/src"
 "$VALHALLA" rune source "$CONVERTER" -o "$STAGE/engine-source" > /dev/null
 mkdir -p "$S/installer/third-party"
 mv "$STAGE/engine-source" "$S/engine"
@@ -74,14 +74,22 @@ installer/  install.wasm and the rune: platforms/wasm/valhalla of GemRB's 5e for
             (weidu/build-weidu.sh, weidu/pack-eet-installer.sh), releases.toml, and in third-party/ WeiDU 251, OCaml 4.14.2
             and the elkhound parser generator, at the commits weidu/sources.sh pins
 EOF2
-L="$STAGE/licenses"
+# rune build --license-file reads only the first 256 KiB of a manifest, and this one is larger: the texts go to where it
+# would put them
+L="$STAGE/rune/LICENSES"
 cp "$ENGINE/LICENSES/GPL-2.0-or-later.txt" "$HERE/../LICENSES/"*.txt "$HERE/LICENSES/LGPL-2.1-or-later.txt" "$L/"
 rm -f "$L/"*-Demo.txt
 tar -xzO -f "$S"/installer/third-party/weidu-*.tar.gz weidu/COPYING > "$L/GPL-2.0-only.txt"
 tar -xzO -f "$S"/installer/third-party/ocaml-*.tar.gz ocaml/LICENSE > "$L/LGPL-2.1-only.txt"
 { printf '\n--- elkhound (WeiDU) ---\n\n'; tar -xzO -f "$S"/installer/third-party/elkhound-*.tar.gz elkhound/license.txt; } >> "$L/BSD-3-Clause.txt"
-licenses=()
-for text in "$L"/*.txt; do licenses+=(--license-file "$text"); done
-rm -f "$OUT" "${OUT%.rune}.source.rune"
-"$VALHALLA" rune build "$STAGE/rune" -o "$OUT" --source "$S" "${licenses[@]}"
-ls -l "$OUT" "${OUT%.rune}.source.rune"
+python3 -I - "$STAGE/rune" << 'EOF2'
+import pathlib, re, sys, tomllib
+rune = pathlib.Path(sys.argv[1])
+named = {part.split(" WITH ")[0] for part in re.split(r" (?:AND|OR) ", tomllib.loads((rune / "manifest.toml").read_text())["rom"]["license"])}
+texts = {text.name.removesuffix(".txt") for text in (rune / "LICENSES").iterdir()}
+if named != texts:
+    sys.exit(f"the licences the manifest names and their texts differ: {sorted(named ^ texts)}")
+EOF2
+rm -f "$OUT"
+"$VALHALLA" rune build "$STAGE/rune" -o "$OUT"
+ls -l "$OUT"
