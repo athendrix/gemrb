@@ -24,9 +24,12 @@ def main():
     releases, mods, out = sys.argv[1:]
     with open(releases, "rb") as f:
         known = tomllib.load(f)["installer"]
-    if len(known["results"]) != 1 or len(known["releases"]) != len(GAMES):
-        sys.exit("eet-needs: releases.toml knows more than one result: say here which releases go together")
-    result = known["results"][0]
+    # the installer's own result: natively the order of files in EET's archives is the disk's
+    results = [r for r in known["results"] if r["id"].endswith("-installer")]
+    if len(results) != 1 or len(known["releases"]) != len(GAMES):
+        sys.exit("eet-needs: releases.toml does not know exactly one installer's result: say here which releases go together")
+    result = results[0]
+    release_id = result["id"].removesuffix("-installer")
     folder = {r["id"]: GAMES[r["game"]] for r in known["releases"]}
     if sorted(result["release"]) != sorted(folder):
         sys.exit("eet-needs: the known result is not of the known releases")
@@ -45,10 +48,10 @@ def main():
     needs.sort()
     label = " and ".join(r["label"] for r in known["releases"])
     with open(f"{out}/needs.toml", "w", encoding="utf-8", newline="\n") as f:
-        f.write(f"\n[[installer.releases]]\nid = {json.dumps(result['id'])}\nlabel = {json.dumps(label, ensure_ascii=False)}\n")
+        f.write(f"\n[[installer.releases]]\nid = {json.dumps(release_id)}\nlabel = {json.dumps(label, ensure_ascii=False)}\n")
         for path, size, digests in needs:
             f.write(f"\n[[installer.needs]]\npath = {json.dumps(path, ensure_ascii=False)}\n")
-            f.write(f"release = [{json.dumps(result['id'])}]\nsha256 = {json.dumps(digests)}\n")
+            f.write(f"release = [{json.dumps(release_id)}]\nsha256 = {json.dumps(digests)}\n")
             # with a size for every file Valhalla would not look at files of other sizes, and so not find those of
             # another release (eet.c asks for them by hash)
             if path != "bg2ee/chitin.key":
