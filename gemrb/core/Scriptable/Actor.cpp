@@ -7902,6 +7902,9 @@ void Actor::ResolveAttack(Actor* target, const WeaponInfo& wi, int tohit, int Da
 	bool success = critical;
 	int defense = target->GetDefense(damagetype, wi.wflags, this);
 	int rollMod = ReverseToHit ? defense : tohit;
+	// 5e: a roll that equals the armour class hits (rules-spec 2), the older rules here want more
+	const bool fifthEdition = ReverseToHit && FifthEditionRules::Active().loaded;
+	const int margin = (roll + rollMod) - (ReverseToHit ? tohit : defense) + (fifthEdition ? 1 : 0);
 	if (!critical) {
 		// autohit immobile enemies (true for atleast stun, sleep, timestop)
 		if (target->Immobile() || (target->GetStat(IE_STATE_ID) & STATE_SLEEP)) {
@@ -7909,16 +7912,15 @@ void Actor::ResolveAttack(Actor* target, const WeaponInfo& wi, int tohit, int Da
 		} else if (roll == 1) {
 			success = false;
 		} else {
-			success = (roll + rollMod) > (ReverseToHit ? tohit : defense);
+			success = margin > 0;
 			// 5e Bardic Inspiration: a miss its die can turn into a hit spends it
 			if (!success && !third) {
-				const int need = (ReverseToHit ? tohit : defense) - (roll + rollMod) + 1;
+				const int need = 1 - margin;
 				const int sides = Features5e::InspirationDie(*this, false);
 				if (sides && need <= sides) success = Features5e::InspirationDie(*this, true) >= need;
 			}
 			// 5e reactions to a hit (Shield): an AC bonus that may turn it into a miss
 			if (success && Combat5e::Enabled()) {
-				int margin = (roll + rollMod) - (ReverseToHit ? tohit : defense);
 				int bonus = Combat5e::ReactToHit(*target, *this, margin);
 				if (bonus >= margin) {
 					success = false;
@@ -7951,7 +7953,14 @@ void Actor::ResolveAttack(Actor* target, const WeaponInfo& wi, int tohit, int Da
 		} else {
 			hitMiss = core->GetString(HCStrings::Miss);
 		}
-		String rollLog = fmt::format(u"{} {} {} {} = {} : {}", leftRight, roll, (rollMod >= 0) ? u"+" : u"-", std::abs(rollMod), roll + rollMod, hitMiss);
+		String rollLog;
+		if (fifthEdition) {
+			// attack bonus and armour class as 5e counts them, which is the same comparison
+			const int bonus = 20 - tohit;
+			rollLog = fmt::format(u"{} {} {} {} = {} vs. AC {} : {}", leftRight, roll, (bonus >= 0) ? u"+" : u"-", std::abs(bonus), roll + bonus, 20 - defense, hitMiss);
+		} else {
+			rollLog = fmt::format(u"{} {} {} {} = {} : {}", leftRight, roll, (rollMod >= 0) ? u"+" : u"-", std::abs(rollMod), roll + rollMod, hitMiss);
+		}
 		displaymsg->DisplayStringName(std::move(rollLog), GUIColors::WHITE, this);
 	}
 

@@ -541,7 +541,11 @@ def GetAbilityBonuses(pc, expand = True):
 	# 10338 weight allowance
 	stats.append ((names[4], GemRB.GetAbilityBonus (IE_STR, 3, value, ex), '0'))
 	# 10339 AC
-	stats.append ((names[5], GA (pc, IE_DEX, 2), '0'))
+	import Rules5e
+	if Rules5e.AscendingArmorClass ():
+		stats.append ((names[5], Rules5e.ShownArmorBonus (GA (pc, IE_DEX, 2)), 'p'))
+	else:
+		stats.append ((names[5], GA (pc, IE_DEX, 2), '0'))
 	# 10340 Missile adjustment
 	stats.append ((names[6], GA (pc, IE_DEX, 1), 'p'))
 	if not GameCheck.IsPST ():

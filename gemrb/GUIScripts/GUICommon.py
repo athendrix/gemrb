@@ -801,7 +801,8 @@ GameControl = GUIClasses.GView(ID=0, SCRIPT_GROUP="GC")
 def DisplayAC (pc, window, labelID):
 	AC = GemRB.GetPlayerStat (pc, IE_ARMORCLASS) + GetACStyleBonus (pc)
 	Label = window.GetControl (labelID)
-	Label.SetText (str (AC))
+	import Rules5e
+	Label.SetText (str (Rules5e.ShownArmorClass (AC)))
 	Label.SetTooltip (17183)
 
 def GetACStyleBonus (pc):

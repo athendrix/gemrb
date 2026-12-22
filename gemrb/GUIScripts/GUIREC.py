@@ -447,12 +447,12 @@ def GetProficiencies(pc, cdet):
 	# look ma, I can use both hands
 	
 	if GameCheck.IsBG2OrEE ():
-		stats.append ( (61932, tohit["Base"], '0') )
+		stats.append ( (61932, Rules5e.ShownToHit (tohit["Base"]), '0') )
 		if (GemRB.IsDualWielding(pc)):
-			stats.append ( (56911, tohit["Total"], '0') ) # main
-			stats.append ( (56910, GemRB.GetCombatDetails(pc, 1)["ToHitStats"]["Total"], '0') ) # offhand
+			stats.append ( (56911, Rules5e.ShownToHit (tohit["Total"]), '0') ) # main
+			stats.append ( (56910, Rules5e.ShownToHit (GemRB.GetCombatDetails(pc, 1)["ToHitStats"]["Total"]), '0') ) # offhand
 		else:
-			stats.append ( (9457, tohit["Total"], '0') )
+			stats.append ( (9457, Rules5e.ShownToHit (tohit["Total"]), '0') )
 	else:
 		stats.append ( (9457, str(tohit["Base"])+" ("+str(tohit["Total"])+")", '0') )
 
@@ -587,13 +587,13 @@ def GetACBonuses(pc):
 	# 11766 AC Bonuses
 	stats.append (11766)
 	# 11770 AC vs. Crushing
-	stats.append ((11770, GS (pc, IE_ACCRUSHINGMOD), 'p'))
+	stats.append ((11770, Rules5e.ShownArmorBonus (GS (pc, IE_ACCRUSHINGMOD)), 'p'))
 	# 11767 AC vs. Missile
-	stats.append ((11767, GS (pc, IE_ACMISSILEMOD), 'p'))
+	stats.append ((11767, Rules5e.ShownArmorBonus (GS (pc, IE_ACMISSILEMOD)), 'p'))
 	# 11769 AC vs. Piercing
-	stats.append ((11769, GS (pc, IE_ACPIERCINGMOD), 'p'))
+	stats.append ((11769, Rules5e.ShownArmorBonus (GS (pc, IE_ACPIERCINGMOD)), 'p'))
 	# 11768 AC vs. Slashing
-	stats.append ((11768, GS (pc, IE_ACSLASHINGMOD), 'p'))
+	stats.append ((11768, Rules5e.ShownArmorBonus (GS (pc, IE_ACSLASHINGMOD)), 'p'))
 	stats.append ("\n")
 	return GUIRECCommon.TypeSetStats (stats, pc)
 
@@ -676,6 +676,9 @@ def GetWeaponStyleBonuses(pc, cdet):
 				colName = WStyleTable.GetColumnName (col);
 				stat = cdet["Style"] % 1000
 				value = WStyleTable.GetValue ("%s-%s" % (wStyles[stat], profcount), colName, GTV_INT)
+				# both are changes to numbers that are better when lower
+				if colName.startswith (("AC_", "THAC0_")):
+					value = Rules5e.ShownArmorBonus (value)
 				stats.append ((bonusrefs[colName], value, ''))
 		stats.append ("\n")
 	return GUIRECCommon.TypeSetStats (stats, pc)

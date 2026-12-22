@@ -62,6 +62,23 @@ def NoExceptionalStrength ():
 
 	return GemRB.GetGameOptions5e () is not None
 
+def AscendingArmorClass ():
+	"""Attack bonus and armour class are shown as 5e counts them (rules-spec 2.4): 20 - THAC0 and
+	20 - AC, higher is better. The engine keeps its own numbers."""
+
+	return GemRB.GetGameOptions5e () is not None
+
+def ShownArmorClass (ac):
+	return 20 - ac if AscendingArmorClass () else ac
+
+def ShownToHit (thac0):
+	return "%+d" % (20 - thac0) if AscendingArmorClass () else thac0
+
+def ShownArmorBonus (value):
+	"""A change to the armour class: the engine's good ones are negative."""
+
+	return -value if AscendingArmorClass () else value
+
 def NoSpecialistSlot ():
 	return Switch ("NO_SPECIALIST_SLOT") != 0
 

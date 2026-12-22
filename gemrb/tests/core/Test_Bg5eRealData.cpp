@@ -24,6 +24,7 @@
 #include "../../core/Determinism.h"
 #include "../../core/EffectQueue.h"
 #include "../../core/Features5e.h"
+#include "../../core/GUI/GameControl.h"
 #include "../../core/Game.h"
 #include "../../core/GameData.h"
 #include "../../core/GameScript/GSUtils.h"
@@ -34,6 +35,7 @@
 #include "../../core/Logging/Logging.h"
 #include "../../core/Map.h"
 #include "../../core/PluginMgr.h"
+#include "../../core/PresentationEvents.h"
 #include "../../core/Projectile.h"
 #include "../../core/Rules5e.h"
 #include "../../core/Scriptable/Actor.h"
@@ -450,6 +452,62 @@ TEST_F(Bg5eRealDataTest, CombatRulesOnTheParty)
 	option.ints[0] = 1;
 	EXPECT_TRUE(ApplyCommand(*game, option));
 	EXPECT_EQ(game->options5e, before);
+}
+
+// rules-spec 2: attack bonus against armour class in the log, and a roll that equals the armour class hits
+TEST_F(Bg5eRealDataTest, AttackRollsAreAgainstTheArmorClass)
+{
+	struct Texts : PresentationSink {
+		std::vector<std::string> lines;
+		void Emit(const PresentationEvent& event) override
+		{
+			if (event.type == PresentationEventType::Text) lines.push_back(MBStringFromString(event.text));
+		}
+	} texts;
+	Actor* attacker = game->FindPC(1);
+	ASSERT_NE(attacker, nullptr);
+	ASSERT_GE(game->GetPartySize(false), 2);
+	Actor* target = game->GetPC(1, false);
+	const auto hitPoints = target->BaseStats[IE_HITPOINTS];
+
+	PresentationSink* before = GetPresentationSink();
+	SetPresentationSink(&texts);
+	core->SetFeedbackLevel(1); // FT_TOHIT
+	// the save starts in a conversation, which keeps rolls out of the log
+	GameControl* control = core->GetGameControl();
+	ASSERT_NE(control, nullptr);
+	const bool talking = control->InDialog();
+	control->SetDialogueFlags(DF_IN_DIALOG, BitOp::NAND);
+	int rolls = 0, ties = 0;
+	for (int i = 0; i < 400 && ties < 3; ++i) {
+		target->BaseStats[IE_HITPOINTS] = target->Modified[IE_HITPOINTS] = 200;
+		if (!attacker->OpportunityAttack5e(target)) continue;
+		for (const std::string& line : texts.lines) {
+			const size_t equals = line.find(" = ");
+			int d20 = 0, bonus = 0, total = 0, armorClass = 0;
+			char sign = '+';
+			size_t start = equals;
+			for (int words = 0; start != std::string::npos && start > 0 && words < 3; ++words) start = line.rfind(' ', start - 1);
+			if (equals == std::string::npos || start == std::string::npos ||
+			    std::sscanf(line.c_str() + start, " %d %c %d = %d vs. AC %d", &d20, &sign, &bonus, &total, &armorClass) != 5) continue;
+			++rolls;
+			EXPECT_EQ(d20 + (sign == '-' ? -bonus : bonus), total) << line;
+			EXPECT_EQ(armorClass, 20 - target->GetDefense(0, 0, attacker)) << line;
+			const bool hit = line.find(MBStringFromString(core->GetString(HCStrings::Hit))) != std::string::npos;
+			if (d20 > 1 && d20 < 18) {
+				EXPECT_EQ(hit, total >= armorClass) << line;
+			}
+			ties += d20 > 1 && d20 < 18 && total == armorClass;
+			if (rolls == 1) std::cout << line << "\n";
+		}
+		texts.lines.clear();
+	}
+	core->SetFeedbackLevel(0);
+	SetPresentationSink(before);
+	if (talking) control->SetDialogueFlags(DF_IN_DIALOG, BitOp::OR);
+	target->BaseStats[IE_HITPOINTS] = target->Modified[IE_HITPOINTS] = hitPoints;
+	EXPECT_GT(rolls, 10);
+	EXPECT_GT(ties, 0);
 }
 
 // rules-spec 1.6: enemies and neutrals are slowed by weight only once something lowered their strength
