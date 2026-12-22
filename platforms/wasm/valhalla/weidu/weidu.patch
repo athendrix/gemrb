@@ -1,6 +1,31 @@
-WeiDU 251 for the installers (build-weidu.sh): COPY_LARGE asks for a copy that shares the content first.
+WeiDU 251 for the installers (build-weidu.sh): COPY_LARGE asks for a copy that shares the content first, compiled
+regular expressions are kept, and REPLACE_EVALUATE names only the groups there are (EET is made twice as fast).
 Under WeiDU's licence, GPL-2.0 (THIRD-PARTY.txt).
 
+diff -ru a/hashtbl-4.03.0/hashtblinit.ml b/hashtbl-4.03.0/hashtblinit.ml
+--- a/hashtbl-4.03.0/hashtblinit.ml
++++ b/hashtbl-4.03.0/hashtblinit.ml
+@@ -1 +1,20 @@
+ module Hashtbl = struct include Myhashtbl end
++
++(* Installing EET makes the same few thousand regular expressions again and again (half of the time in bytecode), so
++   the compiled ones are kept. WeiDU changes strings in place: the key is a copy. *)
++module Str = struct
++  include Str
++
++  let kept : (bool * string, regexp) Stdlib.Hashtbl.t = Stdlib.Hashtbl.create 1024
++
++  let keep make fold_case s =
++    try Stdlib.Hashtbl.find kept (fold_case, s) with Not_found ->
++      let s = Bytes.to_string (Bytes.of_string s) in
++      let r = make s in
++      if Stdlib.Hashtbl.length kept >= 4096 then Stdlib.Hashtbl.reset kept ;
++      Stdlib.Hashtbl.add kept (fold_case, s) r ;
++      r
++
++  let regexp s = keep Str.regexp false s
++  let regexp_case_fold s = keep Str.regexp_case_fold true s
++end
 diff -ru a/src/nix.c b/src/nix.c
 --- a/src/nix.c
 +++ b/src/nix.c
@@ -13,6 +38,21 @@ diff -ru a/src/nix.c b/src/nix.c
 +{
 +  return Val_false;
 +}
+diff -ru a/src/tppatch.ml b/src/tppatch.ml
+--- a/src/tppatch.ml
++++ b/src/tppatch.ml
+@@ -1146,10 +1146,9 @@
+             Not_found -> finished := true; -1 in
+           if not !finished then begin
+             for j = 0 to 200 do
+-              let v = Printf.sprintf "MATCH%d" j in
+               (* Var.remove_var v ;  *)
+               (try let group = Str.matched_group j !work_buff in
+-              Var.set_string v group ;
++              Var.set_string (Printf.sprintf "MATCH%d" j) group ;
+               with _ -> ())
+             done ;
+             let tmp_buff = ref (String.copy !work_buff) in
 diff -ru a/src/util.ml b/src/util.ml
 --- a/src/util.ml
 +++ b/src/util.ml

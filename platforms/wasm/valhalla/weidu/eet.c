@@ -406,18 +406,24 @@ int main(void)
 
 	/* BG:EE's own texts are not needed: the DLC replaces them. WeiDU wants some, so an empty list until then. */
 	if (!exists("/bgee/lang/en_US/dialog.tlk")) writeFile("/bgee/lang/en_US/dialog.tlk", "TLK V1  \0\0\0\0\0\0\022\0\0\0", 18);
+	/* EET renames these two and puts empty ones of its own in their place; GemRB plays none. */
+	const char* renamed[] = { "/game/movies/daynite.wbm", "/game/movies/niteday.wbm" };
+	if (!exists("/game/movies") && vfs_mkdir("/game/movies", 0777)) fail("cannot make /game/movies: %s", strerror(errno));
+	for (int i = 0; i < 2; i++) {
+		if (!exists(renamed[i])) writeFile(renamed[i], "none\n", 5);
+	}
 	char* merge[] = { "--force-install", "1", NULL };
-	install("Siege of Dragonspear into Baldur's Gate", 1000, "/bgee", "DlcMerger", merge, "~DLCMERGER/DLCMERGER.TP2~ #0 #1");
+	install("Siege of Dragonspear into Baldur's Gate", 1184, "/bgee", "DlcMerger", merge, "~DLCMERGER/DLCMERGER.TP2~ #0 #1");
 	if (!exists("/bgee/movies/sodcin05.wbm")) fail("the merge left no movies/sodcin05.wbm");
 
 	char* core[] = { "--force-install", "0", "--args-list", "p", "/bgee", NULL };
-	install("Baldur's Gate into Baldur's Gate II (EET)", 160000, "/game", "EET", core, "~EET/EET.TP2~ #0 #0");
+	install("Baldur's Gate into Baldur's Gate II (EET)", 54605, "/game", "EET", core, "~EET/EET.TP2~ #0 #0");
 	say("  EET started WeiDU %d times", K->innerRuns);
 	if (!exists("/game/override/EET.flag")) fail("EET left no override/EET.flag");
 	if (vfs_remove_tree("/bgee")) fail("cannot remove the work folder: %s", strerror(errno));
 
 	char* end[] = { "--force-install", "0", NULL };
-	install("Finishing (EET_end)", 160000, "/game", "EET_end", end, "~EET_END/EET_END.TP2~ #0 #0");
+	install("Finishing (EET_end)", 8274, "/game", "EET_end", end, "~EET_END/EET_END.TP2~ #0 #0");
 
 	/* the 5e layer's installer uses EET's functions for mods */
 	if (eetPut("/game/EET/other/EET_functions.tph", "server/game/EET/other/EET_functions.tph", NULL)) fail("cannot keep EET's functions: %s", strerror(errno));

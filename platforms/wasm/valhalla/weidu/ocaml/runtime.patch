@@ -50,6 +50,30 @@ diff -ru a/runtime/caml/config.h b/runtime/caml/config.h
  
  
  /* Maximum size of a block allocated in the young generation (words). */
+@@ -215,7 +222,11 @@
+ #define Minor_heap_max (1 << 28)
+ 
+ /* Default size of the minor zone. (words)  */
++#ifdef ARCH_WIDE_VALUES
++#define Minor_heap_def 1048576 /* collecting took a third of an install's time with 262144 and 120 */
++#else
+ #define Minor_heap_def 262144
++#endif
+ 
+ 
+ /* Minimum size increment when growing the heap (words).
+@@ -236,7 +247,11 @@
+ /* Default speed setting for the major GC.  The heap will grow until
+    the dead objects and the free list represent this percentage of the
+    total size of live objects. */
++#ifdef ARCH_WIDE_VALUES
++#define Percent_free_def 300
++#else
+ #define Percent_free_def 120
++#endif
+ 
+ /* Default setting for the compacter: 500%
+    (i.e. trigger the compacter when 5/6 of the heap is free or garbage)
 diff -ru a/runtime/caml/mlvalues.h b/runtime/caml/mlvalues.h
 --- a/runtime/caml/mlvalues.h
 +++ b/runtime/caml/mlvalues.h
@@ -169,7 +193,7 @@ diff -ru a/runtime/interp.c b/runtime/interp.c
  #ifndef THREADED_CODE
    opcode_t curr_instr;
  #endif
-@@ -257,14 +282,8 @@
+@@ -257,33 +282,19 @@
  #if defined(THREADED_CODE) && defined(ARCH_SIXTYFOUR) && !defined(ARCH_CODE32)
    jumptbl_base = Jumptbl_base;
  #endif
@@ -181,20 +205,45 @@ diff -ru a/runtime/interp.c b/runtime/interp.c
 -
 -  if (sigsetjmp(raise_buf.buf, 0)) {
 -    Caml_state->local_roots = initial_local_roots;
+-    sp = Caml_state->extern_sp;
+-    accu = Caml_state->exn_bucket;
+-
+-    Check_trap_barrier;
+-    if (Caml_state->backtrace_active) {
+-      /* pc has already been pushed on the stack when calling the C
+-         function that raised the exception. No need to push it again
+-         here. */
+-      caml_stash_backtrace(accu, sp, 0);
+-    }
+-    goto raise_notrace;
 +  if (raising) {
-+    extra_args = 0; env = Val_unit; pc = NULL;
-     sp = Caml_state->extern_sp;
-     accu = Caml_state->exn_bucket;
- 
-@@ -277,7 +296,6 @@
-     }
-     goto raise_notrace;
++    /* enter at the instruction that raises: a jump into the loop would cost every instruction a check.
++       pc has already been pushed on the stack by the call of the C function that raised the exception */
++    static opcode_t raise[] = { RAISE_NOTRACE };
++    if (Caml_state->backtrace_active)
++      caml_stash_backtrace(Caml_state->exn_bucket, Caml_state->extern_sp, 0);
++    prog = raise;
    }
 -  Caml_state->external_raise = &raise_buf;
- 
+-
    sp = Caml_state->extern_sp;
    pc = prog;
-@@ -537,7 +555,7 @@
+   extra_args = 0;
+   env = Atom(0);
+-  accu = Val_int(0);
++  accu = raising ? Caml_state->exn_bucket : Val_int(0);
+ 
+ #ifdef THREADED_CODE
+ #ifdef DEBUG
+@@ -313,7 +324,6 @@
+ #endif
+     curr_instr = *pc++;
+ 
+-  dispatch_instr:
+     switch(curr_instr) {
+ #endif
+ 
+@@ -537,7 +547,7 @@
          Alloc_small(accu, num_args + 3, Closure_tag);
          Field(accu, 2) = env;
          for (i = 0; i < num_args; i++) Field(accu, i + 3) = sp[i];
@@ -203,7 +252,7 @@ diff -ru a/runtime/interp.c b/runtime/interp.c
          Closinfo_val(accu) = Make_closinfo(0, 2);
          sp += num_args;
          pc = (code_t)(sp[0]);
-@@ -565,7 +583,7 @@
+@@ -565,7 +575,7 @@
        }
        /* The code pointer is not in the heap, so no need to go through
           caml_initialize. */
@@ -212,7 +261,7 @@ diff -ru a/runtime/interp.c b/runtime/interp.c
        Closinfo_val(accu) = Make_closinfo(0, 2);
        pc++;
        sp += nvars;
-@@ -846,7 +864,7 @@
+@@ -846,7 +856,7 @@
  
      Instruct(PUSHTRAP):
        sp -= 4;
@@ -221,6 +270,39 @@ diff -ru a/runtime/interp.c b/runtime/interp.c
        Trap_link_offset(sp) = Val_long(Caml_state->trapsp - sp);
        sp[2] = env;
        sp[3] = Val_long(extra_args);
+@@ -1150,29 +1160,11 @@
+       caml_callback_depth--;
+       return accu;
+ 
+-    Instruct(EVENT):
+-      if (--caml_event_count == 0) {
+-        Setup_for_debugger;
+-        caml_debugger(EVENT_COUNT, Val_unit);
+-        Restore_after_debugger;
+-      }
+-      Restart_curr_instr;
+-
+-    Instruct(BREAK):
+-      Setup_for_debugger;
+-      caml_debugger(BREAKPOINT, Val_unit);
+-      Restore_after_debugger;
+-      Restart_curr_instr;
+-
++/* EVENT and BREAK are only in code a debugger has changed, and there is none. Without them and without a check for
++   bad opcodes (the program is part of the module) the loop is one loop, with its registers in registers. */
+ #ifndef THREADED_CODE
+     default:
+-#if _MSC_VER >= 1200
+-      __assume(0);
+-#else
+-      caml_fatal_error("bad opcode (%"
+-                           ARCH_INTNAT_PRINTF_FORMAT "x)",
+-                           (intnat) *(pc-1));
+-#endif
++      __builtin_unreachable();
+     }
+   }
+ #endif
 diff -ru a/runtime/meta.c b/runtime/meta.c
 --- a/runtime/meta.c
 +++ b/runtime/meta.c
