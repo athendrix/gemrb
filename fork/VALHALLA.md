@@ -324,7 +324,7 @@ travels with it, and the launcher lets players share it.
 
 ### Mods as layers
 
-(The 5e mod on EET has an installer rune that does all of this inside Valhalla: "WeiDU in the sandbox" below.) By hand,
+(EET and the 5e mod on it have installer runes that do all of this inside Valhalla: "WeiDU in the sandbox" below.) By hand,
 a mod is installed natively into a copy of the game, and `make-mod-layer.py VANILLA MODDED OUT` writes, into a folder `valhalla rune build
 --parent` turns into an upper rune, exactly what the installer changed among the files GemRB reads, at the paths the
 game's runes keep them (`--base converted`: lower case under `server/game`, the KEY's BIFs as they are in `data/`;
@@ -366,13 +366,19 @@ opening 18 game seconds in. Skipped without the variables; run on their own, lik
 
 ### WeiDU in the sandbox (`valhalla/weidu`)
 
-The 5e layer's installer rune (Valhalla SPEC §31): the player runs it on their own EET game, WeiDU installs the mod in
-Valhalla's converter sandbox, and what changed is the layer. No tools, no native WeiDU, no copy of the game.
+Two installer runes (Valhalla SPEC §31) in which WeiDU runs in Valhalla's converter sandbox, so a player needs no tools, no
+native WeiDU and no copy of a game:
+
+- **EET's** (`eet.c`): the player's BG:EE with Siege of Dragonspear and BG2:EE, and the archives of EET 15.0 and DLC Merger
+  2.1, become one base rune: GemRB's engine and the whole saga.
+- **the 5e layer's** (`main.c`): WeiDU installs the 5e mod on that rune, and what changed is the layer.
 
 ```sh
-valhalla/weidu/build-weidu.sh WORK weidu.wasm                          # WeiDU 251 for wasm32-wasip1
+valhalla/weidu/build-weidu.sh WORK weidu.wasm eet.wasm                 # WeiDU 251 for wasm32-wasip1, both modules
+valhalla/weidu/pack-eet-installer.sh eet.wasm bg2ee-converter.rune RELEASES.toml eet-installer.rune    # RELEASES.toml: the mod repo's
+valhalla install eet-installer.rune FOLDER... -o eet.rune --no-input
 valhalla/weidu/pack-5e-installer.sh weidu.wasm MOD_REPO EET_GAME bg5e-installer.rune    # EET_GAME: read only
-valhalla install bg5e-installer.rune EMPTY_FOLDER --parent eet-data.rune -o eet-5e.rune --no-input
+valhalla install bg5e-installer.rune EMPTY_FOLDER --parent eet.rune -o eet-5e.rune --no-input
 ```
 
 - **WeiDU** is compiled to OCaml bytecode (WeiDU 251, OCaml 4.14.2, pinned by commit in `sources.sh`) and runs on OCaml's
@@ -384,10 +390,31 @@ valhalla install bg5e-installer.rune EMPTY_FOLDER --parent eet-data.rune -o eet-
 - **The game's folder** is an index in memory (`vfs.c`): `/parent/server/game` and the mod's folder read-only, a
   scratch layer in `/tmp` on top. WeiDU looks up the letter case of every path by listing the folders on the way, which
   is most of its native time; here it is a hash look-up.
-- **No programs run.** `installerCommand` (`main.c`) refuses every `AT_*` action; the 5e mod has none.
+- **Speed** (`ocaml/runtime.patch`, `weidu.patch`): the interpreter's loop is one function whose registers stay in
+  locals (setjmp only around it, raising re-enters through an opcode); a larger minor heap and more free memory, since
+  marking was a third of the time; WeiDU keeps compiled regular expressions and names only the groups a match has. None of
+  it changes what is written: the result's hash is the check.
+- **WeiDU many times in one run** (`runs.c`): the installers have one process. `runWeidu` puts the module's memory back to its
+  state before OCaml started and runs WeiDU again; a run started from within a run (EET does so 42 times) first saves the
+  memory in use and restores it after. So the inner runs are WeiDU's own, not imitations of them. The folder index lies
+  outside what is reset.
+- **No programs run.** `installerCommand` compares each command with a fixed list, from the first character to the last
+  (`commands.c`; paths in it only below the current folder, no `..`), and does the work itself; there is no shell. The 5e
+  installer's list is empty. EET's has what EET and DLC Merger ask for: `unzip` of the DLC (`unzip.c`: names with `..`,
+  absolute paths, links and more bytes than announced are refused), removing their own work folders, `uname`, WeiDU
+  itself; desktop shortcuts are skipped. Any other command ends the run with its text.
+- **EET's files** are found by content (`eet-needs.py` makes the needs of `releases.toml` and `eet-mods.txt`), so GOG installers,
+  GOG folders and Steam folders with the same files are one. Movies are not asked for (GemRB plays none; EET renames
+  two, which get placeholders). EET's art has no licence that allows passing it on, so the player brings both mods;
+  `MODS=...` packs them into a rune that stays with you.
+- **Other releases:** Valhalla lists every file it did not find. With `--best-effort` the installer asks for the SHA-256
+  of each of the player's own files instead (`--option sha256_N=...`, at most 64), and the result is marked unverified.
+- **EET's result** is hashed as the store tool does it and compared with the known one before the rune is made; from known
+  files anything else is an error. The rune also keeps `EET/other/EET_functions.tph`, which the 5e mod's Xan needs.
 - **Checks.** The run fails, and nothing is written, if WeiDU ends with an error or a warning, or if a component of
   `components.txt` is missing from `WeiDU.log` (WeiDU skips one whose predicate fails and still ends with 0). The mod's
   patches carry the values they expect, so another game than the one it was generated from ends in warnings.
+  Both ways were tested in both installers (a predicate that fails, an install error): an error, and no output.
 - **No game data in the rune.** The generator's output is the mod's own (tables, patches, spells), but for 571 natural
   weapons, which are changed copies of the game's items: `make-derived.py` describes each by its changes against an item
   (2 948 bytes in all, in runs of at most 8), and `derived.c` makes it from the player's file, both ends checked by CRC.
@@ -402,8 +429,32 @@ Measured on the real EET (15 639 files, 4.7 GB) on one machine, 4 cores, all 16 
 | the installer in Valhalla `6df688d` | 112 to 137 s alone; up to 192 s beside other work | 480 MiB (the module's own: 256 MiB) |
 
 The layer's data hash is that of the layer `Bg5e.Generator store layer` makes from the native install (`7429d5f76966...`,
-9 626 files); of WeiDU's other files only `SETUP-BG5E.DEBUG` differs. `valhalla install --verify` rebuilds the rune byte
-for byte, and `valhalla check` passes on the stack. The whole of EET this way: `baldurs-gate-5e/docs/engine/store-to-hall-plan.md`.
+9 626 files), also when it is installed on the base EET's installer makes.
+
+EET's installer, from game folders, Valhalla `6df688d`, the same machine, some runs beside other work. Six runs reached the end
+of EET_end; three of them completed as the finished installer does (a build, its `--verify`, a best-effort build), one was a
+diagnostic build, and the first two stopped after it (a bug in the last step; the native result's hash, see below).
+
+| step | wall time |
+|---|---|
+| finding and hashing the files | 15 to 158 s (disk cache) |
+| DLC Merger | 22 to 38 s |
+| EET core | 19 to 23 min (before the changes under "Speed": over 69 min) |
+| EET_end | about 3 min |
+| the three complete runs | 25.5 to 28 min, peak memory 8.8 GB (the module's own at most 2.4 GB) |
+
+**The result's hash is not the native install's.** WeiDU packs folders into BIFs, and EET numbers its GUI pictures
+(`MOSnnnn.PVRZ`), in the order the file system lists files. On ext4 that order depends on the disk (four files on three new
+file systems: two different listings), so a native install should come out differently on another disk (inferred: only one
+disk was tried). The index lists names sorted: `4ae344fe1b31...`, recorded in `releases.toml` as the "-installer"
+result. Compared with the project's native install, of 15 639 files 90 differ:
+
+- 88 BIFs made by EET hold the same resources, in another order. They are byte for byte the same but for nine GUI pictures that
+  name others by number; with each number replaced by the picture it stands for, those are the same too;
+- `chitin.key` is the index of those BIFs, and `mvesnd.2da` has the same rows in another order.
+
+`weidu/tests/run-tests.sh` tests the commands, unzip, the index and the hash natively with the sanitizers. More:
+`baldurs-gate-5e/docs/engine/store-to-hall-plan.md`.
 
 ### Seats
 
