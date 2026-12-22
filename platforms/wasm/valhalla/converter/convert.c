@@ -63,6 +63,7 @@
 
 #ifdef EET_INSTALLER
 	#include "eet.h"
+	#define fopen vfs_fopen // the game is in the installer's index of files (../weidu/vfs.h)
 static const char* const In = "/game";
 static const char* const Self = "/engine";
 #else

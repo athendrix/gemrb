@@ -85,7 +85,6 @@ extern const size_t vfsArenaSize;
 	#define chdir           vfs_chdir
 	#define getcwd          vfs_getcwd
 	#define DIR             VfsDir
-	#define fopen           vfs_fopen
 	#define opendir         vfs_opendir
 	#define readdir         vfs_readdir
 	#define rewinddir       vfs_rewinddir
