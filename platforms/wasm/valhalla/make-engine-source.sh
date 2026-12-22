@@ -17,8 +17,8 @@
 #                 README.md, "Toolchain"), checked against their pinned SHA-256
 #   SOURCE.txt    what the tree is and how the modules are built from it
 # Building the modules from it is platforms/wasm/README.md; the wasi-sdk toolchain (34.0) is not
-# included: its libraries are under permissive licences (LICENSES/
-# LicenseRef-Redistributable-GemRB-Bundled.txt) and it is available from its project.
+# included: its libraries are under permissive licences (THIRD-PARTY.txt) and it is available from its
+# project.
 #
 # Environment: TARBALLS (the folder with the tarballs; default ~/tools/dl).
 set -euo pipefail
@@ -57,7 +57,7 @@ done < "$OUT/third-party/SHA256SUMS"
 	echo
 	echo "Licences: GemRB is GPL-2.0-or-later (gemrb/LICENSES, gemrb/REUSE.toml); the libraries"
 	echo "linked in are listed, with their licences, in"
-	echo "gemrb/platforms/wasm/valhalla/LICENSES/LicenseRef-Redistributable-GemRB-Bundled.txt."
+	echo "gemrb/platforms/wasm/valhalla/THIRD-PARTY.txt."
 	echo "Building: gemrb/platforms/wasm/README.md (wasi-sdk 34.0, then build.sh, build-cpython.sh,"
 	echo "build-client-libs.sh, build-client.sh and valhalla/pack-engine.sh)."
 	if [ -n "$untracked" ]; then

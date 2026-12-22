@@ -47,8 +47,12 @@ def WizardSchoolLater ():
 	table = GemRB.LoadTable ("5epicks", True, True)
 	if not table:
 		return False
+	# (indices for both: GetValue takes two names or two numbers)
+	column = table.GetColumnIndex ("CLASS")
+	if column is None:
+		return False
 	for row in range (table.GetRowCount ()):
-		if str(table.GetValue (row, "CLASS", GTV_STR)) == "MAGE":
+		if str(table.GetValue (row, column, GTV_STR)) == "MAGE":
 			return True
 	return False
 

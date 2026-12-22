@@ -300,14 +300,17 @@ licence that asks for it (the GPL), its source as a source rune beside it (`X.so
 build --source`); Valhalla calls such a rune open (shareable) when the licence lets it be passed on and the source
 travels with it, and the launcher lets players share it.
 
-- **The engine and the converter** (`pack-engine.sh`, `pack-converter.sh`): `GPL-2.0-or-later AND
-  LicenseRef-Redistributable-GemRB-Bundled` (the manifests' `license`). GemRB is GPL-2.0-or-later; the modules also
-  hold {fmt} (MIT), zlib (Zlib), CPython and its library (PSF-2.0, with the parts it bundles), libpng (libpng-2.0),
-  FreeType (taken under its GPL-2.0-or-later option), libogg and libvorbis (BSD-3-Clause), wasi-libc (MIT, with
-  musl's MIT parts) and LLVM's libc++, libc++abi and compiler-rt (Apache-2.0 WITH LLVM-exception).
-  `valhalla/LICENSES/LicenseRef-Redistributable-GemRB-Bundled.txt` lists them with their SPDX ids and holds their
-  texts: Valhalla's licence list (and its 64-byte limit) has no PSF-2.0, libpng-2.0 or `WITH` exceptions yet, so the
-  full expression would read as unknown, hence closed (Valhalla request 47). The source rune is
+- **The engine and the converter** (`pack-engine.sh`, `pack-converter.sh`): GemRB is GPL-2.0-or-later; the modules
+  also hold {fmt} (MIT), zlib (Zlib), CPython and its library (PSF-2.0, with the parts it bundles), libpng
+  (libpng-2.0), FreeType (taken under its GPL-2.0-or-later option), libogg and libvorbis (BSD-3-Clause), wasi-libc
+  (MIT, with musl's MIT parts) and LLVM's libc++, libc++abi and compiler-rt (Apache-2.0 WITH LLVM-exception). The
+  manifests' `license` names them all: `GPL-2.0-or-later AND MIT AND Zlib AND PSF-2.0 AND BSD-2-Clause AND
+  BSD-3-Clause AND CC0-1.0 AND libpng-2.0 AND Apache-2.0 WITH LLVM-exception AND
+  LicenseRef-Redistributable-CPython-Parts` (Valhalla `3ca3438`: 256 bytes, these ids, `WITH` read as its base
+  licence). The last one stands for two small permissive notices in CPython whose ids aren't on Valhalla's list
+  (`dtoa`, `Unicode-3.0`). `valhalla/THIRD-PARTY.txt` says which library is under which licence, `valhalla/LICENSES/`
+  holds the texts; both are in every rune, a converted game included. `valhalla share status` calls the engine open.
+  The source rune is
   `make-engine-source.sh`'s tree: this repository at the commit the modules were built from (`git archive`; with
   uncommitted changes, a `git stash create` commit holding them, named in `SOURCE.txt`) and the pinned tarballs of
   the linked libraries (`third-party/`, checked against their SHA-256), about 80 MiB. There is no `[source.build]`
@@ -315,7 +318,7 @@ travels with it, and the launcher lets players share it.
   builder runs, so the source is as the authors vouch for it (`valhalla rune verify-source` has nothing to rebuild).
 - **The demo** (`pack-rom.sh`): its layer is `GPL-2.0-or-later AND LicenseRef-Redistributable-GemRB-Demo` (the demo's
   files are CC-BY-SA-4.0, CC-BY-3.0, CC-BY-SA-3.0, CC-BY-4.0, CC0-1.0 and OFL-1.1-RFN by REUSE.toml; the text lists
-  them and holds those licences), with the demo's own files as its source.
+  them and holds those licences; two of the ids aren't on Valhalla's list, so it stays one LicenseRef), with the demo's own files as its source.
 - **A converted game** (the converter's output, its data, mod and save layers): the player's own game, closed
   whatever its licence says (`[converted]`, SPEC §31.12).
 
@@ -586,8 +589,10 @@ choices, the characters and the start are session commands that the server runs 
   frame before the tick's command (length with bit 31 set). The keyboard path is also checked in the real host,
   `valhalla run --seat-type` (`platforms/wasm/valhalla/check-seat-type.sh GAME.rune WORKDIR`, EET-5e with the test
   save as a layer): the seat opens the record screen's Export, types the name into the host's text box and the
-  export lands on its device under that name (`--save-to`). The file prompt (`--pick-file`) has no `valhalla run`
-  counterpart yet (request 32), so the portrait and voice uploads stay checked with the client host.
+  export lands on its device under that name (`--save-to`). The file prompt likewise: `valhalla run --pick-file`
+  (`platforms/wasm/valhalla/check-pick-file.sh GAME.rune WORKDIR`, BG2:EE-5e without a save) clicks through a whole
+  5e character creation, every window of it, with its own portrait and voice set, and starts the game; the
+  server's log must name the portrait's two sizes and the voice set, and no script error may be logged.
 - **Not yet.** Importing a character's history (its XP, items, spells: an import is a new character with the file's
   identity; trusting a peer's history would let it bring anything); the native `GemRBServer`/`ClientPlay` link still starts from
   a save; 5e chargen beyond the switches above (point buy, free race/class choice, feats, backgrounds) is a TODO for
@@ -709,6 +714,35 @@ A level-up in a session is computed by the server from the player's choices (`Le
   due (6 to 9 level-ups each, every one compared); and a ToB start (`compare-tob`: single player `FixToBCharacter`
   against the session's ToB chargen, 2 500 000 XP): the five characters are identical.
 
+### Desync recovery (Valhalla SPEC §20.6a)
+
+Two devices replicate the server (rollback) and compare its state hash every 30 ticks (2 s). When they differ,
+Valhalla writes a report on each device (`~/.valhalla/desync/desync-tick<T>-<host|joiner>.vhstate` and `.txt`: the
+server's whole memory, so private as a save is, and what differs), sends the joiner the host's state and lets it
+catch up. It is always on; the ROM only has to keep its server's memory within its limit (1 GiB for a game; BG2:EE
+with a save: 138 MiB, 10 MB compressed).
+
+The client modules are not told and keep their picture. The view repairs itself (every tick has all of it), but
+details are sent only when they change (CLIENT.md §5), and what the drifted server sent stands. So the server sends
+them all again, one a tick, every `Valhalla::DetailRefreshTicks` (300 ticks, 20 s), marked `DetailRefresh`; a client
+that has the same bytes drops them, so nothing is rebuilt in a healthy game. Each round also closes a dialogue window
+no dialogue is behind. Not repaired: a container or store window that only the drifted server opened (it closes with
+its button), and the session's text (seats' permissions, event lines), which comes from commands, not from the state.
+
+`check-resync.sh GAME WORKDIR SCORES` (with `resync-check/`, a small driver on Valhalla's own crates) makes it happen:
+two devices joined over QUIC, the joiner's server gets another XP value in its memory, and the reports, the repair and
+what the joiner's client shows afterwards are checked. Measured with Valhalla `6df688d`:
+
+| | demo (15 Hz) | BG2:EE-5e, a save |
+|---|---|---|
+| server memory; one dump | 24 MiB; 2.6 MB | 138 MiB; 10 MB |
+| from the drift to the host's state adopted | 2.7 s | 6.7 s (4.3 s of it the transfer) |
+| the joiner's longest frame (it replays what it missed) | 46 ms | 1.7 s |
+| its client right again | with the next round, at most 20 s | the same |
+
+In the second case Valhalla repaired three times for one drift: the joiner's hashes of its old state, still under way,
+count as new desyncs (request 49 in the mod repository's `docs/engine/valhalla-requests.md`).
+
 ### Resource I/O for a large install
 
 Audited for a ~3 GB, ~20 000-file install read through Valhalla's read-only WASI layer (`romfs`: `path_open`,
@@ -820,6 +854,24 @@ incremental snapshots), a 4 MB module without debug info. WASI imports used: arg
 `fd_*` (read, write, seek, readdir, prestat), `path_*` (open, filestat, create/remove directory, rename,
 unlink, readlink), `poll_oneoff`, `proc_exit`: the file calls are what §19.2's planned `/rom` and in-memory
 cache have to answer. Details: `platforms/wasm/README.md`.
+
+## In the browser
+
+Valhalla's browser host (SPEC §26, `6df688d`) runs the demo; headless Chromium with SwiftShader, 2026-12-22:
+
+- **Loads** (1.3–1.6 s, client 57 MiB of linear memory, Chromium about 1.1 GB in all), reaches the start screen, enters
+  the game and plays the area. A name typed into the page's text field arrives (`text_request`); player files answer
+  "unavailable", as the client expects. `demo.hall` with its source runes (134 MiB) is too large for the page's library
+  (Chrome refuses values over 127 MiB); the demo without them (39 MiB) works.
+- **Input**: a session's seat gets the pad only (keyboard keys as a pad), no mouse or keyboard: the pad cursor plays,
+  clicks do nothing (request 50).
+- **Renderer**: by itself the client composes its frames (`fb_present`), as the adapter is a software one: 7.5–8.8 ms a
+  tick and frame. With `?gfx=gpu&gfx2d_gpu=real` it draws with gfx2d and wall masks: 4.1–4.7 ms on WebGL2, 5.9–7.4 ms
+  on WebGPU, where SwiftShader itself then managed 6–8 frames a second. The pictures match. A real GPU was not
+  available.
+- **Speed**: the page draws one frame per server tick, so 15 a second (request 51).
+- **A converted game does not run**: the base rune alone (225 MiB) is refused by the library, the data (2.2 GB) can't
+  be read as one file, and by URL the host stops at "larger than the 256 MiB download limit" (request 52).
 
 ## Missing on the Valhalla side
 

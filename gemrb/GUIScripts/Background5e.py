@@ -55,9 +55,11 @@ def Open (pc, onDone):
 
 def LoadWindow ():
 	global Window
-	Close ()
-	# the import window (GUICG 20): a list, a text, Done and Back
-	Window = GemRB.LoadWindow (20, "GUICG")
+	# the import window (GUICG 20): a list, a text, Done and Back. The second page reuses it: a
+	# window closed from its own button lives on until the button's handler returns, and its
+	# controls would hide those of a new window with the same number
+	if not Window:
+		Window = GemRB.LoadWindow (20, "GUICG")
 	try:
 		import CharGenCommon
 		CharGenCommon.PositionCharGenWin (Window)

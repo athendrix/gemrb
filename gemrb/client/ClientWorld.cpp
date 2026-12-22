@@ -71,6 +71,11 @@ bool ClientWorld::ApplyEvent(const uint8_t* data, size_t size)
 		Valhalla::DetailBlob blob;
 		if (assembler.Add(event, blob)) {
 			const uint32_t subject = blob.subject;
+			// a refresh (Valhalla::DetailRefreshTicks) of what this client has: nothing to show again
+			const bool refresh = blob.kind & Valhalla::DetailRefresh;
+			blob.kind &= uint8_t(~Valhalla::DetailRefresh);
+			const auto held = details.find(subject);
+			if (refresh && held != details.end() && held->second.kind == blob.kind && held->second.bytes == blob.bytes) return true;
 			if (subject == 0 && blob.kind == uint8_t(Valhalla::DetailKind::Game)) NoteGameDetail(blob.bytes, event.tick);
 			if (details.size() >= MaxDetails && details.find(subject) == details.end()) {
 				details.erase(details.begin()); // a server sending sheets of thousands: keep a bound
@@ -104,6 +109,7 @@ bool ClientWorld::ApplyEvent(const uint8_t* data, size_t size)
 			dialogue.buttonChoice = event.buttonChoice;
 			break;
 		case Valhalla::EventType::DialogClose:
+			if (!dialogue.open) return true; // a refresh (Valhalla::DetailRefreshTicks): none is open here either
 			dialogue = Dialogue();
 			break;
 		case Valhalla::EventType::TextScreen:

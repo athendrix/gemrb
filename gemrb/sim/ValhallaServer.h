@@ -74,6 +74,15 @@ namespace Valhalla {
 	constexpr size_t DetailChunkPayload = MaxEventSize - DetailHeaderSize;
 	constexpr size_t MaxDetailSize = 256 * 1024;
 	constexpr size_t MaxDetailChunks = 256;
+	/**
+	 * Ticks of a refresh round (20 s at 15 Hz): each round sends every detail again as it was last
+	 * sent, a subject a tick, and that no dialogue is open. A client that has it drops it; one whose
+	 * own server drifted and took the other device's state (Valhalla SPEC §20.6a: a replicated session
+	 * repaired after a desync) was sent things the repaired server does not know of.
+	 */
+	constexpr uint32_t DetailRefreshTicks = 300;
+	/** Set in a refresh's kind (DetailKind): the client drops it when it holds the same bytes. */
+	constexpr uint8_t DetailRefresh = 0x80;
 	constexpr size_t ModifiedStatCount = 256;
 
 	// the save channel (fork/VALHALLA.md, "Saves"): a session client cannot read its server's
@@ -408,6 +417,7 @@ namespace Valhalla {
 		void AddEvent(int seat, std::vector<uint8_t> bytes);
 		void BuildDetails(bool all);
 		void BuildSeatDetails();
+		void RefreshDetails();
 		void SendDetail(uint32_t subject, DetailKind kind, std::vector<uint8_t> bytes, int seat = -1);
 		void RunSessionRequests(std::vector<Command>& requests);
 		/** Takes a session verb into this tick's requests, or refuses it over the per tick limits. */

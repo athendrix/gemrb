@@ -123,11 +123,12 @@ Consequences:
   without a real WebGPU or WebGL2 adapter) also keeps it, because there the module's blitters are faster in a game
   (Measurements, "gfx2d"). The browser draws gfx2d on the page's GPU, WebGPU or else WebGL2, when its adapter is a
   real one (Valhalla SPEC §26.7), and then reports it as a GPU: there the client picks gfx2d as a native host with a
-  GPU does. `ValhallaGfx2d = 1` uses gfx2d on a CPU renderer all the same (`auto`, the default, is
+  GPU does (measured there with the demo: VALHALLA.md, "In the browser"). `ValhallaGfx2d = 1` uses gfx2d on a CPU renderer all the same (`auto`, the default, is
   the rule above). The test host reports the reference renderer as a GPU one with `--gfx2d` and as a CPU one with
   `--gfx2d-cpu`, and the display check checks both choices. The client logs which one it uses ("frames drawn by the host's
   2D service (gfx2d, GPU/CPU, wall masks/walls shaded here)" or "frames composed in the module (fb_present)"). The manifests declare
-  `graphics = "gfx2d"` with `[requirements.gfx2d]` `texture_mb = 256`, `max_textures = 8192`. gfx2d is a hard
+  `graphics = "gfx2d"` and `dynamic_resolution = false` (Valhalla would otherwise draw below size to hold the frame
+  rate, which blurs text and pixel art) with `[requirements.gfx2d]` `texture_mb = 256`, `max_textures = 8192`. gfx2d is a hard
   feature (SPEC §5.2a): a host without it refuses the ROM rather than running the fallback, and every current
   Valhalla host has it. How each layer maps:
   - *Buffers* (the game window, each GUI window, the HUD with the cursor and tooltips) are render targets
@@ -386,7 +387,9 @@ and game-wide values (reputation, journal, formation, chapter).
   left from the turn's start).
 - **When**: a party member's detail is rebuilt when a command naming it applied this tick, and otherwise one party
   member per tick round robin; it is sent only if its bytes differ from the last ones sent (the server keeps the
-  last sent bytes per subject). A new or reconnected seat gets everything.
+  last sent bytes per subject). A new or reconnected seat gets everything. Every 300 ticks a refresh round sends
+  each subject's last bytes again, one a tick, with bit 7 of the kind set (`DetailRefresh`), for a client whose
+  server was repaired after a desync (VALHALLA.md, "Desync recovery"); a client that has them already drops them.
 - **Cost**: one CRE export per tick (~2–6 KB), nothing on the wire when unchanged.
 - **Per-seat subjects**: details that only one seat may see are sent with that seat's events only (`AddEvent`
   to the seat): subject `0xFFFF0000 | seat` for the container, `0xFFFE0000 | seat` for the store (server global

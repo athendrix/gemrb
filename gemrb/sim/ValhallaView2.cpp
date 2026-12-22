@@ -619,6 +619,16 @@ namespace Valhalla {
 			}
 			return events;
 		}
+
+		// what a detail's subject is, and the seat it is for (-1: every seat)
+		DetailKind KindOfSubject(uint32_t subject, int& seat)
+		{
+			seat = -1;
+			if (subject == 0) return DetailKind::Game;
+			if (subject < BagSubjectBase) return DetailKind::PartyMember;
+			seat = int(subject & 0xFFFF);
+			return subject == ContainerSubject(uint8_t(seat)) ? DetailKind::Container : DetailKind::Store;
+		}
 	}
 
 	void Server::SendDetail(uint32_t subject, DetailKind kind, std::vector<uint8_t> bytes, int seat)
@@ -641,23 +651,39 @@ namespace Valhalla {
 		if (!game) return events;
 		for (const auto& entry : sentDetails) {
 			const uint32_t subject = entry.first;
-			DetailKind kind;
-			if (subject == 0) {
-				kind = DetailKind::Game;
-			} else if (subject < BagSubjectBase) {
-				kind = DetailKind::PartyMember;
-			} else if (subject == ContainerSubject(seat)) {
-				kind = DetailKind::Container;
-			} else if (subject == StoreSubject(seat) || subject == BagSubject(seat)) {
-				kind = DetailKind::Store;
-			} else {
-				continue; // another seat's
-			}
+			int to = -1;
+			const DetailKind kind = KindOfSubject(subject, to);
+			if (to >= 0 && to != seat) continue; // another seat's
 			for (std::vector<uint8_t>& event : DetailEvents(game->RealTime, subject, entry.second.version, kind, entry.second.bytes)) {
 				events.push_back(std::move(event));
 			}
 		}
 		return events;
+	}
+
+	void Server::RefreshDetails()
+	{
+		// DetailRefreshTicks: not in the first round, when the clients have just been sent everything
+		if (simTicks < 2 * DetailRefreshTicks) return;
+		const uint32_t turn = simTicks % DetailRefreshTicks;
+		if (turn == 0) {
+			const GameControl* gc = core->GetGameControl();
+			if (gc && !(gc->GetDialogueFlags() & DF_IN_DIALOG)) {
+				std::vector<uint8_t> closed;
+				Writer w(closed);
+				w.U8(uint8_t(EventType::DialogClose));
+				w.U8(EventVersion);
+				w.U32(game->RealTime);
+				AddEvent(-1, std::move(closed));
+			}
+		}
+		if (turn >= sentDetails.size()) return;
+		const auto& entry = *std::next(sentDetails.begin(), turn);
+		int seat = -1;
+		const DetailKind kind = DetailKind(uint8_t(KindOfSubject(entry.first, seat)) | DetailRefresh);
+		for (std::vector<uint8_t>& event : DetailEvents(game->RealTime, entry.first, entry.second.version, kind, entry.second.bytes)) {
+			AddEvent(seat, std::move(event));
+		}
 	}
 
 	void Server::BuildDetails(bool all)
@@ -683,6 +709,7 @@ namespace Valhalla {
 		GameDetailBytes(*game, bytes);
 		SendDetail(0, DetailKind::Game, std::move(bytes));
 		BuildSeatDetails();
+		RefreshDetails();
 	}
 
 }

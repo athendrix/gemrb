@@ -1,10 +1,11 @@
-LicenseRef-Redistributable-GemRB-Bundled: the libraries linked into GemRB's WebAssembly modules
+The libraries linked into GemRB's WebAssembly modules
 
 GemRB itself (the server, client and converter modules, its GUI scripts and data) is under the
 GNU General Public License, version 2 or later (LICENSES/GPL-2.0-or-later.txt). Built for
 Valhalla (platforms/wasm), its modules also hold the libraries below, each under its own
 licence. Every one of these licences allows passing the work on, in source and binary form,
-under the conditions it states; all of them are compatible with GemRB's GPL. Their source, at the
+under the conditions it states; all of them are compatible with GemRB's GPL. The rune's licence names
+each (manifest.toml), with a text per licence in LICENSES/. Their source, at the
 versions used (platforms/wasm/README.md, "Toolchain"), travels with the engine in its source rune
 (third-party/).
 

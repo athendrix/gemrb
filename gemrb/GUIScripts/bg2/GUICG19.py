@@ -108,6 +108,8 @@ def PickOwnVoice ():
 			Voices = VoiceList.ListResources (CHR_SOUNDS)
 			Options = ["default"] + [V for V in Voices if V not in OwnVoices] + OwnVoices + [OwnVoice]
 			VoiceList.SetOptions (Options)
+			# the set stands where the prompt's own line stood: the same value again would select nothing
+			VoiceList.SetValue (0)
 			VoiceList.SetValue (Options.index (Answer["Sound"]))
 			Text.SetText ("Your voice set%s: press PLAY to hear it." % ((" (" + Answer["FileName"] + ")") if Answer["FileName"] else ""))
 		elif Answer["State"] == "failed":

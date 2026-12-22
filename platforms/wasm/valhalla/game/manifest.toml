@@ -8,7 +8,8 @@ id = "org.gemrb.bg2ee"
 name = "Baldur's Gate II: EE (GemRB co-op)"
 version = "0.2.0"
 abi = "0.1"
-license = "GPL-2.0-or-later AND LicenseRef-Redistributable-GemRB-Bundled"
+# GemRB and the libraries linked into the modules (THIRD-PARTY.txt; fork/VALHALLA.md, "Licence and source")
+license = "GPL-2.0-or-later AND MIT AND Zlib AND PSF-2.0 AND BSD-2-Clause AND BSD-3-Clause AND CC0-1.0 AND libpng-2.0 AND Apache-2.0 WITH LLVM-exception AND LicenseRef-Redistributable-CPython-Parts"
 description = "Baldur's Gate II: Enhanced Edition from your own files, co-op: GemRB as a deterministic session server and each seat's client"
 
 [requirements]
@@ -41,6 +42,10 @@ max_textures = 8192
 # picks (the window's), so pointers (safe-area units of logical_size) map 1:1 (fork/CLIENT.md §2)
 logical_size = [1024, 768]
 scaling = "adaptive"
+# the picture is pixel art and text laid out for the screen's size when the first window opens: the
+# host must not shrink the render size to hold the frame rate (SPEC §6.3a; an adaptive ROM would see
+# its display change size)
+dynamic_resolution = false
 aspect_ratios = "any"
 min_size = [1024, 768]
 max_size = [1920, 1080]
@@ -111,9 +116,10 @@ audio = "own"
 text = true
 
 # what the client uses where the host has it, and does without where it does not (SPEC §5.2a):
-# saving an exported character to the player's device, the host-drawn cursor, large messages
+# saving an exported character to the player's device, the host-drawn cursor, large messages, files
+# the player picks (without them, as in the browser, the server sees no files offered, §26.8)
 [host]
-wants = ["file_save", "host_cursor", "client_messages"]
+wants = ["file_save", "host_cursor", "client_messages", "player_files"]
 
 # client.wasm streams GemRB's mixer onto these, in this order (ValhallaClientExports.cpp)
 [[audio.tracks]]

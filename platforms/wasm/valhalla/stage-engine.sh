@@ -12,6 +12,7 @@
 # directory. OUT_DIR is made afresh:
 #
 #   manifest.toml            MANIFEST (default this directory's, the demo's)
+#   THIRD-PARTY.txt          the libraries linked into the modules, with their licences
 #   server.wasm, client.wasm the modules (stripped, client.wasm through wasm-opt)
 #   server/gemrb.cfg, client/gemrb.cfg
 #   server/gemrb/            GemRB's GUI scripts, override and unhardcoded data for GAME_TYPE
@@ -51,6 +52,7 @@ rm -rf "$OUT"
 mkdir -p "$OUT/server/gemrb/GUIScripts" "$OUT/server/gemrb/override" "$OUT/server/gemrb/unhardcoded" "$OUT/client" \
 	"$OUT/python/lib/python3.13"
 cp "$MANIFEST" "$OUT/manifest.toml"
+cp "$HERE/THIRD-PARTY.txt" "$OUT/THIRD-PARTY.txt"
 cp "$BUILD/gemrb-valhalla-server.stripped.wasm" "$OUT/server.wasm"
 cp "$BUILD/gemrb-valhalla-client.opt.wasm" "$OUT/client.wasm"
 sed "s/^GameType = .*/GameType = $GAME_TYPE/" "$SERVER_CFG" > "$OUT/server/gemrb.cfg"

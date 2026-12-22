@@ -1,0 +1,16 @@
+# SPDX-FileCopyrightText: 2026 Contributors to the GemRB project <https://gemrb.org>
+#
+# SPDX-License-Identifier: GPL-2.0-or-later
+
+# Built by check-resync.sh, which puts the Valhalla source tree for @VALHALLA@.
+[package]
+name = "resync-check"
+version = "0.0.0"
+edition = "2024"
+publish = false
+[workspace]
+[dependencies]
+valhalla-format = { path = "@VALHALLA@/crates/format" }
+valhalla-runtime = { path = "@VALHALLA@/crates/runtime" }
+valhalla-net = { path = "@VALHALLA@/crates/net" }
+anyhow = "1"

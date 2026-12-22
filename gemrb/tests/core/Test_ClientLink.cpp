@@ -786,6 +786,84 @@ TEST_F(ClientLinkTest, AClientThatMissesViewsRecoversFromAKeyView)
 	EXPECT_EQ(link.ViewsMissed(), 0u);
 }
 
+// a replicated session repaired after a desync (Valhalla SPEC §20.6a): the joiner's server becomes the
+// host's, which believes the client has what the host's would have sent it. The refresh rounds put
+// the client right; a client that never drifted has nothing to show again
+TEST_F(ClientLinkTest, ARefreshRoundRepairsWhatADriftedServerSent)
+{
+	Server server;
+	std::string error;
+	ASSERT_TRUE(server.Start(Config(), &error)) << error;
+	const ieDword pc0 = server.GetGame()->GetPC(0, false)->GetGlobalID();
+	ClientWorld steady;
+	ClientWorld drifted;
+	const auto feed = [&server](ClientWorld& world) {
+		for (const Valhalla::OutEvent& event : server.Events()) {
+			if (event.seat > 0) continue; // seat 0's client
+			EXPECT_TRUE(world.ApplyEvent(event.bytes.data(), event.bytes.size()));
+		}
+	};
+	for (unsigned int tick = 0; tick < 2 * Valhalla::DetailRefreshTicks - 1; ++tick) {
+		server.HostTick();
+		feed(steady);
+		feed(drifted);
+	}
+	ASSERT_NE(steady.Detail(pc0), nullptr);
+	ASSERT_NE(steady.Detail(0), nullptr);
+
+	// what the drifted server sent before the repair: another sheet, and a dialogue
+	const Valhalla::DetailBlob right = *steady.Detail(pc0);
+	std::vector<uint8_t> sheet = right.bytes;
+	sheet[sheet.size() / 2] ^= 0x55;
+	const auto put = [](std::vector<uint8_t>& out, uint64_t value, int bytes) {
+		for (int i = 0; i < bytes; ++i) {
+			out.push_back(uint8_t(value >> (8 * i)));
+		}
+	};
+	const size_t chunks = (sheet.size() + Valhalla::DetailChunkPayload - 1) / Valhalla::DetailChunkPayload;
+	for (size_t c = 0; c < chunks; ++c) {
+		std::vector<uint8_t> event { uint8_t(Valhalla::EventType::Detail), Valhalla::EventVersion };
+		put(event, 1, 4);
+		put(event, pc0, 4);
+		put(event, right.version + 1, 4);
+		put(event, c, 2);
+		put(event, chunks, 2);
+		put(event, sheet.size(), 4);
+		event.push_back(right.kind);
+		const size_t from = c * Valhalla::DetailChunkPayload;
+		event.insert(event.end(), sheet.begin() + std::ptrdiff_t(from), sheet.begin() + std::ptrdiff_t(std::min(sheet.size(), from + Valhalla::DetailChunkPayload)));
+		ASSERT_TRUE(drifted.ApplyEvent(event.data(), event.size()));
+	}
+	std::vector<uint8_t> open { uint8_t(Valhalla::EventType::DialogOpen), Valhalla::EventVersion };
+	put(open, 1, 4);
+	put(open, pc0, 4);
+	put(open, pc0, 4);
+	put(open, 0, 1);
+	ASSERT_TRUE(drifted.ApplyEvent(open.data(), open.size()));
+	ASSERT_EQ(drifted.Detail(pc0)->bytes, sheet);
+	ASSERT_TRUE(drifted.CurrentDialogue().open);
+
+	steady.TakeEvents();
+	steady.TakeChangedDetails();
+	drifted.TakeChangedDetails();
+	const size_t sent = server.DetailsSent();
+	for (unsigned int tick = 0; tick < 20; ++tick) {
+		server.HostTick();
+		feed(steady);
+		feed(drifted);
+	}
+	EXPECT_EQ(server.DetailsSent(), sent); // nothing changed: only the refresh went out
+	EXPECT_EQ(drifted.Detail(pc0)->bytes, right.bytes);
+	EXPECT_EQ(drifted.Detail(pc0)->kind, right.kind);
+	EXPECT_EQ(drifted.Detail(pc0)->version, right.version);
+	EXPECT_EQ(drifted.TakeChangedDetails(), std::vector<uint32_t> { pc0 });
+	EXPECT_FALSE(drifted.CurrentDialogue().open);
+	EXPECT_TRUE(steady.TakeChangedDetails().empty());
+	for (const Valhalla::EventData& event : steady.TakeEvents()) {
+		EXPECT_NE(event.type, Valhalla::EventType::DialogClose);
+	}
+}
+
 TEST_F(ClientLinkTest, MalformedMessagesEndTheConnection)
 {
 	Server server;

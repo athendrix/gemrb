@@ -68,6 +68,12 @@ def Campaigns ():
 def OnLoad ():
 	global StartWindow, StatusLabel, Requested, Starting
 
+	if GemRB.GameType == "demo":
+		# GemRB's demo has one game, which its server starts at once, and none of this screen's
+		# buttons in its START window: its own start screen, whose New demo makes the same game here
+		GemRB.SessionHold (0)
+		GemRB.SetNextScript ("Start")
+		return
 	GemRB.SessionHold (1)
 	Requested = False
 	Starting = None

@@ -31,8 +31,8 @@
 # GAME_TYPE (default bg2ee; demo makes a test converter whose output runs GemRB's demo game, see
 # large-install/run-converter-test.sh), EXTRA_SERVER_CFG, EXTRA_CLIENT_CFG.
 #
-# The rune's licence is its manifest's (GPL-2.0-or-later AND LicenseRef-Redistributable-GemRB-Bundled:
-# GemRB and the libraries linked in); the texts go in LICENSES/, and the source tree
+# The rune's licence is its manifest's (GPL-2.0-or-later and the licences of the libraries linked in,
+# listed in THIRD-PARTY.txt); a text per licence goes in LICENSES/, and the source tree
 # (make-engine-source.sh, or ENGINE_SOURCE: one made already) becomes OUT.source.rune beside it,
 # which goes wherever the rune goes. ENGINE_SOURCE, TARBALLS: make-engine-source.sh's.
 set -euo pipefail
@@ -72,9 +72,13 @@ if [ -z "$SOURCE_TREE" ]; then
 	SOURCE_TREE="${OUT%.*}.src"
 	"$HERE/make-engine-source.sh" "$SOURCE_TREE" > /dev/null
 fi
+# a text for every licence the manifest names (LICENSES/ here; the demo's is its layer's)
+licenses=(--license-file "$HERE/../../../LICENSES/GPL-2.0-or-later.txt")
+for text in "$HERE"/LICENSES/*.txt; do
+	case "$text" in *-Demo.txt) ;; *) licenses+=(--license-file "$text") ;; esac
+done
 "$VALHALLA" rune build "$STAGE" -o "$OUT" --source "$SOURCE_TREE" \
-	--license-file "$HERE/../../../LICENSES/GPL-2.0-or-later.txt" \
-	--license-file "$HERE/LICENSES/LicenseRef-Redistributable-GemRB-Bundled.txt"
+	"${licenses[@]}"
 [ -n "${ENGINE_SOURCE:-}" ] || rm -rf "$SOURCE_TREE"
 [ -n "${KEEP_STAGE:-}" ] || rm -rf "$STAGE"
 ls -l "$OUT" "${OUT%.*}.source.rune"
