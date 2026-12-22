@@ -2235,7 +2235,7 @@ namespace SessionCharGen {
 		// 5. what changed, for the preview
 		static const char* const methods[3] = { "rolled (the best of 30 rolls)", "point buy", "the standard array" };
 		std::string summary = "This character was made elsewhere, so it is converted to this game's rules: level 1, the class's starting equipment.\n";
-		summary += fmt::format("STR DEX CON INT WIS CHA: {} -> {}{}\n", Scores(out.original), Scores(d.abilities), strExtra ? fmt::format(" (18/{:02d})", strExtra % 100) : "");
+		summary += fmt::format("STR DEX CON INT WIS CHA: {} -> {}\n", Scores(out.original), Scores(d.abilities));
 		summary += notes;
 		summary += fmt::format("Scores by the host's method: {}.\n", methods[out.method]);
 		if (!d.background.background.empty()) {

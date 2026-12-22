@@ -255,10 +255,13 @@ struct GEM_EXPORT FifthEditionRules {
 	/** A playable species' extras (5erace.2da, rows: RACE.IDS names). */
 	struct Species {
 		int scale = 100; // SCALE: the drawn size in percent (view only: a Goliath is a tall human)
+		int carry = 100; // CARRY: the carrying capacity in percent (the Goliath's Powerful Build: 200)
 	};
 	std::map<ieDword, Species> species; // by race ID
 	/** The drawn size of a race in percent (100 without a row): presentation only, never the simulation. */
 	int RaceScale(ieDword race) const;
+	/** The carrying capacity of a race in percent of its strength's (100 without a row). */
+	int RaceCarry(ieDword race) const;
 
 	/** Why a per-class level-up is (not) possible (CheckClassLevelUp). */
 	enum class ClassLevelUp {

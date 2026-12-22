@@ -4258,8 +4258,8 @@ int Interface::GetStrengthBonus(int column, int value, int ex) const
 	value = Clamp(value, 0, MaximumAbility);
 
 	int bonus = 0;
-	// only 18 (human max) has the differentiating extension
-	if (value == 18 && !HasFeature(GFFlags::RULES_3ED)) {
+	// only 18 (human max) has the differentiating extension, and with the 5e rules every 18 is the same
+	if (value == 18 && !HasFeature(GFFlags::RULES_3ED) && !FifthEditionRules::Active().loaded) {
 		ex = Clamp(ex, 0, 100);
 		bonus += abilityTables->strmodex[column * 101 + ex];
 	}

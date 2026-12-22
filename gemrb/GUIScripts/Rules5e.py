@@ -56,6 +56,12 @@ def WizardSchoolLater ():
 			return True
 	return False
 
+def NoExceptionalStrength ():
+	"""Every 18 of strength is the same (rules-spec 1.2): the roll's 18/xx is kept with the
+	character, but neither shown nor used."""
+
+	return GemRB.GetGameOptions5e () is not None
+
 def NoSpecialistSlot ():
 	return Switch ("NO_SPECIALIST_SLOT") != 0
 

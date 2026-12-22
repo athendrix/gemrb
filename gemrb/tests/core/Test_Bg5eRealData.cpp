@@ -452,6 +452,32 @@ TEST_F(Bg5eRealDataTest, CombatRulesOnTheParty)
 	EXPECT_EQ(game->options5e, before);
 }
 
+// rules-spec 1.6: enemies and neutrals are slowed by weight only once something lowered their strength
+TEST_F(Bg5eRealDataTest, WeakenedEnemiesAreEncumbered)
+{
+	// Neb: a neutral with strength 9 and 200 pounds of quest ore, weakened or not
+	const std::unique_ptr<Actor> neb(gamedata->GetCreature(ResRef("neb")));
+	ASSERT_NE(neb, nullptr);
+	EXPECT_GT(neb->inventory.GetWeight(), neb->GetMaxEncumbrance());
+	EXPECT_EQ(neb->GetEncumbranceFactor(false), 1);
+	neb->Modified[IE_STR] = 3;
+	EXPECT_EQ(neb->GetEncumbranceFactor(false), 1);
+
+	// one strong enough for it moves until drained
+	for (ieDword ea : { ieDword(EA_ENEMY), ieDword(EA_NEUTRAL) }) {
+		neb->BaseStats[IE_EA] = ea;
+		neb->BaseStats[IE_STR] = 25;
+		neb->Modified[IE_STR] = 25;
+		EXPECT_EQ(neb->GetEncumbranceFactor(false), 1);
+		neb->Modified[IE_STR] = 1;
+		EXPECT_GT(neb->GetEncumbranceFactor(false), 2);
+	}
+	// the party's own have no such exemption
+	neb->BaseStats[IE_EA] = EA_PC;
+	neb->BaseStats[IE_STR] = 1;
+	EXPECT_GT(neb->GetEncumbranceFactor(false), 2);
+}
+
 // component 0 (and 5's splstate.ids entries): the 5e tables replace the game's
 TEST_F(Bg5eRealDataTest, TheModsTablesReplaceTheGames)
 {
@@ -477,6 +503,10 @@ TEST_F(Bg5eRealDataTest, TheModsTablesReplaceTheGames)
 	EXPECT_EQ(Rules().CharacterLevelXP(clericXP, 5), 18000);
 	EXPECT_EQ(FifthEditionRules::LoadXPTable("MAGE"), clericXP);
 	EXPECT_EQ(FifthEditionRules::LoadXPTable("FIGHTER"), clericXP);
+	// rules-spec 1.2: 18/00 hits, hurts, opens doors and carries like any 18 (STRMODEX still has the last two)
+	for (int column = 0; column < 4; ++column) {
+		EXPECT_EQ(core->GetStrengthBonus(column, 18, 100), core->GetStrengthBonus(column, 18, 0)) << column;
+	}
 	// the spell states the mod appends
 	int splstate = core->LoadSymbol("splstate");
 	ASSERT_GE(splstate, 0);
@@ -1011,6 +1041,17 @@ TEST_F(Bg5eRealDataTest, TheCharacterCreationTablesLoad)
 	ASSERT_GE(raceSymbols, 0);
 	EXPECT_EQ(core->GetSymbol(raceSymbols)->GetValue("GOLIATH"), 8);
 	EXPECT_EQ(rules.RaceScale(8), 150);
+	// Powerful Build: a Goliath carries double, and only a Goliath
+	EXPECT_EQ(rules.RaceCarry(8), 200);
+	EXPECT_EQ(rules.RaceCarry(1), 100);
+	Actor* carrier = game->FindPC(1);
+	ASSERT_NE(carrier, nullptr);
+	const ieDword carrierRace = carrier->Modified[IE_RACE];
+	carrier->Modified[IE_RACE] = 1;
+	const int humanLoad = carrier->GetMaxEncumbrance();
+	carrier->Modified[IE_RACE] = 8;
+	EXPECT_EQ(carrier->GetMaxEncumbrance(), 2 * humanLoad);
+	carrier->Modified[IE_RACE] = carrierRace;
 	// 2026-12-18: new wizards pick a school at level 3, and companions get a Divine or Primal Order of their own
 	EXPECT_TRUE(rules.WizardSchoolLater());
 	ASSERT_GE(rules.companionOptions.size(), 10u);

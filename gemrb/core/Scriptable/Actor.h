@@ -1027,6 +1027,7 @@ public:
 		previously customized or set buttons. */
 	void InitButtons(ieDword cls, bool forced) const;
 	int GetMaxEncumbrance() const;
+	int GetMaxEncumbrance(int strength, int strengthExtra) const;
 	int GetAbilityBonus(unsigned int ability, int value = -1) const;
 	int GetSkillStat(unsigned int skill) const;
 	int GetSkill(unsigned int skill, bool ids = false) const;

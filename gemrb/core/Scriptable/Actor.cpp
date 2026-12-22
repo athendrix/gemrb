@@ -5523,8 +5523,11 @@ int Actor::GetEncumbranceFactor(bool feedback) const
 	int encumbrance = inventory.GetWeight();
 	int maxWeight = GetMaxEncumbrance();
 
-	if (encumbrance <= maxWeight || (BaseStats[IE_EA] > EA_GOODCUTOFF && !third)) {
-		return 1;
+	if (encumbrance <= maxWeight) return 1;
+	if (BaseStats[IE_EA] > EA_GOODCUTOFF && !third) {
+		// cheating bastards (drow in ar2401 for example). With the 5e rules only those whose own strength
+		// was never enough: one weakened below what it wears is slowed as a party member is
+		if (!FifthEditionRules::Active().loaded || encumbrance > GetMaxEncumbrance(GetBase(IE_STR), GetBase(IE_STREXTRA))) return 1;
 	}
 	if (encumbrance <= maxWeight * 2) {
 		if (feedback && core->HasFeedback(FT_STATES)) {
@@ -5551,12 +5554,7 @@ int Actor::CalculateSpeed(bool feedback) const
 int Actor::CalculateSpeedFromRate(bool feedback) const
 {
 	int movementRate = GetStat(IE_MOVEMENTRATE);
-	int encumbranceFactor = GetEncumbranceFactor(feedback);
-	if (BaseStats[IE_EA] > EA_GOODCUTOFF && !third) {
-		// cheating bastards (drow in ar2401 for example)
-	} else {
-		movementRate /= encumbranceFactor;
-	}
+	movementRate /= GetEncumbranceFactor(feedback);
 	if (movementRate) {
 		return 1500 / movementRate;
 	} else {
@@ -10859,7 +10857,7 @@ HCStrings Actor::Unusable(const Item* item) const
 		return HCStrings::CantUseItem;
 	}
 
-	if (item->MinStrength == 18 && GetStat(IE_STR) == 18) {
+	if (item->MinStrength == 18 && GetStat(IE_STR) == 18 && !FifthEditionRules::Active().loaded) {
 		if (item->MinStrengthBonus > GetStat(IE_STREXTRA)) {
 			return HCStrings::CantUseItem;
 		}
@@ -10926,7 +10924,12 @@ bool Actor::HasSpellState(ieDword spellstate) const
 
 int Actor::GetMaxEncumbrance() const
 {
-	int max = core->GetStrengthBonus(3, GetStat(IE_STR), GetStat(IE_STREXTRA));
+	return GetMaxEncumbrance(GetStat(IE_STR), GetStat(IE_STREXTRA));
+}
+
+int Actor::GetMaxEncumbrance(int strength, int strengthExtra) const
+{
+	int max = core->GetStrengthBonus(3, strength, strengthExtra) * FifthEditionRules::Active().RaceCarry(GetStat(IE_RACE)) / 100;
 	AutoTable encMod = gamedata->LoadTable("encmod", true);
 	if (encMod) {
 		ieDword kit = GetStat(IE_KIT);
