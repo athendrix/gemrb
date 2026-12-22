@@ -1,12 +1,15 @@
-What the 5e layer's installer holds, and under which licence
+What the installers that run WeiDU hold, and under which licence
 
-The installer runs WeiDU and the 5e mod on the player's own game. It holds none of the game's files. Its own code
-(src/gemrb/platforms/wasm/valhalla/weidu) and the mod's code are under the GNU General Public License,
-version 2 or later; the mod's writing under CC-BY-4.0 (src/bg5e/LICENSE). The source of everything is in src/. The texts of the licences are in LICENSES/.
+There are two: EET's makes one game of the player's own copies, the 5e layer's changes that game by the 5e mod. They
+hold none of the games' files, and none of the mod EET, whose files the player gives. The installers' own code
+(platforms/wasm/valhalla/weidu and converter in their source) and the mod's code are under the GNU General Public
+License, version 2 or later; the mod's writing under CC-BY-4.0. The source of everything is in src/ (the 5e layer's) or
+in the source rune that comes with the installer (EET's). The texts of the licences are in LICENSES/.
 
   part                                 where                    licence (SPDX)
   the installer's code                 install.wasm             GPL-2.0-or-later
-  the 5e mod                           mod/bg5e, derived.txt    GPL-2.0-or-later AND CC-BY-4.0
+  the 5e mod (its installer only)      mod/bg5e, derived.txt    GPL-2.0-or-later AND CC-BY-4.0
+  GemRB's engine (EET's only)          engine/                  engine/THIRD-PARTY.txt
   WeiDU 251                            install.wasm             GPL-2.0-only (the text it ships; it names no version
                                                                 itself, so by section 9 any version may be used)
     its xdiff (libxdiff)                                        LGPL-2.1-or-later
@@ -20,12 +23,6 @@ version 2 or later; the mod's writing under CC-BY-4.0 (src/bg5e/LICENSE). The so
   wasi-libc (wasi-sdk 34.0; with       install.wasm             Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT
     parts of musl libc)                                         (musl: MIT)
   compiler-rt (LLVM, wasi-sdk 34.0)    install.wasm             Apache-2.0 WITH LLVM-exception
-  EET 15.0's functions for mods        mod/EET/other/           GPL-3.0-only (its readme: "the GNU General Public
-    (K4thos and the EET project)       EET_functions.tph        License version 3")
-
-EET_functions.tph is a WeiDU script that the mod's component 130 (Xan in Shadows of Amn and Throne of Bhaal) includes:
-the mod together with it is used under the GPL's version 3, which the mod's "or later" allows. So does WeiDU, which
-names no version of the GPL (its section 9); besides, WeiDU only interprets the scripts.
 
 
 ================================================================================

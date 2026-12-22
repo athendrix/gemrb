@@ -8,6 +8,7 @@
  *   /self/mod/            folders placed in the game folder (the mod)
  *   /self/weidu-args.txt  WeiDU's arguments, one per line, the program name (setup-<mod>) first
  *   /self/components.txt  the components that must be installed at the end, one number per line
+ *   /self/parent-files.txt  files the parent's game must have for the mod, one per line
  *   /self/derived.txt     optional: files of the mod made from the game's own (derived.c)
  *   /self/layer.toml      the layer's game.toml
  *
@@ -221,10 +222,11 @@ static void checkComponents(const char* setup)
 }
 
 /* WeiDU's AT_* actions: nothing to run here, and the 5e mod asks for nothing */
-__attribute__((weak)) int installerCommand(const char* command)
+int installerCommand(const char* command)
 {
-	fprintf(stderr, "error: refused to run a program: %s\n", command);
-	return 127;
+	fprintf(stderr, "error: the mod wants to run a program: %s\n", command);
+	finished = 1;
+	exit(1);
 }
 
 /* WeiDU has ended (it calls exit itself, with 0 when nothing failed or warned). */
@@ -260,9 +262,18 @@ int main(int argc, char** argv)
 		fail("no arguments in", "/self/weidu-args.txt");
 	}
 	setupName = args[0];
+	char* wanted[MAX_ARGS];
+	for (int i = readLines("/self/parent-files.txt", wanted, MAX_ARGS); i--;) {
+		char path[MAX_PATH_LEN];
+		struct stat st;
+		snprintf(path, sizeof(path), "%s/%s", parentGame, wanted[i]);
+		if (!stat(path, &st)) continue;
+		fprintf(stderr, "error: this game has no %s: make it with EET's installer (pack-eet-installer.sh)\n", wanted[i]);
+		return 1;
+	}
 	vfs_mount("/self/mod", game);
 	vfs_mount(parentGame, game);
-	vfs_start("/tmp", game);
+	vfs_start("/tmp", "/tmp", game);
 	unsigned made = derivedMake("/self/derived.txt");
 	if (made) printf("%u files of the mod made from the game's own\n", made);
 	caml_startup(args);

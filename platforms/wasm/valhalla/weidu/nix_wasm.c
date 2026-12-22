@@ -1,6 +1,6 @@
 /* SPDX-FileCopyrightText: 2026 Contributors to the GemRB project <https://gemrb.org>
  * SPDX-License-Identifier: GPL-2.0-or-later */
-/* nix.c and fcase.c for the sandbox: no users, and letter case is resolved by the index in vfs.c */
+/* nix.c and fcase.c for the sandbox: no users, and vfs.c's index resolves letter case and copies files */
 #include "vfs.h"
 
 #include <caml/alloc.h>
@@ -25,4 +25,9 @@ CAMLprim value fcase(value path)
 	result = vfs_case_path(String_val(path), out) ? caml_copy_string(out) : path;
 	free(out);
 	CAMLreturn(result);
+}
+
+CAMLprim value weidu_clone(value from, value to)
+{
+	return Val_bool(!vfs_clone(String_val(from), String_val(to)));
 }

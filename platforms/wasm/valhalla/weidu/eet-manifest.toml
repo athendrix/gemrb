@@ -1,0 +1,27 @@
+# EET's installer (pack-eet-installer.sh, fork/VALHALLA.md "WeiDU in the sandbox"; Valhalla docs/SPEC.md §31): `valhalla
+# install` finds the player's files by content and makes one GemRB game of them. The script adds the release and its
+# [[installer.needs]].
+[rom]
+id = "org.gemrb.eet.installer"
+name = "Baldur's Gate saga (EET) for GemRB co-op (installer)"
+version = "0.1.0"
+abi = "0.1"
+# GemRB with the libraries in its modules (engine/THIRD-PARTY.txt); this folder's code, WeiDU, OCaml's runtime and the
+# libraries linked into install.wasm (THIRD-PARTY.txt)
+license = "GPL-2.0-or-later AND GPL-2.0-only AND LGPL-2.1-only AND LGPL-2.1-or-later AND MIT AND Zlib AND PSF-2.0 AND BSD-2-Clause AND BSD-3-Clause AND CC0-1.0 AND libpng-2.0 AND Apache-2.0 WITH LLVM-exception AND LicenseRef-Redistributable-CPython-Parts"
+author = "Contributors to the GemRB project"
+description = "Makes one co-op GemRB game of your own Baldur's Gate: EE with Siege of Dragonspear and Baldur's Gate II: EE. Give it the folder with both games (or their GOG installers), EET 15.0 and DLC Merger 2.1."
+
+[rune]
+role = "installer"
+
+[converter]
+entry = "install.wasm"
+accepts = ["folder"]
+memory_mb = 4096
+budget_s = 7200
+max_output_mb = 8192
+
+[installer]
+output = "game"
+best_effort = true

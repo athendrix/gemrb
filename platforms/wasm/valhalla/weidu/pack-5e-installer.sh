@@ -57,9 +57,11 @@ trap 'rm -rf "$STAGE"' EXIT
 echo "the mod: exporting the game's files and generating it"
 git -C "$MOD" archive --format=tar HEAD -- mod/bg5e | tar -x -C "$STAGE/work"
 mv "$STAGE/work/mod/bg5e" "$STAGE/rune/mod/bg5e"
-# `git archive` writes these with CRLF (.gitattributes), and a few strings of several lines would carry it into the
-# game's dialog.tlk: the lines as they are committed
-find "$STAGE/rune/mod/bg5e" -type f \( -name '*.baf' -o -name '*.d' -o -name '*.tp?' \) -exec sed -i 's/\r$//' {} +
+# a few strings of several lines carry their line ends into the game's dialog.tlk: LF for everyone (.gitattributes there)
+if grep -rlI $'\r$' "$STAGE/rune/mod/bg5e" --include='*.baf' --include='*.d' --include='*.tp?' --include='*.tra' --exclude-dir=generated; then
+	echo "these files of the mod have CRLF line ends" >&2
+	exit 1
+fi
 "$GENERATOR" export --game "$GAME" --out "$STAGE/work/export" > "$STAGE/work/export.log"
 rm -rf "$STAGE/rune/mod/bg5e/generated"
 "$GENERATOR" --game-data "$STAGE/work/export" --out "$STAGE/rune/mod/bg5e/generated" --engine gemrb > "$STAGE/work/generate.log"
@@ -67,10 +69,8 @@ rm -rf "$STAGE/rune/mod/bg5e/generated"
 rm -f "$STAGE/rune/mod/bg5e/generated/"*.{csv,md}
 # the monsters' natural weapons are changed copies of the game's: only the changes go in
 python3 -I "$HERE/make-derived.py" "$STAGE/rune/mod/bg5e" generated/monsters-itm "$STAGE/work/export" "$STAGE/rune/derived.txt"
-# EET's functions for mods (GPL-3.0), which Xan's component uses; the converted game has no mod folders
-mkdir -p "$STAGE/rune/mod/$(dirname "$functions")"
-[ "$(sha256sum < "$GAME/$functions")" = "$EET_FUNCTIONS_SHA256  -" ] || { echo "$functions is not EET 15.0's" >&2; exit 1; }
-cp "$GAME/$functions" "$STAGE/rune/mod/$functions"
+# Xan's component uses EET's functions for mods: EET's installer keeps them in the game
+echo "$functions" > "$STAGE/rune/parent-files.txt"
 find "$STAGE/rune/mod" -type d -empty -delete
 find "$STAGE/rune/mod" -type f -exec chmod 644 {} +
 
@@ -99,14 +99,13 @@ gemrb/        the installer: platforms/wasm/valhalla/weidu of GemRB's 5e fork at
 third-party/  WeiDU 251, OCaml 4.14.2 and the elkhound parser generator, at the commits sources.sh pins
 
 install.wasm: gemrb/platforms/wasm/valhalla/weidu/build-weidu.sh. The rune: pack-5e-installer.sh there. mod/bg5e/generated
-and derived.txt come from bg5e/tools/Bg5e.Generator, run on an EET install. mod/EET is EET 15.0's own source file
-(https://github.com/Gibberlings3/EET, GPL-3.0).
+and derived.txt come from bg5e/tools/Bg5e.Generator, run on an EET install.
 Licences: THIRD-PARTY.txt in the installer (gemrb/platforms/wasm/valhalla/weidu/).
 EOF
 
 # the licence texts the manifest names
 L="$STAGE/licenses"
-cp "$ENGINE/LICENSES/"{GPL-2.0-or-later,CC-BY-4.0}.txt "$HERE/../LICENSES/"{MIT,Zlib,Apache-2.0}.txt "$HERE/LICENSES/"*.txt "$L/"
+cp "$ENGINE/LICENSES/"{GPL-2.0-or-later,CC-BY-4.0}.txt "$HERE/../LICENSES/"{MIT,Zlib,Apache-2.0}.txt "$HERE/LICENSES/LGPL-2.1-or-later.txt" "$L/"
 tar -xzO -f "$STAGE"/rune/src/third-party/weidu-*.tar.gz weidu/COPYING > "$L/GPL-2.0-only.txt"
 tar -xzO -f "$STAGE"/rune/src/third-party/elkhound-*.tar.gz elkhound/license.txt > "$L/BSD-3-Clause.txt"
 tar -xzO -f "$STAGE"/rune/src/third-party/ocaml-*.tar.gz ocaml/LICENSE > "$L/LGPL-2.1-only.txt"

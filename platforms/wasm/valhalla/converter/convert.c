@@ -54,12 +54,22 @@
 #define MAX_KEY_BIFS      4096u
 #define MAX_KEY_RESOURCES (4u << 20)
 #define MAX_SMALL_FILE    (1u << 20)
-#define MAX_OUTPUT_BYTES  (2150ull << 20) // below the manifest's max_output_mb
-#define COPY_CHUNK        (1u << 20)
+#ifdef EET_INSTALLER // EET's installer (../weidu/eet.c) compiles this file with its own file functions (../weidu/vfs.h)
+	#define MAX_OUTPUT_BYTES (8000ull << 20)
+#else
+	#define MAX_OUTPUT_BYTES (2150ull << 20) // below the manifest's max_output_mb
+#endif
+#define COPY_CHUNK (1u << 20)
 
+#ifdef EET_INSTALLER
+	#include "eet.h"
+static const char* const In = "/game";
+static const char* const Self = "/engine";
+#else
 static const char* const In = "/in";
 static const char* const Self = "/self/engine";
 static const char* const Out = "/out";
+#endif
 static const char* const GameDir = "server/game";
 
 // --- messages ---------------------------------------------------------------------------------
@@ -556,6 +566,14 @@ static size_t FindLanguages(const char* root, Language* out, size_t max)
 
 // --- writing ----------------------------------------------------------------------------------
 
+#ifdef EET_INSTALLER
+static void CopyFile(const char* fromRoot, const char* from, const char* to, const char* append)
+{
+	char* src = JoinPath(fromRoot, from);
+	if (eetPut(src, to, append)) Fail("cannot write %s: %s", to, strerror(errno));
+	free(src);
+}
+#else
 static void MakeParents(const char* rel)
 {
 	char* path = JoinPath(Out, rel);
@@ -566,11 +584,6 @@ static void MakeParents(const char* rel)
 		*p = '/';
 	}
 	free(path);
-}
-
-static int CompareDst(const void* a, const void* b)
-{
-	return strcmp(((const Copy*) a)->dst, ((const Copy*) b)->dst);
 }
 
 static unsigned char* copyBuffer;
@@ -602,6 +615,12 @@ static void CopyFile(const char* fromRoot, const char* from, const char* to, con
 	close(out);
 	free(src);
 	free(dst);
+}
+#endif
+
+static int CompareDst(const void* a, const void* b)
+{
+	return strcmp(((const Copy*) a)->dst, ((const Copy*) b)->dst);
 }
 
 /** The engine: every file under /self/engine, to the same path under /out. */
@@ -654,7 +673,11 @@ static size_t CopyEngine(const char* rel, int depth, const char* configLine)
 
 // --- main -------------------------------------------------------------------------------------
 
+#ifdef EET_INSTALLER
+int eetConvert(void)
+#else
 int main(void)
+#endif
 {
 	Scan("", 0);
 	if (entryCount == 0) Fail("the input holds no files");
@@ -760,6 +783,10 @@ int main(void)
 			++present;
 			CheckArchive(found);
 			char* dst = JoinPath(GameDir, as);
+#ifdef EET_INSTALLER
+			// the data folder's archives keep their names, as in the data layer made of a game's own folder
+			if (StartsWith(as, "data/")) memcpy(dst + strlen(dst) - strlen(as) + 5, found->path + strlen(found->path) - strlen(as) + 5, strlen(as) - 5);
+#endif
 			Plan(found, dst);
 			free(dst);
 		} else {
@@ -845,7 +872,9 @@ int main(void)
 	}
 
 	// write: the engine, then the game
+#ifndef EET_INSTALLER
 	copyBuffer = CheckedAlloc(COPY_CHUNK);
+#endif
 	char configLine[128];
 	snprintf(configLine, sizeof(configLine), "# the converter: the game's language folder\nGameLanguagePath = %s\n", langOut);
 	size_t engineFiles = CopyEngine("", 0, configLine);

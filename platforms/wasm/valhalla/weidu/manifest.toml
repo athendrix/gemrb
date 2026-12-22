@@ -6,8 +6,8 @@ name = "5e for Baldur's Gate EET (GemRB co-op, installer)"
 version = "0.1.0"
 abi = "0.1"
 # this folder's code and the mod: GPL-2.0-or-later, its writing CC-BY-4.0; WeiDU, OCaml's runtime and the libraries
-# linked in, and EET's functions for mods: THIRD-PARTY.txt
-license = "GPL-2.0-or-later AND CC-BY-4.0 AND GPL-2.0-only AND GPL-3.0-only AND LGPL-2.1-only AND LGPL-2.1-or-later AND BSD-3-Clause AND MIT AND Zlib AND Apache-2.0 WITH LLVM-exception"
+# linked in: THIRD-PARTY.txt
+license = "GPL-2.0-or-later AND CC-BY-4.0 AND GPL-2.0-only AND LGPL-2.1-only AND LGPL-2.1-or-later AND BSD-3-Clause AND MIT AND Zlib AND Apache-2.0 WITH LLVM-exception"
 author = "Contributors to the GemRB project"
 description = "Adds the 5e rules and Xan to your Baldur's Gate saga (EET) for GemRB. Takes about two minutes."
 

@@ -33,6 +33,3 @@ archiveSource() {
 	findSource "$1"
 	git -C "$clone" archive --format=tar --prefix="$1/" "$commit" | gzip -9n > "$2/$1-${commit:0:12}.tar.gz"
 }
-
-# EET 15.0's EET/other/EET_functions.tph
-export EET_FUNCTIONS_SHA256=0f2e9a1364530d9649fdf08d27fb97de34a98960667fb94c44bfddead29f2d2e

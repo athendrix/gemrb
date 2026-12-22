@@ -3,20 +3,32 @@
  *
  * Files are found by an index in memory (one node per file or folder, a hash table over parent and lower-case name),
  * filled from the read-only layers folder by folder when first needed. WeiDU resolves the letter case of every path it
- * uses by listing each folder on the way; here that is one look-up per component. A file that is written lives in the
- * scratch folder under a number; renames and deletions change the index only. Folders list their entries in the order
- * they were made, the layers' (sorted by the sandbox) first. */
+ * uses by listing each folder on the way; here that is one look-up per component. What a file holds is a blob: a file
+ * of a layer, a part of one (the DLC's archive holds its files as they are), or a file written to a scratch folder
+ * under a number. Renames, copies and deletions change the index only; a blob several files share is copied when one of
+ * them is written. Folders list their entries in the order they were made, the layers' (sorted by the sandbox) first.
+ *
+ * Everything the index holds is in vfsArena, outside the C heap: runs.c resets the rest of the memory between WeiDU's
+ * runs. */
 #define VFS_IMPLEMENTATION
 #include "vfs.h"
 
 #include <errno.h>
 #include <stdarg.h>
-#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
 enum { MAX_LAYERS = 4,
-       MAX_VPATH = 4096 };
+       MAX_VPATH = 4096,
+       MAX_FDS = 1024,
+       ARENA = 96 << 20 };
+
+typedef struct {
+	char* path; /* the sandbox's file */
+	uint64_t offset, size; /* the part of it; size VFS_ALL: the whole file */
+	uint32_t refs;
+	uint32_t scratch; /* its number in a scratch folder, 0: in a layer, never written */
+} Blob;
 
 typedef struct Node Node;
 struct Node {
@@ -25,11 +37,12 @@ struct Node {
 	Node *next, *prev;
 	Node* chain; /* hash bucket */
 	char* name;
-	char* source[MAX_LAYERS]; /* a folder's folders in the layers, a file's own file in source[0] */
+	Blob* blob; /* a file's content */
+	char** source; /* a folder's folders in the layers (MAX_LAYERS), or NULL */
 	uint32_t hash;
-	uint32_t upper; /* the scratch file's number, 0: in a layer */
 	uint8_t isDir;
 	uint8_t listed;
+	uint8_t made; /* written, moved or copied here: not a layer's file at its own place */
 };
 
 /* a snapshot of a folder's names, one after another: the caller may add or delete files while it reads */
@@ -39,14 +52,43 @@ struct VfsDir {
 	struct dirent* entry;
 };
 
-static Node root;
-static Node* cwd = &root;
-static Node** table;
-static size_t tableSize, nodeCount;
-static const char* scratchDir = "/tmp";
-static uint32_t scratchCount;
-static char** gone;
-static size_t goneCount, goneSize;
+/* a descriptor that shows a part of its file */
+typedef struct {
+	uint64_t offset, size, at;
+	uint8_t open, part;
+} Fd;
+
+enum { SMALL = 512,
+       CLASSES = SMALL / 16 + 1,
+       POWERS = 32 };
+
+/* all of this file's state: the first thing in the arena */
+typedef struct {
+	size_t used;
+	void* freeSmall[CLASSES]; /* pieces of 16 * i bytes */
+	void* freeLarge[POWERS]; /* of 1 << i bytes */
+	Node root;
+	Node* cwd;
+	Node** table;
+	size_t tableSize, nodeCount;
+	const char *temporary, *keep;
+	uint32_t scratchCount;
+	char** gone;
+	size_t goneCount, goneSize;
+	Fd fds[MAX_FDS];
+} State;
+
+_Alignas(16) char vfsArena[ARENA];
+const size_t vfsArenaSize = ARENA;
+#define S         (*(State*) vfsArena)
+#define root      (S.root)
+#define cwd       (S.cwd)
+#define table     (S.table)
+#define tableSize (S.tableSize)
+#define nodeCount (S.nodeCount)
+#define gone      (S.gone)
+#define goneCount (S.goneCount)
+#define goneSize  (S.goneSize)
 
 static void* need(void* p)
 {
@@ -55,6 +97,57 @@ static void* need(void* p)
 		exit(3);
 	}
 	return p;
+}
+
+/* Memory for the index: pieces of a few sizes, reused by size. Freeing takes the size again. */
+static void** freeList(size_t* size)
+{
+	if (*size <= SMALL) {
+		*size = *size ? (*size + 15) & ~(size_t) 15 : 16;
+		return &S.freeSmall[*size / 16];
+	}
+	int power = 10;
+	while (((size_t) 1 << power) < *size) power++;
+	*size = (size_t) 1 << power;
+	return &S.freeLarge[power];
+}
+
+static void* take(size_t size)
+{
+	void** list = freeList(&size);
+	void* p = *list;
+	if (p) {
+		*list = *(void**) p;
+	} else {
+		if (!S.used) S.used = (sizeof(State) + 15) & ~(size_t) 15;
+		if (size > ARENA - S.used) {
+			fputs("weidu: the index of files is full\n", stderr);
+			exit(3);
+		}
+		p = vfsArena + S.used;
+		S.used += size;
+	}
+	return memset(p, 0, size);
+}
+
+static void give(void* p, size_t size)
+{
+	if (!p) return;
+	void** list = freeList(&size);
+	*(void**) p = *list;
+	*list = p;
+}
+
+static char* takeText(const char* text, size_t len)
+{
+	char* s = take(len + 1);
+	memcpy(s, text, len);
+	return s;
+}
+
+static void giveText(char* s)
+{
+	if (s) give(s, strlen(s) + 1);
 }
 
 static unsigned char fold(unsigned char c)
@@ -80,7 +173,7 @@ static int sameFolded(const char* a, const char* b, size_t len)
 static void grow(void)
 {
 	size_t size = tableSize ? tableSize * 2 : 1 << 15;
-	Node** t = need(calloc(size, sizeof(Node*)));
+	Node** t = take(size * sizeof(Node*));
 	/* walk the old buckets back to front so that older nodes stay behind newer ones */
 	for (size_t i = 0; i < tableSize; i++) {
 		Node* n = table[i];
@@ -98,7 +191,7 @@ static void grow(void)
 			reversed = next;
 		}
 	}
-	free(table);
+	give(table, tableSize * sizeof(Node*));
 	table = t;
 	tableSize = size;
 }
@@ -106,9 +199,7 @@ static void grow(void)
 static void link_(Node* parent, Node* n, const char* name, size_t len)
 {
 	if (nodeCount * 2 >= tableSize) grow();
-	n->name = need(malloc(len + 1));
-	memcpy(n->name, name, len);
-	n->name[len] = 0;
+	n->name = takeText(name, len);
 	n->parent = parent;
 	n->next = NULL;
 	n->prev = parent->last;
@@ -136,7 +227,7 @@ static void unlink_(Node* n)
 		n->next->prev = n->prev;
 	else
 		n->parent->last = n->prev;
-	free(n->name);
+	giveText(n->name);
 	n->name = NULL;
 	nodeCount--;
 }
@@ -162,7 +253,7 @@ static Node* child(Node* dir, const char* name, size_t len, int anyCase)
 
 static Node* add(Node* dir, const char* name, size_t len, int isDir)
 {
-	Node* n = need(calloc(1, sizeof(Node)));
+	Node* n = take(sizeof(Node));
 	n->isDir = isDir;
 	link_(dir, n, name, len);
 	return n;
@@ -171,11 +262,41 @@ static Node* add(Node* dir, const char* name, size_t len, int isDir)
 static char* join(const char* a, const char* b)
 {
 	size_t la = strlen(a), lb = strlen(b);
-	char* s = need(malloc(la + lb + 2));
+	char* s = take(la + lb + 2);
 	memcpy(s, a, la);
 	s[la] = '/';
-	memcpy(s + la + 1, b, lb + 1);
+	memcpy(s + la + 1, b, lb);
 	return s;
+}
+
+static Blob* layerBlob(char* path, uint64_t offset, uint64_t size)
+{
+	Blob* b = take(sizeof(Blob));
+	b->path = path;
+	b->offset = offset;
+	b->size = size;
+	b->refs = 1;
+	return b;
+}
+
+static void release(Blob* b)
+{
+	if (!b || --b->refs) return;
+	if (b->scratch) unlink(b->path);
+	giveText(b->path);
+	give(b, sizeof(Blob));
+}
+
+static void addSource(Node* n, char* path)
+{
+	if (!n->source) n->source = take(MAX_LAYERS * sizeof(char*));
+	for (int l = 0; l < MAX_LAYERS; l++) {
+		if (n->source[l]) continue;
+		n->source[l] = path;
+		return;
+	}
+	fputs("weidu: too many layers\n", stderr);
+	exit(3);
 }
 
 static void list(Node* dir)
@@ -183,7 +304,7 @@ static void list(Node* dir)
 	if (dir->listed) return;
 	dir->listed = 1;
 	if (!tableSize) grow();
-	for (int l = 0; l < MAX_LAYERS && dir->source[l]; l++) {
+	for (int l = 0; dir->source && l < MAX_LAYERS && dir->source[l]; l++) {
 		DIR* d = opendir(dir->source[l]);
 		if (!d) {
 			fprintf(stderr, "weidu: cannot list %s: %s\n", dir->source[l], strerror(errno));
@@ -196,9 +317,10 @@ static void list(Node* dir)
 			Node* n = child(dir, e->d_name, strlen(e->d_name), 0);
 			if (n && !(n->isDir && isDir)) continue; /* the first layer wins */
 			if (!n) n = add(dir, e->d_name, strlen(e->d_name), isDir);
-			int slot = 0;
-			while (slot < MAX_LAYERS && n->source[slot]) slot++;
-			if (slot < MAX_LAYERS) n->source[slot] = join(dir->source[l], e->d_name);
+			if (isDir)
+				addSource(n, join(dir->source[l], e->d_name));
+			else
+				n->blob = layerBlob(join(dir->source[l], e->d_name), 0, VFS_ALL);
 		}
 		closedir(d);
 	}
@@ -249,11 +371,6 @@ static Node* walk(const char* path, Node** parent, const char** last, size_t* la
 	return n;
 }
 
-static void scratchPath(char* out, size_t size, uint32_t id)
-{
-	snprintf(out, size, "%s/w%u", scratchDir, (unsigned) id);
-}
-
 static void pathOf(const Node* n, char* out, size_t size)
 {
 	if (!n->parent) {
@@ -275,10 +392,14 @@ static void remember(const Node* n)
 	char path[MAX_VPATH];
 	pathOf(n, path, sizeof(path));
 	if (goneCount == goneSize) {
-		goneSize = goneSize ? goneSize * 2 : 64;
-		gone = need(realloc(gone, goneSize * sizeof(char*)));
+		size_t size = goneSize ? goneSize * 2 : 64;
+		char** grown = take(size * sizeof(char*));
+		if (gone) memcpy(grown, gone, goneCount * sizeof(char*));
+		give(gone, goneSize * sizeof(char*));
+		gone = grown;
+		goneSize = size;
 	}
-	gone[goneCount++] = need(strdup(path));
+	gone[goneCount++] = takeText(path, strlen(path));
 }
 
 int vfs_mount(const char* from, const char* at)
@@ -294,53 +415,94 @@ int vfs_mount(const char* from, const char* at)
 		n = c ? c : add(n, at, len, 1);
 		at += len;
 	}
-	if (!from) return 0;
-	for (int l = 0; l < MAX_LAYERS; l++) {
-		if (!n->source[l]) {
-			n->source[l] = need(strdup(from));
-			return 0;
-		}
-	}
-	return -1;
+	struct stat st;
+	if (from && !stat(from, &st)) addSource(n, takeText(from, strlen(from)));
+	return 0;
 }
 
-void vfs_start(const char* scratch, const char* at)
+void vfs_start(const char* temporary, const char* keep, const char* at)
 {
-	scratchDir = scratch;
+	S.temporary = temporary;
+	S.keep = keep;
 	root.isDir = 1;
+	cwd = &root;
 	if (vfs_chdir(at)) {
 		fprintf(stderr, "weidu: no folder %s\n", at);
 		exit(3);
 	}
 }
 
-static int copyUp(Node* n, int keep)
+/* Is the file one of the game's (not WeiDU's own: backups, extracted files)? */
+static int isGameFile(const Node* n)
+{
+	const Node *top = n, *second = NULL;
+	while (top->parent && top->parent->parent) {
+		second = top;
+		top = top->parent;
+	}
+	return second && !strcmp(top->name, "game") && strcmp(second->name, "weidu_external");
+}
+
+/* A new scratch file with what in still holds (none: empty). */
+static Blob* scratchBlob(const Node* n, const Blob* from)
 {
 	char to[256];
-	scratchPath(to, sizeof(to), ++scratchCount);
+	snprintf(to, sizeof(to), "%s/w%u", isGameFile(n) ? S.keep : S.temporary, (unsigned) ++S.scratchCount);
 	int out = open(to, O_WRONLY | O_CREAT | O_TRUNC, 0666);
-	if (out < 0) return -1;
-	if (keep) {
+	if (out < 0) return NULL;
+	if (from) {
 		static char buf[1 << 16];
-		int in = open(n->source[0], O_RDONLY);
-		ssize_t got = -1;
-		if (in >= 0) {
-			while ((got = read(in, buf, sizeof(buf))) > 0) {
-				if (write(out, buf, (size_t) got) != got) {
-					got = -1;
-					break;
-				}
-			}
-			close(in);
+		int in = open(from->path, O_RDONLY);
+		uint64_t left = from->size;
+		int bad = in < 0 || (from->offset && lseek(in, (off_t) from->offset, SEEK_SET) < 0);
+		while (!bad && left) {
+			ssize_t got = read(in, buf, left < sizeof(buf) ? (size_t) left : sizeof(buf));
+			if (!got) break;
+			bad = got < 0 || write(out, buf, (size_t) got) != got;
+			left -= got > 0 ? (uint64_t) got : 0;
 		}
-		if (got < 0) {
+		if (in >= 0) close(in);
+		if (bad || (left && from->size != VFS_ALL)) {
 			close(out);
-			return -1;
+			unlink(to);
+			errno = EIO;
+			return NULL;
 		}
 	}
 	close(out);
-	n->upper = scratchCount;
+	Blob* b = layerBlob(takeText(to, strlen(to)), 0, VFS_ALL);
+	b->scratch = S.scratchCount;
+	return b;
+}
+
+/* Makes the file writable: a scratch file of its own, with its content if keep. */
+static int own(Node* n, int keep)
+{
+	if (n->blob && n->blob->scratch && n->blob->refs == 1) return 0;
+	Blob* b = scratchBlob(n, keep ? n->blob : NULL);
+	if (!b) return -1;
+	release(n->blob);
+	n->blob = b;
+	n->made = 1;
 	return 0;
+}
+
+static int openBlob(const Blob* b, int flags)
+{
+	int fd = open(b->path, flags);
+	if (fd < 0) return fd;
+	if (fd >= MAX_FDS) {
+		close(fd);
+		errno = EMFILE;
+		return -1;
+	}
+	Fd* f = &S.fds[fd];
+	f->open = 1;
+	f->part = b->size != VFS_ALL;
+	f->offset = b->offset;
+	f->size = b->size;
+	f->at = 0;
+	return fd;
 }
 
 int vfs_open(const char* path, int flags, ...)
@@ -353,24 +515,86 @@ int vfs_open(const char* path, int flags, ...)
 	if (!n) {
 		if (errno != ENOENT || !(flags & O_CREAT) || !dir) return -1;
 		n = add(dir, last, len, 0);
-		if (copyUp(n, 0)) return -1;
+		if (own(n, 0)) return -1;
 	} else if ((flags & O_CREAT) && (flags & O_EXCL)) {
 		errno = EEXIST;
 		return -1;
 	} else if (n->isDir) {
-		if (writes) {
-			errno = EISDIR;
-			return -1;
-		}
-		errno = EACCES;
+		errno = writes ? EISDIR : EACCES;
 		return -1;
-	} else if ((writes || (flags & O_TRUNC)) && !n->upper && copyUp(n, !(flags & O_TRUNC))) {
+	} else if ((writes || (flags & O_TRUNC)) && own(n, !(flags & O_TRUNC))) {
 		return -1;
 	}
-	if (!n->upper) return open(n->source[0], O_RDONLY);
-	char at[256];
-	scratchPath(at, sizeof(at), n->upper);
-	return open(at, flags & ~(O_CREAT | O_EXCL));
+	return openBlob(n->blob, n->blob->scratch ? flags & ~(O_CREAT | O_EXCL) : O_RDONLY);
+}
+
+FILE* vfs_fopen(const char* path, const char* mode)
+{
+	if (strcmp(mode, "rb")) {
+		errno = EINVAL;
+		return NULL;
+	}
+	Node* n = walk(path, NULL, NULL, NULL);
+	if (!n) return NULL;
+	/* stdio reads past the end of a part: give it a file of its own */
+	if (!n->isDir && n->blob->size != VFS_ALL && own(n, 1)) return NULL;
+	int fd = vfs_open(path, O_RDONLY);
+	return fd < 0 ? NULL : fdopen(fd, "rb");
+}
+
+static Fd* partOf(int fd)
+{
+	return fd >= 0 && fd < MAX_FDS && S.fds[fd].part ? &S.fds[fd] : NULL;
+}
+
+ssize_t vfs_read(int fd, void* buf, size_t size)
+{
+	Fd* f = partOf(fd);
+	if (!f) return read(fd, buf, size);
+	if (f->at >= f->size) return 0;
+	if (size > f->size - f->at) size = (size_t) (f->size - f->at);
+	ssize_t got = pread(fd, buf, size, (off_t) (f->offset + f->at));
+	if (got > 0) f->at += (uint64_t) got;
+	return got;
+}
+
+/* what WeiDU prints goes through here: an installer may keep it back */
+__attribute__((weak)) ssize_t installerOutput(int fd, const void* buf, size_t size)
+{
+	return write(fd, buf, size);
+}
+
+ssize_t vfs_write(int fd, const void* buf, size_t size)
+{
+	return fd == 1 || fd == 2 ? installerOutput(fd, buf, size) : write(fd, buf, size);
+}
+
+off_t vfs_lseek(int fd, off_t offset, int whence)
+{
+	Fd* f = partOf(fd);
+	if (!f) return lseek(fd, offset, whence);
+	int64_t from = whence == SEEK_SET ? 0 : whence == SEEK_CUR ? (int64_t) f->at :
+								     (int64_t) f->size;
+	if (offset < -from || offset > INT64_MAX - from) {
+		errno = EINVAL;
+		return -1;
+	}
+	f->at = (uint64_t) (from + offset);
+	return (off_t) f->at;
+}
+
+int vfs_fstat(int fd, struct stat* st)
+{
+	int r = fstat(fd, st);
+	Fd* f = partOf(fd);
+	if (!r && f) st->st_size = (off_t) f->size;
+	return r;
+}
+
+int vfs_close(int fd)
+{
+	if (fd >= 0 && fd < MAX_FDS) memset(&S.fds[fd], 0, sizeof(Fd));
+	return close(fd);
 }
 
 int vfs_stat(const char* path, struct stat* st)
@@ -383,14 +607,8 @@ int vfs_stat(const char* path, struct stat* st)
 		st->st_nlink = 1;
 		return 0;
 	}
-	int r;
-	if (n->upper) {
-		char at[256];
-		scratchPath(at, sizeof(at), n->upper);
-		r = stat(at, st);
-	} else {
-		r = stat(n->source[0], st);
-	}
+	int r = stat(n->blob->path, st);
+	if (n->blob->size != VFS_ALL) st->st_size = (off_t) n->blob->size;
 	st->st_mode = S_IFREG | 0777; /* wasi has no permissions, and stat gives none */
 	return r;
 }
@@ -401,22 +619,16 @@ int vfs_access(const char* path, int mode)
 	return walk(path, NULL, NULL, NULL) ? 0 : -1;
 }
 
-static void freeNode(Node* n)
-{
-	for (int l = 0; l < MAX_LAYERS; l++) free(n->source[l]);
-	free(n);
-}
-
 static void drop(Node* n)
 {
-	if (n->upper) {
-		char at[256];
-		scratchPath(at, sizeof(at), n->upper);
-		unlink(at);
-	}
-	if (!n->isDir && n->source[0]) remember(n);
+	if (!n->isDir && !n->made) remember(n);
 	unlink_(n);
-	freeNode(n);
+	release(n->blob);
+	if (n->source) {
+		for (int l = 0; l < MAX_LAYERS; l++) giveText(n->source[l]);
+		give(n->source, MAX_LAYERS * sizeof(char*));
+	}
+	give(n, sizeof(Node));
 }
 
 int vfs_unlink(const char* path)
@@ -463,39 +675,139 @@ int vfs_mkdir(const char* path, ...)
 	return 0;
 }
 
-int vfs_rename(const char* from, const char* to)
+/* The file at path, made if there is none, now holds b (whose reference it takes). */
+static int place(const char* path, Blob* b)
 {
 	Node* dir;
 	const char* last;
 	size_t len;
+	Node* n = walk(path, &dir, &last, &len);
+	if ((!n && (errno != ENOENT || !dir)) || (n && n->isDir)) {
+		if (n) errno = EISDIR;
+		release(b);
+		return -1;
+	}
+	if (!n) n = add(dir, last, len, 0);
+	Blob* old = n->blob;
+	n->blob = b;
+	n->made = 1;
+	release(old);
+	return 0;
+}
+
+int vfs_rename(const char* from, const char* to)
+{
 	Node* n = walk(from, NULL, NULL, NULL);
 	if (!n) return -1;
 	if (n->isDir) { /* WeiDU renames files only */
 		errno = ENOSYS;
 		return -1;
 	}
-	Node* old = walk(to, &dir, &last, &len);
-	if (!old && (errno != ENOENT || !dir)) return -1;
-	if (old == n) return 0;
-	if (old && old->isDir) {
+	if (walk(to, NULL, NULL, NULL) == n) return 0;
+	n->blob->refs++;
+	if (place(to, n->blob)) return -1;
+	drop(n);
+	return 0;
+}
+
+int vfs_clone(const char* from, const char* to)
+{
+	Node* n = walk(from, NULL, NULL, NULL);
+	if (!n) return -1;
+	if (n->isDir) {
 		errno = EISDIR;
 		return -1;
 	}
-	if (!n->upper && copyUp(n, 1)) return -1;
-	uint32_t upper = n->upper;
-	n->upper = 0;
-	drop(n);
-	if (old) {
-		if (old->upper) {
-			char at[256];
-			scratchPath(at, sizeof(at), old->upper);
-			unlink(at);
-		}
-	} else {
-		old = add(dir, last, len, 0);
+	n->blob->refs++;
+	return place(to, n->blob);
+}
+
+int vfs_part(const char* from, uint64_t offset, uint64_t size, const char* path)
+{
+	Node* n = walk(from, NULL, NULL, NULL);
+	struct stat st;
+	if (!n || vfs_stat(from, &st)) return -1;
+	if (n->isDir || n->blob->scratch || offset > (uint64_t) st.st_size || size > (uint64_t) st.st_size - offset) {
+		errno = EINVAL;
+		return -1;
 	}
-	old->upper = upper;
+	const char* source = n->blob->path;
+	return place(path, layerBlob(takeText(source, strlen(source)), n->blob->offset + offset, size));
+}
+
+int vfs_take(const char* path, const char* out)
+{
+	Node* n = walk(path, NULL, NULL, NULL);
+	if (!n) return -1;
+	if (n->isDir) {
+		errno = EISDIR;
+		return -1;
+	}
+	Blob* b = n->blob;
+	if (b->scratch && b->refs == 1 && !rename(b->path, out)) {
+		b->scratch = 0; /* the file is out's now */
+		drop(n);
+		return 0;
+	}
+	struct stat st;
+	int in = openBlob(b, O_RDONLY);
+	if (in < 0) return -1;
+	int fd = vfs_fstat(in, &st) ? -1 : open(out, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+	/* its size at once: the sandbox holds it in memory and would make room again and again */
+	int bad = fd < 0 || ftruncate(fd, st.st_size);
+	static char buf[1 << 20];
+	ssize_t got = 0;
+	while (!bad && (got = vfs_read(in, buf, sizeof(buf))) > 0) bad = write(fd, buf, (size_t) got) != got;
+	vfs_close(in);
+	if (fd >= 0 && close(fd)) bad = 1;
+	if (bad || got < 0) return -1;
+	drop(n);
 	return 0;
+}
+
+static void removeAll(Node* n)
+{
+	if (n->isDir) {
+		list(n);
+		while (n->first) removeAll(n->first);
+	}
+	drop(n);
+}
+
+int vfs_remove_tree(const char* path)
+{
+	Node* n = walk(path, NULL, NULL, NULL);
+	if (!n) return errno == ENOENT ? 0 : -1;
+	for (Node* c = cwd; c; c = c->parent) {
+		if (c != n) continue;
+		errno = EBUSY;
+		return -1;
+	}
+	removeAll(n);
+	return 0;
+}
+
+typedef struct {
+	Node* folder;
+	uint8_t open[MAX_FDS];
+} Outer;
+
+void* vfs_enter(void)
+{
+	Outer* o = take(sizeof(Outer));
+	o->folder = cwd;
+	for (int i = 0; i < MAX_FDS; i++) o->open[i] = S.fds[i].open;
+	return o;
+}
+
+void vfs_leave(void* state)
+{
+	Outer* o = state;
+	for (int i = 0; i < MAX_FDS; i++) {
+		if (S.fds[i].open && !o->open[i]) vfs_close(i);
+	}
+	cwd = o->folder;
+	give(o, sizeof(Outer));
 }
 
 int vfs_chdir(const char* path)
@@ -619,11 +931,10 @@ static int changes(Node* dir, VfsEach each, void* ctx)
 		int r = 0;
 		if (n->isDir) {
 			r = changes(n, each, ctx);
-		} else if (n->upper) {
-			char at[256];
-			scratchPath(at, sizeof(at), n->upper);
+		} else if (n->made) {
+			if (n->blob->size != VFS_ALL && own(n, 1)) return -1;
 			pathOf(n, path, sizeof(path));
-			r = each(ctx, path, at);
+			r = each(ctx, path, n->blob->path);
 		}
 		if (r) return r;
 	}

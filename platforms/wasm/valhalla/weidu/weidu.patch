@@ -1,0 +1,40 @@
+WeiDU 251 for the installers (build-weidu.sh): COPY_LARGE asks for a copy that shares the content first.
+Under WeiDU's licence, GPL-2.0 (THIRD-PARTY.txt).
+
+diff -ru a/src/nix.c b/src/nix.c
+--- a/src/nix.c
++++ b/src/nix.c
+@@ -16,3 +16,8 @@
+ 
+   return copy_string(homeDir);
+ }
++
++CAMLprim value weidu_clone(value from, value to)
++{
++  return Val_false;
++}
+diff -ru a/src/util.ml b/src/util.ml
+--- a/src/util.ml
++++ b/src/util.ml
+@@ -15,6 +15,9 @@
+ open Hashtblinit
+ open Arch
+ 
++(* a copy that shares the content, where the system has such a thing: false if it does not *)
++external weidu_clone : string -> string -> bool = "weidu_clone"
++
+ type local_string_entry = {
+     lse_male : string ;
+     lse_male_sound : string ;
+@@ -478,7 +481,10 @@
+         failwith ("error loading " ^ name)
+       end ;
+       if file_exists out then my_unlink out ;
+-      begin
++      if weidu_clone (Case_ins.case_transform (Case_ins.backslash_to_slash name))
++          (Case_ins.case_transform (Case_ins.backslash_to_slash out)) then
++        log_only "%s copied to %s, %Ld bytes\n" name out size
++      else begin
+         let in_fd  = Case_ins.unix_openfile name [Unix.O_RDONLY] 0 in
+         let out_fd = Case_ins.unix_openfile out
+             [Unix.O_WRONLY ; Unix.O_CREAT] 511 in

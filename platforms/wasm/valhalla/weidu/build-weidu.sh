@@ -5,7 +5,10 @@
 
 # Builds WeiDU as a Valhalla installer's module (fork/VALHALLA.md, "WeiDU in the sandbox"):
 #
-#   build-weidu.sh WORK_DIR OUT.wasm
+#   build-weidu.sh WORK_DIR OUT.wasm [EET_OUT.wasm]
+#
+# OUT.wasm installs a mod as a layer (main.c, pack-5e-installer.sh), EET_OUT.wasm makes the EET game (eet.c,
+# pack-eet-installer.sh).
 #
 # WeiDU 251 is compiled to OCaml bytecode, and OCaml 4.14.2's bytecode interpreter, with this folder's files around it,
 # to wasm32-wasip1. OCaml values are 64 bits wide there although pointers are 32 (ocaml/m.h, ocaml/runtime.patch), so
@@ -19,14 +22,14 @@
 #   ELKHOUND      the elkhound parser generator, built from ELKHOUND_SRC (default ~/tools/weidu-src/bin/elkhound)
 #   WASI_SDK      default ~/tools/wasi-sdk (34.0)
 #   JOBS          default: the machine's processors
-#   EXTRA_OBJECTS linked in as well (tests: another installerCommand than main.c's, which refuses every command)
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=platforms/wasm/valhalla/weidu/sources.sh
 . "$HERE/sources.sh"
-usage="usage: build-weidu.sh WORK_DIR OUT.wasm"
+usage="usage: build-weidu.sh WORK_DIR OUT.wasm [EET_OUT.wasm]"
 WORK="${1:?$usage}"
 OUT="$(realpath -m "${2:?$usage}")"
+EET_OUT="${3:+$(realpath -m "$3")}"
 OCAML_BIN="${OCAML_BIN:-$HOME/tools/ocaml-unsafe/bin}"
 ELKHOUND="${ELKHOUND:-$HOME/tools/weidu-src/bin/elkhound}"
 WASI_SDK="${WASI_SDK:-$HOME/tools/wasi-sdk}"
@@ -40,6 +43,7 @@ rm -rf "$WORK"
 mkdir -p "$WORK"/{weidu,ocaml,gen,obj}
 WORK="$(cd "$WORK" && pwd)"
 exportSource weidu "$WORK/weidu"
+patch -s -p1 -d "$WORK/weidu" < "$HERE/weidu.patch"
 exportSource ocaml "$WORK/ocaml" runtime otherlibs/unix otherlibs/str
 
 echo "WeiDU to bytecode"
@@ -72,7 +76,9 @@ RUNTIME="interp misc stacks fix_code startup_aux startup_byt freelist major_gc m
 UNIX="access channels chdir close closedir cst2constr errmsg exit ftruncate getcwd gettimeofday gmtime lseek mkdir
 	open opendir read readdir rename rewinddir rmdir sleep stat time unixsupport unlink write"
 ZLIB="zlib adler32 inflate uncompr inftrees zutil inffast crc32 compress deflate trees"
-PORT="vfs main derived nix_wasm unix_extra"
+PORT="vfs nix_wasm unix_extra"
+LAYER="main derived"
+EET="eet runs commands unzip sha256 convert"
 FLAGS=(--target=wasm32-wasip1 -O3 -fno-strict-aliasing -fwrapv -fwrapv-pointer
 	-mllvm -wasm-enable-sjlj -mllvm -wasm-use-legacy-eh=false -D_WASI_EMULATED_SIGNAL
 	-DCAMLDLLIMPORT= -Werror=implicit-function-declaration
@@ -91,7 +97,7 @@ compile() { # NAME SOURCE [flags...]
 sources=("$RT"/*.c)
 for f in $RUNTIME; do
 	files=()
-	case "$f" in sys | unix) files=(-include "$HERE/vfs.h") ;; esac
+	case "$f" in sys | unix | io) files=(-include "$HERE/vfs.h") ;; esac
 	compile "rt_$f" "$RT/$f.c" -DCAML_NAME_SPACE "${OLD[@]}" "${files[@]}"
 done
 for f in $UNIX; do
@@ -106,13 +112,30 @@ for f in $PORT; do
 	compile "port_$f" "$HERE/$f.c" -Wall -Wextra -Werror
 	sources+=("$HERE/$f.c")
 done
+shared=("${objects[@]}")
+objects=()
+for f in $LAYER; do compile "layer_$f" "$HERE/$f.c" -Wall -Wextra -Werror; done
+layer=("${objects[@]}")
+objects=()
+for f in $EET; do
+	case "$f" in
+		convert) compile eet_convert "$HERE/../converter/convert.c" -Wall -Wextra -Werror -DEET_INSTALLER -include "$HERE/vfs.h" ;;
+		*) compile "eet_$f" "$HERE/$f.c" -Wall -Wextra -Werror ;;
+	esac
+done
+eet=("${objects[@]}")
+objects=("${shared[@]}")
 sources+=("$WORK/ocaml/otherlibs/str/strstubs.c" "$WORK/weidu/src/xdiff.c" "$WORK/weidu/zlib/zlib.c")
 python3 -I "$HERE/make-prims.py" "$WORK/gen/weidu_bc.c" "$RT" "$WORK/gen" "${sources[@]}" > "$WORK/prims.log"
 compile prims "$WORK/gen/prims.c" "${OLD[@]}"
 compile code "$WORK/gen/code.c" "${OLD[@]}"
 xargs -P "$JOBS" -d '\n' -n 1 sh -c < "$commands"
-# 16 MiB of stack: WeiDU's parsers recurse deeply (Valhalla's converters may have as much)
-"$WASI_SDK/bin/clang" --target=wasm32-wasip1 -o "$OUT" "${objects[@]}" ${EXTRA_OBJECTS:-} -lsetjmp -lwasi-emulated-signal \
-	-Wl,-z,stack-size=16777216 -Wl,--stack-first
-"$WASI_SDK/bin/llvm-strip" "$OUT"
-ls -l "$OUT"
+link() { # OUT.wasm OBJECTS...
+	# 16 MiB of stack: WeiDU's parsers recurse deeply (Valhalla's converters may have as much)
+	"$WASI_SDK/bin/clang" --target=wasm32-wasip1 -o "$1" "${objects[@]}" "${@:2}" -lsetjmp -lwasi-emulated-signal \
+		-Wl,-z,stack-size=16777216 -Wl,--stack-first
+	"$WASI_SDK/bin/llvm-strip" "$1"
+	ls -l "$1"
+}
+link "$OUT" "${layer[@]}"
+[ -z "$EET_OUT" ] || link "$EET_OUT" "${eet[@]}"
