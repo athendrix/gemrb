@@ -7939,7 +7939,7 @@ void Actor::ResolveAttack(Actor* target, const WeaponInfo& wi, int tohit, int Da
 	}
 
 	const GameControl* gc = core->GetGameControl();
-	if (core->HasFeedback(FT_TOHIT) && !gc->InDialog()) {
+	if (DisplayMessage::WantsAttackRolls() && !gc->InDialog()) {
 		// log the roll
 		String leftRight;
 		String hitMiss;
@@ -7961,7 +7961,7 @@ void Actor::ResolveAttack(Actor* target, const WeaponInfo& wi, int tohit, int Da
 		} else {
 			rollLog = fmt::format(u"{} {} {} {} = {} : {}", leftRight, roll, (rollMod >= 0) ? u"+" : u"-", std::abs(rollMod), roll + rollMod, hitMiss);
 		}
-		displaymsg->DisplayStringName(std::move(rollLog), GUIColors::WHITE, this);
+		displaymsg->DisplayAttackRoll(rollLog, this);
 	}
 
 	int critMissThreshold = 1;

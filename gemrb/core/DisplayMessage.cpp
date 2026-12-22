@@ -8,6 +8,7 @@
 
 #include "Interface.h"
 #include "PresentationEvents.h"
+#include "Rules5e.h"
 #include "StringMgr.h"
 #include "TableMgr.h"
 
@@ -138,12 +139,12 @@ DisplayMessage::DisplayMessage()
 }
 
 // the session server's event queue sees every message window line (fork/VALHALLA.md)
-static void ReportText(const String& markup, const Color& color, const Scriptable* speaker)
+static void ReportText(const String& markup, const Color& color, const Scriptable* speaker, PresentationEventType type = PresentationEventType::Text)
 {
 	PresentationSink* sink = GetPresentationSink();
 	if (!sink) return;
 	PresentationEvent event;
-	event.type = PresentationEventType::Text;
+	event.type = type;
 	event.text = markup;
 	event.color = color;
 	event.speaker = speaker ? speaker->GetGlobalID() : 0;
@@ -376,6 +377,22 @@ void DisplayMessage::DisplayStringName(String text, const Color& color, const Sc
 	} else {
 		DisplayMarkupString(fmt::format(DisplayFormatName, speaker_color.Packed(), name, color.Packed(), text));
 	}
+}
+
+bool DisplayMessage::WantsAttackRolls()
+{
+	return core->HasFeedback(FT_TOHIT) || (GetPresentationSink() && FifthEditionRules::Active().loaded);
+}
+
+void DisplayMessage::DisplayAttackRoll(const String& text, const Scriptable* speaker) const
+{
+	if (!GetPresentationSink() || !FifthEditionRules::Active().loaded) {
+		if (core->HasFeedback(FT_TOHIT)) DisplayStringName(text, GUIColors::WHITE, speaker);
+		return;
+	}
+	String name;
+	const Color speakerColor = GetSpeakerColor(name, speaker);
+	ReportText(fmt::format(DisplayFormatName, speakerColor.Packed(), name, GetColor(GUIColors::WHITE).Packed(), text), Color(), nullptr, PresentationEventType::AttackRoll);
 }
 
 void DisplayMessage::DisplayStringName(ieStrRef stridx, GUIColors color, const Scriptable* speaker, STRING_FLAGS flags) const

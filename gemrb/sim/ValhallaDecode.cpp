@@ -308,6 +308,7 @@ namespace Valhalla {
 					break;
 				}
 			case EventType::Text:
+			case EventType::AttackRoll:
 				if (!r.U32(event.color) || !r.U32(event.speaker) || !r.Text(event.text)) return false;
 				break;
 			case EventType::OverheadText:

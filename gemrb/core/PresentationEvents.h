@@ -34,7 +34,8 @@ enum class PresentationEventType : uint8_t {
 	DialogOpen = 5, // a dialogue started (resource, speaker, target)
 	DialogState = 6, // the dialogue shows a state: its text and the player's choices
 	DialogClose = 7, // the dialogue ended
-	TextScreen = 8 // the GUI's text screen (chapter, dream) starts (resource, chapter)
+	TextScreen = 8, // the GUI's text screen (chapter, dream) starts (resource, chapter)
+	AttackRoll = 9 // as Text: an attack roll (5e), which each player's own options show or hide
 };
 
 struct PresentationEvent {

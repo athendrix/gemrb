@@ -247,10 +247,10 @@ namespace Combat5e {
 			const bool critical = roll == 20;
 			const bool hit = critical || (roll != 1 && roll + bonus >= armorClass);
 
-			if (core->HasFeedback(FT_TOHIT)) {
-				String msg = fmt::format(u"Spell attack {} (d20 {} + {}) vs. AC {}: {}", roll + bonus, roll, bonus, armorClass,
-							 critical ? u"critical hit" : (hit ? u"hit" : u"miss"));
-				displaymsg->DisplayStringName(std::move(msg), GUIColors::WHITE, &caster);
+			if (DisplayMessage::WantsAttackRolls()) {
+				const String msg = fmt::format(u"Spell attack {} (d20 {} + {}) vs. AC {}: {}", roll + bonus, roll, bonus, armorClass,
+							       critical ? u"critical hit" : (hit ? u"hit" : u"miss"));
+				displaymsg->DisplayAttackRoll(msg, &caster);
 			}
 			if (!hit) continue;
 			anyHit = true;

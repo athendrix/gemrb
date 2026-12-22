@@ -843,6 +843,11 @@ void ClientPresenter::PresentEvents(const std::vector<Valhalla::EventData>& even
 			case EventType::Text:
 				if (displaymsg && !event.text.empty()) displaymsg->DisplayMarkupString(StringFromUtf8(event.text.c_str()));
 				break;
+			case EventType::AttackRoll:
+				if (displaymsg && core->HasFeedback(FT_TOHIT) && !event.text.empty()) {
+					displaymsg->DisplayMarkupString(StringFromUtf8(event.text.c_str()));
+				}
+				break;
 			case EventType::OverheadText:
 				if (Actor* actor = Mirror(event.speaker)) {
 					actor->overHead.SetText(StringFromUtf8(event.text.c_str()), true, true, Unpack(event.color));

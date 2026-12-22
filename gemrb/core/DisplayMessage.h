@@ -115,6 +115,11 @@ public:
 	void DisplayConstantStringNameValue(HCStrings stridx, GUIColors color, const Scriptable* speaker, int value) const;
 	/** displays actor name - action : parameter */
 	void DisplayConstantStringNameString(HCStrings stridx, GUIColors color, HCStrings stridx2, const Scriptable* actor) const;
+	/** Whether attack rolls are to be displayed: this player's option, or a 5e session, whose
+	 * players each have their own (PresentationEventType::AttackRoll). */
+	static bool WantsAttackRolls();
+	/** displays an attack roll in the textarea, starting with speaker's name (if WantsAttackRolls) */
+	void DisplayAttackRoll(const String& text, const Scriptable* speaker) const;
 	/** displays a string in the textarea */
 	void DisplayString(const String& text) const;
 	void DisplayString(ieStrRef stridx, GUIColors color, STRING_FLAGS flags) const;

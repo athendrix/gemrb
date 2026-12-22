@@ -461,7 +461,7 @@ TEST_F(Bg5eRealDataTest, AttackRollsAreAgainstTheArmorClass)
 		std::vector<std::string> lines;
 		void Emit(const PresentationEvent& event) override
 		{
-			if (event.type == PresentationEventType::Text) lines.push_back(MBStringFromString(event.text));
+			if (event.type == PresentationEventType::AttackRoll) lines.push_back(MBStringFromString(event.text));
 		}
 	} texts;
 	Actor* attacker = game->FindPC(1);
@@ -472,7 +472,7 @@ TEST_F(Bg5eRealDataTest, AttackRollsAreAgainstTheArmorClass)
 
 	PresentationSink* before = GetPresentationSink();
 	SetPresentationSink(&texts);
-	core->SetFeedbackLevel(1); // FT_TOHIT
+	core->SetFeedbackLevel(0); // a session reports them whatever its own options are
 	// the save starts in a conversation, which keeps rolls out of the log
 	GameControl* control = core->GetGameControl();
 	ASSERT_NE(control, nullptr);

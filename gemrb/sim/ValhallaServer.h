@@ -144,6 +144,7 @@ namespace Valhalla {
 		DialogState = 6,
 		DialogClose = 7,
 		TextScreen = 8,
+		AttackRoll = 9, // as Text, shown if the player's options say so ("Effect Text Level")
 		// from the server
 		AreaChange = 16, // this seat's camera area changed
 		CommandRejected = 17, // input of this seat was refused

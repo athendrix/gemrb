@@ -479,6 +479,7 @@ points are only cosmetic; a click's map point is the same on any client).
 | 4 overhead text | `Scriptable::overHeadText` on the presentation actor/door/container with that ID (or at the point) |
 | 5 dialogue open, 6 state, 7 close | a client-side dialogue view: the message window shows the state's text and the choices; picking one sends `DialogChoose(serial, index)`; close restores the windows (details below) |
 | 8 text screen | the GUI's own text screen (chapter text, Done); closing it sends `DismissTextScreen` with the serial (§8a) |
+| 9 attack roll | the message window, if the player's options show attack rolls (Options, Feedback) |
 | 16 area change | load the new camera area (§6) |
 | 17 command rejected | log; the message window in debug builds |
 | 38 permissions | the mirror's seat permissions (§10b); refreshes the Party control and Permissions windows |

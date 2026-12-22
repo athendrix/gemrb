@@ -118,6 +118,7 @@ namespace Valhalla {
 					w.Text(event.resource, 32, true);
 					break;
 				case PresentationEventType::Text:
+				case PresentationEventType::AttackRoll:
 					w.U32(PackColor(event.color));
 					w.U32(event.speaker);
 					w.Text(ToUTF8(event.text), Budget(w.Size(), 2));
@@ -394,6 +395,10 @@ namespace Valhalla {
 		GameControl* gc = core->GetGameControl();
 		if (gc && gc->dialoghandler) gc->dialoghandler->SetChoiceSerial(0);
 		core->GetDictionary().Set("DialogChoose", -3);
+		// attack rolls go to the players as an event of their own (5e), for each one's options to show or hide
+		const int feedback = core->GetDictionary().Get("Effect Text Level", 0) & ~FT_TOHIT;
+		core->GetDictionary().Set("Effect Text Level", feedback);
+		core->SetFeedbackLevel(feedback);
 
 		game = nullptr;
 		if (config.demoParty) {
