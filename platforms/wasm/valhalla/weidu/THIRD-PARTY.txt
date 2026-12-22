@@ -7,8 +7,8 @@ version 2 or later; the mod's writing under CC-BY-4.0 (src/bg5e/LICENSE). The so
   part                                 where                    licence (SPDX)
   the installer's code                 install.wasm             GPL-2.0-or-later
   the 5e mod                           mod/bg5e, derived.txt    GPL-2.0-or-later AND CC-BY-4.0
-  WeiDU 251                            install.wasm             GPL-2.0-only (it ships version 2 and says only "the
-                                                                GNU General Public License"; taken as version 2)
+  WeiDU 251                            install.wasm             GPL-2.0-only (the text it ships; it names no version
+                                                                itself, so by section 9 any version may be used)
     its xdiff (libxdiff)                                        LGPL-2.1-or-later
     its batteries-lite                                          LGPL-2.1-or-later with OCaml's linking exception
     its fcase (Keith Bauer)                                     MIT (below)
@@ -24,8 +24,8 @@ version 2 or later; the mod's writing under CC-BY-4.0 (src/bg5e/LICENSE). The so
     (K4thos and the EET project)       EET_functions.tph        License version 3")
 
 EET_functions.tph is a WeiDU script that the mod's component 130 (Xan in Shadows of Amn and Throne of Bhaal) includes:
-the mod together with it is used under the GPL's version 3, which the mod's "or later" allows. WeiDU only interprets
-the scripts; it is not combined with them into one program.
+the mod together with it is used under the GPL's version 3, which the mod's "or later" allows. So does WeiDU, which
+names no version of the GPL (its section 9); besides, WeiDU only interprets the scripts.
 
 
 ================================================================================
