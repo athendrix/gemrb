@@ -1,0 +1,78 @@
+What the 5e layer's installer holds, and under which licence
+
+The installer runs WeiDU and the 5e mod on the player's own game. It holds none of the game's files. Its own code
+(src/gemrb/platforms/wasm/valhalla/weidu) and the mod's code are under the GNU General Public License,
+version 2 or later; the mod's writing under CC-BY-4.0 (src/bg5e/LICENSE). The source of everything is in src/. The texts of the licences are in LICENSES/.
+
+  part                                 where                    licence (SPDX)
+  the installer's code                 install.wasm             GPL-2.0-or-later
+  the 5e mod                           mod/bg5e, derived.txt    GPL-2.0-or-later AND CC-BY-4.0
+  WeiDU 251                            install.wasm             GPL-2.0-only (it ships version 2 and says only "the
+                                                                GNU General Public License"; taken as version 2)
+    its xdiff (libxdiff)                                        LGPL-2.1-or-later
+    its batteries-lite                                          LGPL-2.1-or-later with OCaml's linking exception
+    its fcase (Keith Bauer)                                     MIT (below)
+    its zlib 1.2.3                                              Zlib
+    its parser runtime (elkhound)                               BSD-3-Clause
+  OCaml 4.14.2's bytecode runtime,     install.wasm             LGPL-2.1-only with OCaml's linking exception (below)
+    standard, unix and str libraries,                           (changed: ocaml/runtime.patch, m.h, s.h)
+    WeiDU's copy of its Hashtbl
+  wasi-libc (wasi-sdk 34.0; with       install.wasm             Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT
+    parts of musl libc)                                         (musl: MIT)
+  compiler-rt (LLVM, wasi-sdk 34.0)    install.wasm             Apache-2.0 WITH LLVM-exception
+  EET 15.0's functions for mods        mod/EET/other/           GPL-3.0-only (its readme: "the GNU General Public
+    (K4thos and the EET project)       EET_functions.tph        License version 3")
+
+EET_functions.tph is a WeiDU script that the mod's component 130 (Xan in Shadows of Amn and Throne of Bhaal) includes:
+the mod together with it is used under the GPL's version 3, which the mod's "or later" allows. WeiDU only interprets
+the scripts; it is not combined with them into one program.
+
+
+================================================================================
+fcase (WeiDU's fcase/fcase.c)
+================================================================================
+
+  Copyright (c) 2009 Keith Bauer
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in
+  all copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+  THE SOFTWARE.
+
+
+================================================================================
+OCaml (LICENSE, its first part; the rest is the LGPL-2.1, LICENSES/LGPL-2.1-only.txt)
+================================================================================
+
+  In the following, "the OCaml Core System" refers to all files marked
+  "Copyright INRIA" in this distribution.
+
+  The OCaml Core System is distributed under the terms of the
+  GNU Lesser General Public License (LGPL) version 2.1 (included below).
+
+  As a special exception to the GNU Lesser General Public License, you
+  may link, statically or dynamically, a "work that uses the OCaml Core
+  System" with a publicly distributed version of the OCaml Core System
+  to produce an executable file containing portions of the OCaml Core
+  System, and distribute that executable file under terms of your
+  choice, without any of the additional requirements listed in clause 6
+  of the GNU Lesser General Public License.  By "a publicly distributed
+  version of the OCaml Core System", we mean either the unmodified OCaml
+  Core System as distributed by INRIA, or a modified version of the
+  OCaml Core System that is distributed under the conditions defined in
+  clause 2 of the GNU Lesser General Public License.  This exception
+  does not however invalidate any other reasons why the executable file
+  might be covered by the GNU Lesser General Public License.

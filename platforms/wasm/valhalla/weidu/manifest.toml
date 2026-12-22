@@ -1,0 +1,33 @@
+# The 5e layer's installer (pack-5e-installer.sh, fork/VALHALLA.md "WeiDU in the sandbox"; Valhalla docs/SPEC.md §31.9):
+# `valhalla install` runs WeiDU and the 5e mod on the EET game it is given (--parent), read at /parent.
+[rom]
+id = "org.gemrb.eet.bg5e.installer"
+name = "5e for Baldur's Gate EET (GemRB co-op, installer)"
+version = "0.1.0"
+abi = "0.1"
+# this folder's code and the mod: GPL-2.0-or-later, its writing CC-BY-4.0; WeiDU, OCaml's runtime and the libraries
+# linked in, and EET's functions for mods: THIRD-PARTY.txt
+license = "GPL-2.0-or-later AND CC-BY-4.0 AND GPL-2.0-only AND GPL-3.0-only AND LGPL-2.1-only AND LGPL-2.1-or-later AND BSD-3-Clause AND MIT AND Zlib AND Apache-2.0 WITH LLVM-exception"
+author = "Contributors to the GemRB project"
+description = "Adds the 5e rules and Xan to your Baldur's Gate saga (EET) for GemRB. Takes about two minutes."
+
+[rune]
+role = "installer"
+
+[converter]
+entry = "install.wasm"
+accepts = ["folder"]
+# WeiDU needs about 260 MB, the layer is about 45 MB
+memory_mb = 1024
+budget_s = 1800
+max_output_mb = 512
+
+[installer]
+output = "dlc"
+reads_parent = true
+
+# the game comes from --parent; WeiDU's checks (the values each patch expects) and derived.txt's checksums refuse
+# another one than the mod was generated from
+[[installer.releases]]
+id = "eet-15.0"
+label = "Baldur's Gate EET 15.0 (BG:EE with Siege of Dragonspear and BG2:EE, made for GemRB)"

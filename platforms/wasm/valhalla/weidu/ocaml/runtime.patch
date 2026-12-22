@@ -1,0 +1,356 @@
+OCaml 4.14.2's bytecode runtime for wasm32-wasip1 with 64-bit OCaml values (build-weidu.sh).
+Under OCaml's licence, LGPL-2.1 with its linking exception (THIRD-PARTY.txt).
+
+diff -ru a/runtime/backtrace_byt.c b/runtime/backtrace_byt.c
+--- a/runtime/backtrace_byt.c
++++ b/runtime/backtrace_byt.c
+@@ -302,7 +302,7 @@
+     code_t *p;
+     if (Is_long(*spv)) continue;
+     p = (code_t*) spv;
+-    if(&Trap_pc(*trsp) == p) {
++    if((void *)*trsp == (void *)p) {
+       *trsp = *trsp + Long_val(Trap_link_offset(*trsp));
+       continue;
+     }
+diff -ru a/runtime/caml/config.h b/runtime/caml/config.h
+--- a/runtime/caml/config.h
++++ b/runtime/caml/config.h
+@@ -134,7 +134,12 @@
+ typedef unsigned char uint8_t;
+ #endif
+ 
+-#if SIZEOF_PTR == SIZEOF_LONG
++#ifdef ARCH_WIDE_VALUES
++/* 64-bit OCaml values on a machine with 32-bit pointers */
++typedef int64_t intnat;
++typedef uint64_t uintnat;
++#define ARCH_INTNAT_PRINTF_FORMAT "ll"
++#elif SIZEOF_PTR == SIZEOF_LONG
+ /* Standard models: ILP32 or I32LP64 */
+ typedef long intnat;
+ typedef unsigned long uintnat;
+@@ -176,8 +181,10 @@
+ 
+ #if defined(__GNUC__) && __GNUC__ >= 2 && !defined(DEBUG) \
+     && !defined (SHRINKED_GNUC)
++#ifndef __wasm__ /* no computed goto there */
+ #define THREADED_CODE
+ #endif
++#endif
+ 
+ 
+ /* Memory model parameters */
+@@ -196,7 +203,7 @@
+ #define Stack_threshold (256 * sizeof(value))
+ 
+ /* Default maximum size of the stack (words). */
+-#define Max_stack_def (1024 * 1024)
++#define Max_stack_def (16 * 1024 * 1024)
+ 
+ 
+ /* Maximum size of a block allocated in the young generation (words). */
+diff -ru a/runtime/caml/mlvalues.h b/runtime/caml/mlvalues.h
+--- a/runtime/caml/mlvalues.h
++++ b/runtime/caml/mlvalues.h
+@@ -188,7 +188,7 @@
+ #define Tag_hp(hp) (((unsigned char *) (hp)) [sizeof(value)-1])
+                                                  /* Also an l-value. */
+ #else
+-#define Tag_val(val) (((unsigned char *) (val)) [-sizeof(value)])
++#define Tag_val(val) (((unsigned char *) (val)) [-(int)sizeof(value)])
+                                                  /* Also an l-value. */
+ #define Tag_hp(hp) (((unsigned char *) (hp)) [0])
+                                                  /* Also an l-value. */
+@@ -242,7 +242,13 @@
+ 
+ /* Special case of tuples of fields: closures */
+ #define Closure_tag 247
++#ifdef ARCH_WIDE_VALUES
++#define Code_val(val) ((code_t) (((value *) (val)) [0]))
++#define Set_code_val(val, code) (((value *) (val)) [0] = (value) (code))
++#else
+ #define Code_val(val) (((code_t *) (val)) [0])     /* Also an l-value. */
++#define Set_code_val(val, code) (Code_val(val) = (code))
++#endif
+ #define Closinfo_val(val) Field((val), 1)          /* Arity and start env */
+ /* In the closure info field, the top 8 bits are the arity (signed).
+    The low bit is set to one, to look like an integer.
+diff -ru a/runtime/caml/stacks.h b/runtime/caml/stacks.h
+--- a/runtime/caml/stacks.h
++++ b/runtime/caml/stacks.h
+@@ -32,7 +32,14 @@
+ #define caml_trapsp (Caml_state_field(trapsp))
+ #define caml_trap_barrier (Caml_state_field(trap_barrier))
+ 
++#ifdef ARCH_WIDE_VALUES
++/* a whole value slot, so that no half of it is left unset */
++#define Trap_pc(tp) ((code_t)(((value *)(tp))[0]))
++#define Set_trap_pc(tp, pc) (((value *)(tp))[0] = (value)(pc))
++#else
+ #define Trap_pc(tp) (((code_t *)(tp))[0])
++#define Set_trap_pc(tp, pc) (Trap_pc(tp) = (pc))
++#endif
+ #define Trap_link_offset(tp) (((value *)(tp))[1])
+ 
+ void caml_init_stack (uintnat init_max_size);
+diff -ru a/runtime/freelist.c b/runtime/freelist.c
+--- a/runtime/freelist.c
++++ b/runtime/freelist.c
+@@ -84,7 +84,15 @@
+ 
+ #define Nf_head (Val_bp (&(nf_sentinel.first_field)))
+ 
++#ifdef ARCH_WIDE_VALUES
++static value nf_prev;  /* Current allocation pointer. */
++__attribute__((constructor)) static void init_nf_prev(void)
++{
++  nf_prev = Nf_head;
++}
++#else
+ static value nf_prev = Nf_head;  /* Current allocation pointer. */
++#endif
+ static value nf_last = Val_NULL; /* Last block in the list.  Only valid
+                                     just after [nf_allocate] returns NULL. */
+ 
+diff -ru a/runtime/interp.c b/runtime/interp.c
+--- a/runtime/interp.c
++++ b/runtime/interp.c
+@@ -211,8 +211,39 @@
+ 
+ /* The interpreter itself */
+ 
++static value interp_loop(code_t prog, asize_t prog_size, int raising,
++                         intnat initial_sp_offset,
++                         struct longjmp_buffer * initial_external_raise);
++
++/* The setjmp is kept out of the function with the interpreter's loop: on wasm a function that calls setjmp has every
++   call in it wrapped, and its registers live in memory. An exception raised by C code re-enters the loop at the trap. */
+ value caml_interprete(code_t prog, asize_t prog_size)
+ {
++  struct longjmp_buffer * initial_external_raise;
++  volatile intnat initial_sp_offset;
++  struct caml__roots_block * volatile initial_local_roots;
++  struct longjmp_buffer raise_buf;
++  volatile int raising = 0;
++
++  if (prog == NULL) return Val_unit;
++  initial_local_roots = Caml_state->local_roots;
++  initial_sp_offset =
++    (char *) Caml_state->stack_high - (char *) Caml_state->extern_sp;
++  initial_external_raise = Caml_state->external_raise;
++  caml_callback_depth++;
++  if (sigsetjmp(raise_buf.buf, 0)) {
++    Caml_state->local_roots = initial_local_roots;
++    raising = 1;
++  }
++  Caml_state->external_raise = &raise_buf;
++  return interp_loop(prog, prog_size, raising, initial_sp_offset,
++                     initial_external_raise);
++}
++
++static value interp_loop(code_t prog, asize_t prog_size, int raising,
++                         intnat initial_sp_offset,
++                         struct longjmp_buffer * initial_external_raise)
++{
+ #ifdef PC_REG
+   register code_t pc PC_REG;
+   register value * sp SP_REG;
+@@ -231,12 +262,6 @@
+ #endif
+   value env;
+   intnat extra_args;
+-  struct longjmp_buffer * initial_external_raise;
+-  intnat initial_sp_offset;
+-  /* volatile ensures that initial_local_roots
+-     will keep correct value across longjmp */
+-  struct caml__roots_block * volatile initial_local_roots;
+-  struct longjmp_buffer raise_buf;
+ #ifndef THREADED_CODE
+   opcode_t curr_instr;
+ #endif
+@@ -257,14 +282,8 @@
+ #if defined(THREADED_CODE) && defined(ARCH_SIXTYFOUR) && !defined(ARCH_CODE32)
+   jumptbl_base = Jumptbl_base;
+ #endif
+-  initial_local_roots = Caml_state->local_roots;
+-  initial_sp_offset =
+-    (char *) Caml_state->stack_high - (char *) Caml_state->extern_sp;
+-  initial_external_raise = Caml_state->external_raise;
+-  caml_callback_depth++;
+-
+-  if (sigsetjmp(raise_buf.buf, 0)) {
+-    Caml_state->local_roots = initial_local_roots;
++  if (raising) {
++    extra_args = 0; env = Val_unit; pc = NULL;
+     sp = Caml_state->extern_sp;
+     accu = Caml_state->exn_bucket;
+ 
+@@ -277,7 +296,6 @@
+     }
+     goto raise_notrace;
+   }
+-  Caml_state->external_raise = &raise_buf;
+ 
+   sp = Caml_state->extern_sp;
+   pc = prog;
+@@ -537,7 +555,7 @@
+         Alloc_small(accu, num_args + 3, Closure_tag);
+         Field(accu, 2) = env;
+         for (i = 0; i < num_args; i++) Field(accu, i + 3) = sp[i];
+-        Code_val(accu) = pc - 3; /* Point to the preceding RESTART instr. */
++        Set_code_val(accu, pc - 3); /* Point to the preceding RESTART instr. */
+         Closinfo_val(accu) = Make_closinfo(0, 2);
+         sp += num_args;
+         pc = (code_t)(sp[0]);
+@@ -565,7 +583,7 @@
+       }
+       /* The code pointer is not in the heap, so no need to go through
+          caml_initialize. */
+-      Code_val(accu) = pc + *pc;
++      Set_code_val(accu, pc + *pc);
+       Closinfo_val(accu) = Make_closinfo(0, 2);
+       pc++;
+       sp += nvars;
+@@ -846,7 +864,7 @@
+ 
+     Instruct(PUSHTRAP):
+       sp -= 4;
+-      Trap_pc(sp) = pc + *pc;
++      Set_trap_pc(sp, pc + *pc);
+       Trap_link_offset(sp) = Val_long(Caml_state->trapsp - sp);
+       sp[2] = env;
+       sp[3] = Val_long(extra_args);
+diff -ru a/runtime/meta.c b/runtime/meta.c
+--- a/runtime/meta.c
++++ b/runtime/meta.c
+@@ -125,7 +125,7 @@
+   caml_debugger(CODE_LOADED, Val_long(fragnum));
+ 
+   clos = caml_alloc_small (2, Closure_tag);
+-  Code_val(clos) = (code_t) prog;
++  Set_code_val(clos, (code_t) prog);
+   Closinfo_val(clos) = Make_closinfo(0, 2);
+   bytecode = caml_alloc_small (2, Abstract_tag);
+   Bytecode_val(bytecode)->prog = prog;
+diff -ru a/runtime/parsing.c b/runtime/parsing.c
+--- a/runtime/parsing.c
++++ b/runtime/parsing.c
+@@ -26,23 +26,26 @@
+ 
+ #define ERRCODE 256
+ 
++/* a string field of an OCaml block: one value wide, whatever a pointer is */
++typedef char * Table __attribute__((aligned(sizeof(value))));
++
+ struct parser_tables {    /* Mirrors parse_tables in ../stdlib/parsing.mli */
+   value actions;
+   value transl_const;
+   value transl_block;
+-  char * lhs;
+-  char * len;
+-  char * defred;
+-  char * dgoto;
+-  char * sindex;
+-  char * rindex;
+-  char * gindex;
++  Table lhs;
++  Table len;
++  Table defred;
++  Table dgoto;
++  Table sindex;
++  Table rindex;
++  Table gindex;
+   value tablesize;
+-  char * table;
+-  char * check;
++  Table table;
++  Table check;
+   value error_function;
+-  char * names_const;
+-  char * names_block;
++  Table names_const;
++  Table names_block;
+ };
+ 
+ struct parser_env {       /* Mirrors parser_env in ../stdlib/parsing.ml */
+diff -ru a/runtime/sys.c b/runtime/sys.c
+--- a/runtime/sys.c
++++ b/runtime/sys.c
+@@ -28,7 +28,7 @@
+ #include <sys/stat.h>
+ #ifdef _WIN32
+ #include <direct.h> /* for _wchdir and _wgetcwd */
+-#else
++#elif !defined(__wasi__)
+ #include <sys/wait.h>
+ #endif
+ #include "caml/config.h"
+@@ -167,6 +167,9 @@
+     retcode = 70; /* EX_SOFTWARE; see sysexits.h */
+   }
+ #endif
++#ifdef __wasm__
++  { extern void installerExit(int status); installerExit(retcode); }
++#endif
+   exit(retcode);
+ }
+ 
+@@ -497,9 +500,15 @@
+   CAMLreturn (Val_int(retcode));
+ }
+ #else
++/* no programs in the sandbox: the installer does what it knows and refuses the rest */
++extern int installerCommand(const char* command);
+ CAMLprim value caml_sys_system_command(value command)
+ {
+-  caml_invalid_argument("Sys.command not implemented");
++  if (! caml_string_is_c_safe (command)) {
++    errno = EINVAL;
++    caml_sys_error(command);
++  }
++  return Val_int(installerCommand(String_val(command)));
+ }
+ #endif
+ 
+@@ -592,7 +601,7 @@
+ #endif
+ #ifdef HAS_UNISTD
+     if (n < 16) data[n++] = getpid();
+-    if (n < 16) data[n++] = getppid();
++    if (n < 16) data[n++] = 1;
+ #endif
+     return n;
+   }
+diff -ru a/runtime/unix.c b/runtime/unix.c
+--- a/runtime/unix.c
++++ b/runtime/unix.c
+@@ -413,6 +413,8 @@
+     return getenv(var);
+   else
+     return NULL;
++#elif defined(__wasi__)
++  return getenv(var);
+ #else
+   if (geteuid () == getuid () && getegid () == getgid ())
+     return getenv(var);
+diff -ru a/runtime/weak.c b/runtime/weak.c
+--- a/runtime/weak.c
++++ b/runtime/weak.c
+@@ -32,7 +32,16 @@
+ value caml_ephe_list_head = 0;
+ 
+ static value ephe_dummy = 0;
++#ifdef ARCH_WIDE_VALUES
++/* an address widened to 64 bits is no constant expression */
++value caml_ephe_none;
++__attribute__((constructor)) static void init_ephe_none(void)
++{
++  caml_ephe_none = (value) &ephe_dummy;
++}
++#else
+ value caml_ephe_none = (value) &ephe_dummy;
++#endif
+ 
+ #define CAMLassert_valid_ephemeron(eph) do{                             \
+     CAMLassert (Is_in_heap (eph));                                      \
