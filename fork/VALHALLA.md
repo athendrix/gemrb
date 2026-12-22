@@ -324,8 +324,8 @@ travels with it, and the launcher lets players share it.
 
 ### Mods as layers
 
-WeiDU cannot run inside Valhalla, and a converter sees only the files it is given. So a mod is installed natively
-into a copy of the game, and `make-mod-layer.py VANILLA MODDED OUT` writes, into a folder `valhalla rune build
+(The 5e mod on EET has an installer rune that does all of this inside Valhalla: "WeiDU in the sandbox" below.) By hand,
+a mod is installed natively into a copy of the game, and `make-mod-layer.py VANILLA MODDED OUT` writes, into a folder `valhalla rune build
 --parent` turns into an upper rune, exactly what the installer changed among the files GemRB reads, at the paths the
 game's runes keep them (`--base converted`: lower case under `server/game`, the KEY's BIFs as they are in `data/`;
 `converted-whole`; `bound`), a whiteout `.wh.<name>` for each such file it deleted, and `game.toml` with the modded
@@ -363,6 +363,47 @@ plays the save and opens the mod's background menu. Whether the 5e rules take ef
 900 ticks; checked are the 5e switches and class rows, the mod's tables over the game's, native 5e saves, spontaneous
 casting, the multiclass rules, Short Rest and the cantrips granted once by the global script, and the background menu
 opening 18 game seconds in. Skipped without the variables; run on their own, like `SessionRealData*`.
+
+### WeiDU in the sandbox (`valhalla/weidu`)
+
+The 5e layer's installer rune (Valhalla SPEC §31): the player runs it on their own EET game, WeiDU installs the mod in
+Valhalla's converter sandbox, and what changed is the layer. No tools, no native WeiDU, no copy of the game.
+
+```sh
+valhalla/weidu/build-weidu.sh WORK weidu.wasm                          # WeiDU 251 for wasm32-wasip1
+valhalla/weidu/pack-5e-installer.sh weidu.wasm MOD_REPO EET_GAME bg5e-installer.rune    # EET_GAME: read only
+valhalla install bg5e-installer.rune EMPTY_FOLDER --parent eet-data.rune -o eet-5e.rune --no-input
+```
+
+- **WeiDU** is compiled to OCaml bytecode (WeiDU 251, OCaml 4.14.2, pinned by commit in `sources.sh`) and runs on OCaml's
+  bytecode interpreter compiled with wasi-sdk. Collector and heap are OCaml's own, in linear memory.
+- **64-bit OCaml values** (`ocaml/m.h`, `ocaml/runtime.patch`): on a 32-bit target OCaml's `int` has 31 bits and strings
+  end at 16 MiB. WeiDU reads 32-bit fields with `Int32.to_int` and writes them with `Int32.of_int`, so flags and
+  numbers with bit 30 or 31 would be changed without a word, and EET's `dialog.tlk` (22.9 MB) could not be loaded.
+  Here `value` is an `int64_t` while pointers stay 32 bits wide: integers have 63 bits as in the native program.
+- **The game's folder** is an index in memory (`vfs.c`): `/parent/server/game` and the mod's folder read-only, a
+  scratch layer in `/tmp` on top. WeiDU looks up the letter case of every path by listing the folders on the way, which
+  is most of its native time; here it is a hash look-up.
+- **No programs run.** `installerCommand` (`main.c`) refuses every `AT_*` action; the 5e mod has none.
+- **Checks.** The run fails, and nothing is written, if WeiDU ends with an error or a warning, or if a component of
+  `components.txt` is missing from `WeiDU.log` (WeiDU skips one whose predicate fails and still ends with 0). The mod's
+  patches carry the values they expect, so another game than the one it was generated from ends in warnings.
+- **No game data in the rune.** The generator's output is the mod's own (tables, patches, spells), but for 571 natural
+  weapons, which are changed copies of the game's items: `make-derived.py` describes each by its changes against an item
+  (2 948 bytes in all, in runs of at most 8), and `derived.c` makes it from the player's file, both ends checked by CRC.
+- **Licences:** `weidu/THIRD-PARTY.txt`. An installer carries its source inside it (`src/`, SPEC §31.12): both
+  repositories' files at the commits used, and WeiDU, OCaml and elkhound. The scripts refuse uncommitted changes.
+
+Measured on the real EET (15 639 files, 4.7 GB) on one machine, 4 cores, all 16 components:
+
+| | wall time | peak memory |
+|---|---|---|
+| native WeiDU, a copy on ext4 | 270 s (user 38, sys 220) | 213 MiB |
+| the installer in Valhalla `6df688d` | 112 to 137 s alone; up to 192 s beside other work | 480 MiB (the module's own: 256 MiB) |
+
+The layer's data hash is that of the layer `Bg5e.Generator store layer` makes from the native install (`7429d5f76966...`,
+9 626 files); of WeiDU's other files only `SETUP-BG5E.DEBUG` differs. `valhalla install --verify` rebuilds the rune byte
+for byte, and `valhalla check` passes on the stack. The whole of EET this way: `baldurs-gate-5e/docs/engine/store-to-hall-plan.md`.
 
 ### Seats
 
