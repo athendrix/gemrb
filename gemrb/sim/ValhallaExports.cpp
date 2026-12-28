@@ -5,7 +5,7 @@
 // The Valhalla session server ABI (Valhalla docs/SPEC.md §20.1, fork/VALHALLA.md): the exports
 // valhalla_server_init() and valhalla_server_tick() over the native Valhalla::Server, talking to
 // the host through Valhalla's real server imports (module "valhalla": log, seed, player_count,
-// player_active, command, view_publish, event_send, asset_size, asset_read, and the inbox's
+// player_active, command, view_publish, event_send, asset_size64, asset_read_at, and the inbox's
 // offered_file_*).
 //
 // In server.wasm the imports are undefined symbols that wasm-ld turns into wasm imports. A
@@ -206,7 +206,10 @@ void Publish(Valhalla::Server& server)
 	for (const Valhalla::OutEvent& event : server.Events()) {
 		// the server keeps a tick's events below this; Valhalla traps beyond 1024 per call
 		if (++sent > ValhallaMaxEventsPerCall) break;
-		vh_event_send(event.seat, event.bytes.data(), event.bytes.size());
+		if (vh_event_send(event.seat, event.bytes.data(), event.bytes.size()) != 0) {
+			HostLog("the tick is full: an event was not sent");
+			break;
+		}
 	}
 }
 
@@ -337,14 +340,14 @@ extern "C"
 		// converted game, make-save-layer.sh); a later line wins
 		for (const char* cfgName : { "server/gemrb.cfg", "server/game/valhalla.cfg" }) {
 			const std::string cfgPath = cfgName;
-			const int32_t size = vh_asset_size(cfgPath.data(), cfgPath.size());
+			const int64_t size = vh_asset_size64(cfgPath.data(), cfgPath.size());
 			if (size > ValhallaMaxConfigSize) {
 				HostLog(cfgPath + " is too large");
 				return;
 			}
 			if (size <= 0) continue;
 			std::string text(size_t(size), '\0');
-			const int32_t read = vh_asset_read(cfgPath.data(), cfgPath.size(), &text[0], text.size());
+			const int64_t read = vh_asset_read_at(cfgPath.data(), cfgPath.size(), 0, &text[0], text.size());
 			if (read != size) {
 				HostLog(cfgPath + " could not be read");
 				return;

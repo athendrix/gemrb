@@ -352,17 +352,19 @@ extern "C"
 	{
 		fprintf(stderr, "[rom] %.*s\n", int(length), text);
 	}
-	int32_t vh_asset_size(const char* path, size_t length)
+	int64_t vh_asset_size64(const char* path, size_t length)
 	{
 		std::vector<char> data;
-		return ReadAsset(path, length, data) ? int32_t(data.size()) : -1;
+		return ReadAsset(path, length, data) ? int64_t(data.size()) : -1;
 	}
-	int32_t vh_asset_read(const char* path, size_t length, void* dst, size_t cap)
+	int64_t vh_asset_read_at(const char* path, size_t length, int64_t offset, void* dst, size_t cap)
 	{
 		std::vector<char> data;
 		if (!ReadAsset(path, length, data)) return -1;
-		memcpy(dst, data.data(), std::min(cap, data.size()));
-		return int32_t(data.size());
+		const size_t at = std::min(data.size(), size_t(offset));
+		const size_t n = std::min(cap, data.size() - at);
+		if (n) memcpy(dst, data.data() + at, n);
+		return int64_t(n);
 	}
 	int32_t vh_session_player(void)
 	{
@@ -434,7 +436,7 @@ extern "C"
 	{
 		return 0;
 	}
-	int32_t vh_audio_stream_track(int32_t, const int16_t*, uint32_t frames)
+	int32_t vh_audio_stream(int32_t, const int16_t*, uint32_t frames)
 	{
 		return int32_t(frames);
 	}

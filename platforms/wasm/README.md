@@ -55,7 +55,7 @@ The same configuration builds natively, for comparison:
 
 `client.wasm` is GemRB with its GUI as a Valhalla client module (fork/CLIENT.md §2 and M5): the `fb` software
 video driver presenting with `fb_present`, the host's pointer, keys and pad as GemRB's events, GemRB's mixer
-streamed with `audio_stream_track`, and CPython 3.13 for the GUI scripts. Build order, after `fetch-tools.sh`:
+streamed with `audio_stream`, and CPython 3.13 for the GUI scripts. Build order, after `fetch-tools.sh`:
 
 ```sh
 export WASI_SDK=~/tools/wasi-sdk ZLIB_TARBALL=~/tools/dl/zlib-1.3.1.tar.gz

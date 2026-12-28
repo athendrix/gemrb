@@ -84,8 +84,8 @@ extern "C"
 	int32_t vh_keys_raw(int32_t player, void* out32);
 	VALHALLA_IMPORT(touches)
 	int32_t vh_touches_raw(void* out, int32_t cap);
-	VALHALLA_IMPORT(audio_stream_track)
-	int32_t vh_audio_stream_track(int32_t track, const int16_t* stereo, uint32_t frames);
+	VALHALLA_IMPORT(audio_stream)
+	int32_t vh_audio_stream(int32_t track, const int16_t* stereo, uint32_t frames);
 	// the manifest's requirements.tick_hz; whether the render size changed; the frame's time (SPEC §6.2)
 	VALHALLA_IMPORT(tick_hz)
 	int32_t vh_tick_hz(void);
@@ -1133,14 +1133,14 @@ ClientState& State()
 void ReadConfig(InterfaceConfig& settings)
 {
 	static const char cfgPath[] = "client/gemrb.cfg";
-	const int32_t size = vh_asset_size(cfgPath, sizeof(cfgPath) - 1);
+	const int64_t size = vh_asset_size64(cfgPath, sizeof(cfgPath) - 1);
 	if (size <= 0) return;
 	if (size > ValhallaMaxConfigSize) {
 		HostLog("client/gemrb.cfg is too large");
 		return;
 	}
 	std::string text(size_t(size), '\0');
-	if (vh_asset_read(cfgPath, sizeof(cfgPath) - 1, &text[0], text.size()) != size) {
+	if (vh_asset_read_at(cfgPath, sizeof(cfgPath) - 1, 0, &text[0], text.size()) != size) {
 		HostLog("client/gemrb.cfg could not be read");
 		return;
 	}
@@ -1168,10 +1168,10 @@ void ReadConfig(InterfaceConfig& settings)
 Valhalla::DisplaySpec ReadDisplaySpec()
 {
 	static const char path[] = "manifest.toml";
-	const int32_t size = vh_asset_size(path, sizeof(path) - 1);
+	const int64_t size = vh_asset_size64(path, sizeof(path) - 1);
 	if (size <= 0 || size > ValhallaMaxConfigSize) return Valhalla::DisplaySpec();
 	std::string text(size_t(size), '\0');
-	if (vh_asset_read(path, sizeof(path) - 1, &text[0], text.size()) != size) return Valhalla::DisplaySpec();
+	if (vh_asset_read_at(path, sizeof(path) - 1, 0, &text[0], text.size()) != size) return Valhalla::DisplaySpec();
 	Valhalla::DisplaySpec spec = Valhalla::ParseManifestDisplay(text);
 	spec.max.w = std::min(spec.max.w, MaxFrameSide);
 	spec.max.h = std::min(spec.max.h, MaxFrameSide);
@@ -1243,8 +1243,8 @@ void StreamAudio(ClientState& state)
 	state.effects.resize(size_t(frames) * 2);
 	mixer->Mix(state.music.data(), state.effects.data(), uint32_t(frames));
 	// what the host does not take (its buffer is full) is dropped: the mixer runs on
-	vh_audio_stream_track(EffectsTrack, state.effects.data(), uint32_t(frames));
-	vh_audio_stream_track(MusicTrack, state.music.data(), uint32_t(frames));
+	vh_audio_stream(EffectsTrack, state.effects.data(), uint32_t(frames));
+	vh_audio_stream(MusicTrack, state.music.data(), uint32_t(frames));
 }
 
 int16_t ReadI16(const uint8_t* bytes)

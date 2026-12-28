@@ -157,7 +157,7 @@ extern "C"
 		host.Digest(player, data, length);
 	}
 
-	void vh_event_send(int32_t player, const void* data, size_t length)
+	int32_t vh_event_send(int32_t player, const void* data, size_t length)
 	{
 		if (length > 1024) host.traps.push_back("event_send: events are at most 1024 bytes");
 		if (player < -1 || player >= host.seats) host.traps.push_back("event_send: player out of range");
@@ -165,6 +165,7 @@ extern "C"
 		const auto* bytes = static_cast<const uint8_t*>(data);
 		host.events.emplace_back(player, std::vector<uint8_t>(bytes, bytes + length));
 		host.Digest(player, data, length);
+		return 0;
 	}
 
 	// the inbox: only the manifest's message kind "upload" (index 3, after character, portrait, voice)
@@ -220,18 +221,19 @@ extern "C"
 		return std::string(kind, length) == "upload" ? 3 : -1;
 	}
 
-	int32_t vh_asset_size(const char* path, size_t length)
+	int64_t vh_asset_size64(const char* path, size_t length)
 	{
 		if (std::string(path, length) != "server/gemrb.cfg") return -1;
-		return int32_t(host.config.size());
+		return int64_t(host.config.size());
 	}
 
-	int32_t vh_asset_read(const char* path, size_t length, void* dst, size_t cap)
+	int64_t vh_asset_read_at(const char* path, size_t length, int64_t offset, void* dst, size_t cap)
 	{
 		if (std::string(path, length) != "server/gemrb.cfg") return -1;
-		const size_t n = std::min(host.config.size(), cap);
-		std::memcpy(dst, host.config.data(), n);
-		return int32_t(host.config.size());
+		const size_t at = std::min(host.config.size(), size_t(offset));
+		const size_t n = std::min(host.config.size() - at, cap);
+		std::memcpy(dst, host.config.data() + at, n);
+		return int64_t(n);
 	}
 }
 

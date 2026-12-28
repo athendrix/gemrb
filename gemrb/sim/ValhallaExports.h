@@ -44,12 +44,14 @@ extern "C"
 	int32_t vh_command(int32_t player, void* dst, size_t cap);
 	VALHALLA_IMPORT(view_publish)
 	void vh_view_publish(int32_t player, const void* data, size_t length);
+	// 0, or -1 (nothing sent) when the tick is full
 	VALHALLA_IMPORT(event_send)
-	void vh_event_send(int32_t player, const void* data, size_t length);
-	VALHALLA_IMPORT(asset_size)
-	int32_t vh_asset_size(const char* path, size_t length);
-	VALHALLA_IMPORT(asset_read)
-	int32_t vh_asset_read(const char* path, size_t length, void* dst, size_t cap);
+	int32_t vh_event_send(int32_t player, const void* data, size_t length);
+	// a ROM file's size or -1; the bytes read at an offset or -1
+	VALHALLA_IMPORT(asset_size64)
+	int64_t vh_asset_size64(const char* path, size_t length);
+	VALHALLA_IMPORT(asset_read_at)
+	int64_t vh_asset_read_at(const char* path, size_t length, int64_t offset, void* dst, size_t cap);
 	// players' own files and large client messages arrive in one inbox (SPEC §20.11, §20.11a): at
 	// the start of a server tick, the same tick on every peer; untrusted bytes
 	VALHALLA_IMPORT(offered_file_count)

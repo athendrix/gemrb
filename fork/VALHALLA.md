@@ -41,8 +41,8 @@ interim part is where the game files come from (Game files, below).
 | import `tick_hz() -> i32` | | the manifest's rate: host ticks per simulation tick unless the cfg sets them |
 | import `command(p, ptr, cap) -> i32` | | seat `p`'s input; a length over `cap` is rejected as too long |
 | import `view_publish(p, ptr, len)` | | seat `p`'s view after each simulation tick (and after init) |
-| import `event_send(p, ptr, len)` | | events, `p = −1` for everyone; ≤ 1024 bytes each, fewer than 1024 per call |
-| import `asset_size` / `asset_read` | | `server/gemrb.cfg`, the server's configuration (optional) |
+| import `event_send(p, ptr, len)` | | events, `p = −1` for everyone; ≤ 1024 bytes each, at most 1024 for a player in a tick; -1 when the tick is full |
+| import `asset_size64` / `asset_read_at` | | `server/gemrb.cfg`, the server's configuration (optional) |
 
 plus the WASI calls listed under Game files. `valhalla_server_init()` catches the engine's start-up exceptions:
 a failed start is logged and leaves an idle server whose ticks do nothing.

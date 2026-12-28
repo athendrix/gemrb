@@ -4,7 +4,7 @@
 
 // The "mixer" audio driver (fork/CLIENT.md, M5): GemRB's sounds and streams mixed in software,
 // on demand, without threads or an audio device. The Valhalla client module pulls 48 kHz stereo
-// once per tick (MixerOutput) and hands it to audio_stream_track: effects on one track, music
+// once per tick (MixerOutput) and hands it to audio_stream: effects on one track, music
 // on the other, so the player's sliders work. Music and ambients are fed from the host's tick
 // (Interface::PumpAudio) instead of threads.
 //

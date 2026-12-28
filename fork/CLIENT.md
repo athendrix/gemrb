@@ -63,7 +63,7 @@ Valhalla's client module (SPEC §20.1, `guest/sdk-c/valhalla.h`, re-read at `e49
 RGBA8 without gfx2d; no state change). Imports: `view_read`/`view_tick` (latest view), `event_recv` (reliable ordered, ≤ 1024 bytes each, ≤ 1024
 pending), `command_send` (≤ `command_max`, latest call per tick wins), `input`/`pointer`/`keys`/`touches`,
 `display_size` (adaptive ROMs; clients may call it in update), `sound_load` (WAV, init only)/`sound_play`/
-`audio_stream_track`/`listener_set`, `asset_*` and the read-only WASI file view of the ROM (§19.2: `path_open`,
+`audio_stream`/`listener_set`, `asset_*` and the read-only WASI file view of the ROM (§19.2: `path_open`,
 `fd_read`, `fd_readdir` on the ROM root: the game files can be read with ordinary file I/O). There is **no CPython**
 in Valhalla (the client brings its own); its SDL2 layer (§19.9) targets single-module ROMs (main loop under Asyncify
 or SDL3-style callbacks).
@@ -72,7 +72,7 @@ Limits that shape the design: `view_max` ≤ 131072 bytes per player and tick (m
 latest wins; events ≤ 1024 bytes, ≤ 1024 per server tick, ≤ 1024 pending in a client; `command_max` ≤ 1024 bytes
 per player and tick (default 64), one `command_send` per tick, latest wins. `requirements.tick_hz` (1..1000) is
 **one rate for the server tick and the client's update**; render follows the display. Clocks (WASI and
-`wallclock`) advance only per tick (§10.3, §19.2), so a client cannot measure time inside a tick.
+`time`) advance only per tick (§10.3, §19.2), so a client cannot measure time inside a tick.
 
 Consequences:
 - **Tick rate**: the manifest uses `tick_hz = 15`, the simulation's rate; client and server read it with the
@@ -260,7 +260,7 @@ Consequences:
   the ROM's file view under `/python`. GUIScript runs the demo's GUI unchanged.
 - **Audio**: GemRB's own mixer (`plugins/MixerAudio`: WAV, ACM, OGG through the usual readers, positional sounds
   panned and attenuated against the listener) mixes 48 kHz stereo in each update and streams it with
-  `audio_stream_track` on two tracks, effects and music (the manifest's `[[audio.tracks]]`). `sound_load` takes
+  `audio_stream` on two tracks, effects and music (the manifest's `[[audio.tracks]]`). `sound_load` takes
   only WAV and only at init, while GemRB's sounds are resources in BIFs found during play, so the event-triggered
   `sound_play` path does not fit; streaming keeps the engine's behaviour (ambients, speech, music cross-fades) the
   same as natively.

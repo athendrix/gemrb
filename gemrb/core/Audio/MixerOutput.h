@@ -4,7 +4,7 @@
 
 // The output of the "mixer" audio driver (plugins/MixerAudio, fork/CLIENT.md M5): a software
 // mixer without threads or devices. Whoever plays its output (the Valhalla client module, with
-// audio_stream_track) pulls the mixed samples once per tick.
+// audio_stream) pulls the mixed samples once per tick.
 
 #ifndef H_AUDIO_MIXER_OUTPUT
 #define H_AUDIO_MIXER_OUTPUT
