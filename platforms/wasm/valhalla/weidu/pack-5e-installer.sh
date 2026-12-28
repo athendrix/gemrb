@@ -15,7 +15,7 @@
 #
 # A player then runs, on the game made of their own files:
 #
-#   valhalla install OUT.rune EMPTY_FOLDER --parent eet-data.rune -o eet-5e.rune --no-input
+#   valhalla install OUT.rune --parent eet-data.rune -o eet-5e.rune --no-input
 #
 # The mod is taken from MOD_REPO's HEAD; uncommitted changes to tracked files are refused, since the source in it must
 # be what it was made from. The same for this repository.

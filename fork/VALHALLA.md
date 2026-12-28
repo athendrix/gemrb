@@ -7,7 +7,7 @@ input it reproduces the golden state hashes natively and under wasmtime, and bot
 views and events. Not there yet: Valhalla's `/rom` file access (the server reads the game through WASI
 preopens, see Game files), a client module, and starting a real game (the demo game is loaded). Since then: the
 ROM's files through Valhalla's WASI layer, `client.wasm`, and real games from a save (A real game, below). Section numbers
-(§) refer to Valhalla's `docs/SPEC.md`; the wishes are in `baldurs-gate-5e/docs/engine/valhalla-requests.md`.
+(§) refer to Valhalla's `docs/SPEC.md`; the wishes are in `baldurs-gate-5e/VALHALLA-REQUESTS.md`.
 
 ## Shape
 
@@ -379,7 +379,7 @@ valhalla/weidu/build-weidu.sh WORK weidu.wasm eet.wasm                 # WeiDU 2
 valhalla/weidu/pack-eet-installer.sh eet.wasm bg2ee-converter.rune RELEASES.toml eet-installer.rune    # RELEASES.toml: the mod repo's
 valhalla install eet-installer.rune FOLDER... -o eet.rune --no-input
 valhalla/weidu/pack-5e-installer.sh weidu.wasm MOD_REPO EET_GAME bg5e-installer.rune    # EET_GAME: read only
-valhalla install bg5e-installer.rune EMPTY_FOLDER --parent eet.rune -o eet-5e.rune --no-input
+valhalla install bg5e-installer.rune --parent eet.rune -o eet-5e.rune --no-input
 ```
 
 - **WeiDU** is compiled to OCaml bytecode (WeiDU 251, OCaml 4.14.2, pinned by commit in `sources.sh`) and runs on OCaml's
@@ -833,8 +833,8 @@ what the joiner's client shows afterwards are checked. Measured with Valhalla `6
 | the joiner's longest frame (it replays what it missed) | 46 ms | 1.7 s |
 | its client right again | with the next round, at most 20 s | the same |
 
-In the second case Valhalla repaired three times for one drift: the joiner's hashes of its old state, still under way,
-count as new desyncs (request 49 in the mod repository's `docs/engine/valhalla-requests.md`).
+In the second case Valhalla (before `76ba915`) repaired three times for one drift: the joiner's hashes of its old state, still under way,
+counted as new desyncs. Fixed there; what is left of it is request 49 in the mod repository's `VALHALLA-REQUESTS.md`.
 
 ### Resource I/O for a large install
 

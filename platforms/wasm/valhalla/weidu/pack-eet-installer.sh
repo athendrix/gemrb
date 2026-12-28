@@ -40,7 +40,7 @@ git -C "$ENGINE" diff --quiet HEAD -- || { echo "$ENGINE has uncommitted changes
 
 STAGE="${OUT%.rune}.stage"
 rm -rf "$STAGE"
-mkdir -p "$STAGE/rune/LICENSES"
+mkdir -p "$STAGE/rune" "$STAGE/licenses"
 trap 'rm -rf "$STAGE"' EXIT
 python3 -I "$HERE/take-engine.py" "$CONVERTER" "$STAGE/rune/engine"
 if [ -n "$MODS" ]; then
@@ -74,22 +74,15 @@ installer/  install.wasm and the rune: platforms/wasm/valhalla of GemRB's 5e for
             (weidu/build-weidu.sh, weidu/pack-eet-installer.sh), releases.toml, and in third-party/ WeiDU 251, OCaml 4.14.2
             and the elkhound parser generator, at the commits weidu/sources.sh pins
 EOF2
-# rune build --license-file reads only the first 256 KiB of a manifest, and this one is larger: the texts go to where it
-# would put them
-L="$STAGE/rune/LICENSES"
+# the licence texts the manifest names
+L="$STAGE/licenses"
 cp "$ENGINE/LICENSES/GPL-2.0-or-later.txt" "$HERE/../LICENSES/"*.txt "$HERE/LICENSES/LGPL-2.1-or-later.txt" "$L/"
 rm -f "$L/"*-Demo.txt
 tar -xzO -f "$S"/installer/third-party/weidu-*.tar.gz weidu/COPYING > "$L/GPL-2.0-only.txt"
 tar -xzO -f "$S"/installer/third-party/ocaml-*.tar.gz ocaml/LICENSE > "$L/LGPL-2.1-only.txt"
 { printf '\n--- elkhound (WeiDU) ---\n\n'; tar -xzO -f "$S"/installer/third-party/elkhound-*.tar.gz elkhound/license.txt; } >> "$L/BSD-3-Clause.txt"
-python3 -I - "$STAGE/rune" << 'EOF2'
-import pathlib, re, sys, tomllib
-rune = pathlib.Path(sys.argv[1])
-named = {part.split(" WITH ")[0] for part in re.split(r" (?:AND|OR) ", tomllib.loads((rune / "manifest.toml").read_text())["rom"]["license"])}
-texts = {text.name.removesuffix(".txt") for text in (rune / "LICENSES").iterdir()}
-if named != texts:
-    sys.exit(f"the licences the manifest names and their texts differ: {sorted(named ^ texts)}")
-EOF2
+licenses=()
+for text in "$L"/*.txt; do licenses+=(--license-file "$text"); done
 rm -f "$OUT"
-"$VALHALLA" rune build "$STAGE/rune" -o "$OUT"
+"$VALHALLA" rune build "$STAGE/rune" -o "$OUT" "${licenses[@]}"
 ls -l "$OUT"
