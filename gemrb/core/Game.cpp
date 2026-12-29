@@ -72,7 +72,7 @@ struct Injured {
 #define MAX_MAPS_LOADED 1
 
 Game::Game(void)
-	: Scriptable(ST_GLOBAL), simRNG(Determinism::IsEnabled() ? Determinism::GetSeed() : RNG::TimeSeed())
+	: Scriptable(ST_GLOBAL), simRNG(Determinism::IsEnabled() ? Determinism::GetSeed() : RNG::FreshSeed())
 {
 	if (Determinism::IsEnabled()) {
 		// number this game's objects from scratch, starting with the game itself

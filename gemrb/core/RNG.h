@@ -96,8 +96,9 @@ public:
 	static void SetSimulation(RNG* rng) noexcept;
 	/** The registered simulation RNG, or nullptr while the fallback is in use. */
 	static const RNG* GetRegisteredSimulation() noexcept;
-	/** A seed derived from the wall clock, for anything that does not need to be reproducible. */
-	static uint64_t TimeSeed() noexcept;
+	/** A seed for anything that does not need to be reproducible: from the system's random numbers in a WASI sandbox
+	 * (Valhalla derives those from the game's seed()), from the clock elsewhere. */
+	static uint64_t FreshSeed() noexcept;
 
 private:
 	State state {};

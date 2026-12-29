@@ -8,6 +8,9 @@
 
 #include <chrono>
 #include <ctime>
+#ifdef __wasi__
+	#include <unistd.h>
+#endif
 
 namespace GemRB {
 
@@ -80,8 +83,13 @@ bool RNG::randPct(float_t pct) noexcept
 	return unit < double(pct);
 }
 
-uint64_t RNG::TimeSeed() noexcept
+uint64_t RNG::FreshSeed() noexcept
 {
+#ifdef __wasi__
+	// the clock there starts alike in every game
+	uint64_t seed = 0;
+	if (getentropy(&seed, sizeof(seed)) == 0) return seed;
+#endif
 	const auto now = std::chrono::high_resolution_clock::now().time_since_epoch().count();
 	return static_cast<uint64_t>(now) ^ (static_cast<uint64_t>(time(nullptr)) << 32);
 }
@@ -111,7 +119,7 @@ const RNG* RNG::GetRegisteredSimulation() noexcept
 
 RNG& RNG::Cosmetic() noexcept
 {
-	static thread_local RNG instance(TimeSeed());
+	static thread_local RNG instance(FreshSeed());
 	return instance;
 }
 

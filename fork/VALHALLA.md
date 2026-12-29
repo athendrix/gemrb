@@ -34,7 +34,7 @@ interim part is where the game files come from (Game files, below).
 | export `valhalla_server_init()` | `()` | engine start (`UseAsLibrary`, `VideoDriver=none`, `AudioDriver=none`, deterministic mode, seed), game load, initial views |
 | export `valhalla_server_tick()` | `()` | one host tick: read every seat's command, maybe run a simulation tick, publish |
 | import `log(ptr, len)` | `(i32,i32)` | engine errors (synchronous logging, no thread) and init failures |
-| import `seed() -> i64` | | `DeterministicSeed` (unless `ValhallaSeed` is configured) and the cosmetic RNG |
+| import `seed() -> i64` | | `DeterministicSeed` (unless `ValhallaSeed` is configured) and the cosmetic RNG: random for every new game since Valhalla `e6b0759`. The clients get what the server rolled; their own randomness (looks, name suggestions) comes from `random_get` |
 | import `player_count() -> i32` | | the seats (1..16), read at init |
 | import `player_active(p) -> i32` | | views go to active players only |
 | import `player_generation(p) -> i32` | | a new number each time a seat is taken: a rejoin between two host ticks is a leave and a join |
